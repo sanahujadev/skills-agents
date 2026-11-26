@@ -1,3 +1,7 @@
-.atl
-.vscode
-.minisprints
+.atl/
+.minisprints/
+.vscode/
+.idea/
+*~
+*.swp
+.DS_Store

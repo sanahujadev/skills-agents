@@ -29,7 +29,7 @@ Activa esta skill cuando el usuario o el agente requiera:
 ### 2. Los Mini-Sprints NO son archivos en disco (Estructura Obligatoria por Pantalla)
 - Un mini-sprint **NUNCA se crea como archivo ni se persiste en disco**.
 - Cada mini-sprint **se dicta exclusivamente como una orden técnica por pantalla / chat** dirigida a `@Ingeniero`.
-- **Estructura Obligatoria y Rigurosa**: Toda orden de mini-sprint debe respetar estrictamente la estructura de [`assets/minisprint-order-template.md`](file:///home/zitrojj/.agents/skills/arquitecto-sprint/assets/minisprint-order-template.md):
+- **Estructura Obligatoria y Rigurosa**: Toda orden de mini-sprint debe respetar estrictamente la estructura de [`assets/minisprint-order-template.md`](assets/minisprint-order-template.md):
   1. **Objetivo** claro del incremento.
   2. **Alcance y Orden de Ejecución** paso a paso (contratos -> modelo/dominio -> aplicación -> infraestructura/adapters -> API/controladores).
   3. **Pruebas de Aceptación (Matriz de Casos)** en tabla markdown: `| Caso / Escenario | Entrada / Condición | Resultado Esperado |`.
@@ -77,7 +77,7 @@ Activa esta skill cuando el usuario o el agente requiera:
 | Diseño de nueva funcionalidad o cambio de arquitectura | Redactar el único `PDR-[NUM]` v0 y someter a revisión de `@Revisor Técnico` |
 | PDR con observaciones o rechazado | Iterar versiones (v1..vN) en el mismo PDR resolviendo objeciones críticas hasta aprobación |
 | PDR aprobado formalmente | Inicializar el único `ADR-[NUM]` incremental en `en implementación — borrador incremental` |
-| Inicio de cualquier Mini-Sprint (MS1, MS2, etc.) | Arquitecto redacta la **orden técnica por pantalla** para `@Ingeniero` según [`assets/minisprint-order-template.md`](file:///home/zitrojj/.agents/skills/arquitecto-sprint/assets/minisprint-order-template.md) (rutas exactas, matriz de casos, tests específicos y comandos del stack) |
+| Inicio de cualquier Mini-Sprint (MS1, MS2, etc.) | Arquitecto redacta la **orden técnica por pantalla** para `@Ingeniero` según [`assets/minisprint-order-template.md`](assets/minisprint-order-template.md) (rutas exactas, matriz de casos, tests específicos y comandos del stack) |
 | Mini-Sprint implementado por Ingeniero | Solicitar revisión del `git diff` a `@Revisor Técnico` (invocando o facilitando mensaje al usuario) |
 | Diff aprobado por Revisor Técnico | **Editar `ADR-[NUM]`**: anexar `## 3.X Registro incremental: MSX`, actualizar tabla MS y tildar `[x]` |
 | Desafío técnico o adaptación en el MS | Documentar en la subsección técnica de ese mini-sprint dentro del `ADR-[NUM]` existente |
@@ -86,7 +86,7 @@ Activa esta skill cuando el usuario o el agente requiera:
 ## Execution Steps
 
 ### 1. Análisis y Propuesta de Diseño (PDR único)
-- Crear el único PDR de la iniciativa en `docs/pdr/pdr-[num]-[slug].md` usando [`assets/pdr-template.md`](file:///home/zitrojj/.agents/skills/arquitecto-sprint/assets/pdr-template.md).
+- Crear el único PDR de la iniciativa en `docs/pdr/pdr-[num]-[slug].md` usando [`assets/pdr-template.md`](assets/pdr-template.md).
 - Incluir la lista secuencial de todos los mini-sprints previstos en la sección `## Plan de Mini-Sprints (Secuencia de Implementación)`.
 
 ### 2. Ciclo de Revisión de PDR
@@ -95,13 +95,13 @@ Activa esta skill cuando el usuario o el agente requiera:
 - Sellar el PDR en estado `aprobado`.
 
 ### 3. Inicialización del ADR Acumulativo (ADR único)
-- Crear el único ADR en `docs/adr/adr-[num]-[slug].md` usando [`assets/adr-template.md`](file:///home/zitrojj/.agents/skills/arquitecto-sprint/assets/adr-template.md).
+- Crear el único ADR en `docs/adr/adr-[num]-[slug].md` usando [`assets/adr-template.md`](assets/adr-template.md).
 - Estado inicial: `en implementación — borrador incremental`.
 - Configurar contexto, decisión principal, criterios de implementación con `[ ]` y tabla de mini-sprints pendientes.
 
 ### 4. Ciclo de Ejecución por Mini-Sprint (MS1, MS2, ... MSN)
 Para cada mini-sprint del plan:
-1. **Orden Técnica por Pantalla (NO archivo)**: El Arquitecto emite en el chat la instrucción detallada para `@Ingeniero` siguiendo rigurosamente [`assets/minisprint-order-template.md`](file:///home/zitrojj/.agents/skills/arquitecto-sprint/assets/minisprint-order-template.md). Debe "mojarse" y definir el CÓMO técnico: firmas exactas, tipos concretos, semántica operativa e idempotencia, reglas de dominio deterministas, matriz de aceptación, rutas de archivos, clases de test, peligros ocultos y comandos de verificación del stack.
+1. **Orden Técnica por Pantalla (NO archivo)**: El Arquitecto emite en el chat la instrucción detallada para `@Ingeniero` siguiendo rigurosamente [`assets/minisprint-order-template.md`](assets/minisprint-order-template.md). Debe "mojarse" y definir el CÓMO técnico: firmas exactas, tipos concretos, semántica operativa e idempotencia, reglas de dominio deterministas, matriz de aceptación, rutas de archivos, clases de test, peligros ocultos y comandos de verificación del stack.
 2. **Implementación**: El `@Ingeniero` implementa el código del mini-sprint y reporta el `git diff`.
 3. **Auditoría de Código**: Se solicita la revisión del diff a `@Revisor Técnico` (y/o `@Inspector`). Si hay observaciones bloqueantes, el `@Ingeniero` ajusta.
 4. **Actualización Incremental del `ADR-[NUM]`**:
@@ -131,6 +131,6 @@ Para cada mini-sprint del plan:
 
 ## References
 
-- [Plantilla PDR](file:///home/zitrojj/.agents/skills/arquitecto-sprint/assets/pdr-template.md) — Estructura obligatoria para propuestas de diseño.
-- [Plantilla ADR Incremental](file:///home/zitrojj/.agents/skills/arquitecto-sprint/assets/adr-template.md) — Estructura obligatoria para registros acumulativos de arquitectura.
-- [Plantilla de Orden de Mini-Sprint](file:///home/zitrojj/.agents/skills/arquitecto-sprint/assets/minisprint-order-template.md) — Estructura obligatoria y agnóstica para órdenes técnicas emitidas en pantalla.
+- [Plantilla PDR](assets/pdr-template.md) — Estructura obligatoria para propuestas de diseño.
+- [Plantilla ADR Incremental](assets/adr-template.md) — Estructura obligatoria para registros acumulativos de arquitectura.
+- [Plantilla de Orden de Mini-Sprint](assets/minisprint-order-template.md) — Estructura obligatoria y agnóstica para órdenes técnicas emitidas en pantalla.
