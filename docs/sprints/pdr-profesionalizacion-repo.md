@@ -1,7 +1,7 @@
 # PDR Funcional — Profesionalización del Repositorio e Instalador Multi-Herramienta
 
 > **Tipo de documento:** PDR Funcional / Contrato de Producto (No Técnico — Documento Vivo e Iterativo)
-> **Estado:** `aprobado limpio — contrato de producto activo (v3.1)`
+> **Estado:** `aprobado limpio — contrato de producto activo (v3.2)`
 > **Fecha de creación:** 2026-11-26
 > **Última actualización:** 2026-11-26
 > **Cliente / Product Owner:** `zitrojj`
@@ -72,7 +72,7 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 - **Portabilidad interna**: reemplazo de toda ruta absoluta local por referencias relativas (`assets/...`).
 - **`arquitecto-sprint`**: soporte formal para ambos niveles de PDR (`pdr-<feature>.md` vivo desde volcados de entrevistas con el cliente y `pdr-<NNN>-<sprint-slug>.md` técnico de sprint), nueva convención `docs/sprints/` y retiro de referencias a `@Inspector`.
 - **`arquitecto-revisor`**: normalización al contrato LLM-first (`Activation Contract`, `Hard Rules`, `Decision Gates`, `Execution Steps`, `Output Contract`, `References`), preservando su rigor de auditoría y la propuesta de Conventional Commits al aprobar código.
-- **`ingeniero-sprint` (`@Ingeniero`)**: nueva skill ejecutora de órdenes técnicas de mini-sprint en pantalla, enfocada en cumplimiento estricto de contratos, pruebas, linters y entrega limpia para revisión.
+- **`ingeniero-sprint` (`@Ingeniero`)**: nueva skill ejecutora de órdenes técnicas de mini-sprint desde el buzón efímero `.minisprints/pdr-<NNN>-ms<X>.md` (con *fallback* en pantalla), enfocada en cumplimiento estricto de contratos, pruebas, linters y entrega limpia en índice para revisión.
 - **Salidas, buzón efímero de mini-sprints y bloques de traspaso (handoff) inmunes a recortes en `agy`**:
   - Las órdenes técnicas de mini-sprint no se versionan en Git como documentos permanentes del proyecto, pero se emiten en un buzón local efímero ignorado por Git (`.minisprints/pdr-<NNN>-ms<X>.md`) para evitar copiar órdenes extensas desde la terminal mientras exista el defecto de recorte de margen izquierdo en `agy`.
   - Estandarización del cierre de cada turno con bloques planos cortos apoyados en rutas en disco (`.minisprints/`, `docs/sprints/`) e inspección directa de `git diff` desde el repositorio.
@@ -188,3 +188,4 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 - **2026-11-26 — v3 (`Arquitecto` tras auditoría formal de `Revisor Técnico`)**: resolución del punto crítico C1 adoptando política estilo GNU Stow sin sistema de respaldos (`skip + warn` por defecto y sustitución directa solo bajo `--force` o confirmación explícita en TUI, garantizando manifiesto mínimo, cero carpetas `.bak` duplicadas en escaneos de `SKILL.md` y `uninstall` con cero rastros); incorporación de gates obligatorios del Sprint `003` (matriz de lectura nativa del Hub, subruta de `Pi` y comando `gentle-ai`), columna de verificación real vs *best-effort* en el catálogo, unificación de naming `Antigravity App`, exclusión explícita de `.atl/` en `.gitignore` del Sprint `001` y precisión de redacción en §6.
 - **2026-11-26 — Cierre v3 (`Revisor Técnico`)**: `Aprobado limpio`. Ajuste menor aplicado en §5 reemplazando mención de reversibilidad por desinstalación sin rastros. Documento sellado como contrato de producto para abrir el Sprint `001`.
 - **2026-11-26 — v3.1 (`Arquitecto` + `zitrojj`)**: registro iterativo del buzón efímero ignorado por Git (`.minisprints/pdr-<NNN>-ms<X>.md`) para órdenes de mini-sprint (§3.3) y del gate de preservación de `.git` propio en `~/.agents/skills` para el Sprint `003` (§3.4).
+- **2026-11-26 — v3.2 (`Arquitecto` tras observación `I4` de `Revisor Técnico` en `PDR-002`)**: reconciliación de la descripción de `ingeniero-sprint` en §3.3 para explicitar la lectura desde `.minisprints/pdr-<NNN>-ms<X>.md` con *fallback* en pantalla y entrega limpia en índice.
