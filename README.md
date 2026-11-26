@@ -19,7 +19,7 @@ Personal dotfiles repository of reusable skills for AI coding agents.
 
 - `skills/` — Self-contained skill packages (`SKILL.md` and `assets/`).
 - `docs/sprints/` — Sprint PDRs and incremental ADRs documenting repository evolution.
-- `tests/` — Automated validation scripts and test suites (to be populated in Mini-Sprint 2).
+- `tests/` — Automated validation scripts and test suites.
 
 ## Manual Installation (Interim)
 
@@ -31,7 +31,17 @@ cp -r skills/* ~/.agents/skills/
 
 ## Validation
 
-Automated structural validation (`./tests/validate_skills.sh` and `./tests/test_validate_skills.sh`) will be added in **Mini-Sprint 2** of Sprint `001`.
+Run the structural validator against the repository (or a custom directory via `--root <dir>`, see `--help`):
+
+```bash
+./tests/validate_skills.sh
+```
+
+Run the isolated test suite (independent of working directory):
+
+```bash
+./tests/test_validate_skills.sh
+```
 
 ## License
 
