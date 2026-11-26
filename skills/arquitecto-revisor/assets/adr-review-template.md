@@ -1,46 +1,49 @@
-# Revisión de [Autor/Agente] — ADR-[Número]: [Nombre del ADR]
+# Revisión de `Revisor Técnico` — [PDR Funcional / PDR-<NNN> / ADR-<NNN> / Orden MS<X>]: [Título]
 
-[Breve introducción. Diagnóstico general del documento: consistencia, aciertos en la estructura y decisiones compartidas].
+[Diagnóstico general del documento u orden: consistencia estructural, alineación normativa y decisiones acertadas.]
 
 ---
 
-## 🔴 Puntos críticos (bloqueantes para la implementación)
+## 🔴 Puntos críticos (bloqueantes)
 
 ### C1. [Título corto del punto crítico]
-* **Problema:** [Descripción detallada del problema o incoherencia técnica en el diseño].
+* **Problema:** [Descripción detallada de la inconsistencia técnica, contrato ambiguo o falso positivo detectado.]
 * **Propuesta/Solución:**
 ```[lenguaje]
-// Ejemplo de código o interfaz propuesta
+// Ejemplo de contrato o corrección propuesta
 ```
-* **Consecuencias/Trade-offs:** [Qué cambia, qué se gana y qué se pierde con este ajuste].
+* **Consecuencias/Trade-offs:** [Qué cambia, qué se gana y qué se asume con este ajuste.]
 
 ---
 
-## 🟡 Puntos importantes (requieren aclaración, no bloquean)
+## 🟡 Puntos importantes (recomendados, no bloquean si son ajustes menores)
 
 ### I1. [Título corto del punto importante]
-* **Alternativa/Sugerencia:** [Descripción de la sugerencia o alternativa de diseño].
-* **Pros/Contras:** [Trade-offs asociados].
+* **Alternativa/Sugerencia:** [Descripción de la mejora o alternativa técnica.]
+* **Pros/Contras:** [Trade-offs asociados.]
 
 ---
 
 ## 🟢 Observaciones menores
 
 ### M1. [Título de la observación]
-* **Detalle:** [Nomenclatura, sugerencia menor o nota futura].
+* **Detalle:** [Nomenclatura, sugerencia cosmética o nota de evolución futura.]
 
 ---
 
 ## 📋 Resumen de acciones requeridas
 
-| ID | Tipo | Acción requerida | Sección ADR |
+| ID | Tipo | Acción requerida | Sección / Archivo |
 |---|---|---|---|
-| C1 | Crítico | | |
-| I1 | Importante | | |
-| M1 | Menor | | |
+| C1 | Crítico | [Acción] | [Sección / Archivo] |
+| I1 | Importante | [Acción] | [Sección / Archivo] |
+| M1 | Menor | [Acción] | [Sección / Archivo] |
 
 ---
 
-## Mi veredicto
+## Veredicto formal
 
-**[Estado: Aprobado / Aprobado con condiciones / Requiere revisión mayor]**. [Justificación corta de una o dos líneas]. 🟢/🟡/🔴
+- **PDR / ADR:** `[Aprobado limpio | Aprobado con condiciones | Requiere revisión mayor (Rechazado)]`
+- **Orden de Mini-Sprint:** `[GO | GO con ajustes | NO-GO]`
+
+[Justificación breve de una o dos líneas.]

@@ -37,7 +37,8 @@
 
 | Aspecto | Evaluación |
 |---------|-----------|
-| **[Aspecto analizado]** | ✅ [Por qué es correcto y se alinea con las buenas prácticas / ADR] |
+| **[Aspecto analizado]** | ✅ [Por qué es correcto y se alinea con el PDR/ADR] |
+| **Higiene Git (`worktree == index`, cero *untracked*, frontera intacta)** | ✅ [`git diff --name-only` vacío, cero residuales y `docs/sprints/**` sin cambios no autorizados] |
 
 ---
 
@@ -60,7 +61,7 @@
 
 ## 🎯 Commit message propuesto (Únicamente si el veredicto es APROBADO para merge)
 
-> *Nota: Si el veredicto es `REQUIERE AJUSTES`, esta sección se omite por completo.*
+> *Nota: Si el veredicto es `REQUIERE AJUSTES`, omitir esta sección por completo. Prohibido incluir `Co-Authored-By` o cualquier atribución de IA.*
 
 ```text
 [type]([scope]): [Summary description in conventional commits format]
@@ -79,8 +80,8 @@ Tests:
 - [Z] skipped.
 - [Formatting / linting applied].
 
-Implements: [PDR-[NUM] / ADR-[NUM] Mini-Sprint X]
-Delta: [ruta/al/delta.md o nota de registro si aplica]
+Implements: PDR-<NNN> / ADR-<NNN> Mini-Sprint <X>
+Notas: [Opcional: referencia a hallazgos o adaptaciones registradas en ADR]
 ```
 
 ---

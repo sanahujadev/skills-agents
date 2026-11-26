@@ -6,8 +6,8 @@
 | **Título** | [Título de la decisión] |
 | **Estado** | `en implementación — borrador incremental; MS[X] registrado` \| `implementado` \| `superado por [adr-nuevo.md]` |
 | **Fecha** | [YYYY-MM-DD] |
-| **PDR de origen** | [`pdr-[NUM]-[slug].md`](pdr-[NUM]-[slug].md), aprobado tras revisión [vX] |
-| **Decisiones relacionadas** | [`adr-[previo].md`](adr-[previo].md), sin cambios / superado |
+| **PDR de origen** | [`pdr-<NNN>-<sprint-slug>.md`](pdr-<NNN>-<sprint-slug>.md), aprobado tras revisión [vX] |
+| **Decisiones relacionadas** | [`../<prev>/adr-<prev>-<slug>.md`](../<prev>/adr-<prev>-<slug>.md), sin cambios / superado |
 
 ---
 
@@ -23,16 +23,16 @@
 
 ---
 
-## 3. Registro incremental: Mini-Sprint 1
+## 3.1 Registro incremental: Mini-Sprint 1
 
 > Este bloque se replica de forma inmutable por cada mini-sprint completado (`Mini-Sprint 1`, `Mini-Sprint 2`, etc.). Documenta lo que efectivamente se construyó, los desafíos resueltos y las decisiones de diseño tomadas durante la implementación.
 
-### 3.1 [Detalles técnicos y contratos implementados en MS1]
+### 3.1.1 [Detalles técnicos y contratos implementados en MS1]
 - [Decisiones de implementación, contratos de interfaz, DTOs y persistencia.]
 - [Manejo de casos de error, excepciones y estados del ciclo de vida.]
 - [Desafíos técnicos encontrados y cómo se resolvieron sobre la marcha.]
 
-### 3.2 Cobertura revisada en código
+### 3.1.2 Cobertura revisada en código
 [Detalle de la auditoría estática o ejecución de pruebas que validan este incremento:]
 - [Casos de prueba cubiertos, escenarios de borde y verificaciones de invariantes.]
 - [Nota sobre ejecución de suites o revisión estática realizada.]

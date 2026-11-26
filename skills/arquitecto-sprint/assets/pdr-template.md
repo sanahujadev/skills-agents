@@ -5,8 +5,7 @@
 > Estado: `propuesto` | `en revisión` | `aprobado` (la decisión está cerrada; la implementación debe seguir los contratos y gates definidos aquí y documentarse posteriormente en el ADR-[NUM]) | `rechazado`
 > Fecha de propuesta: [YYYY-MM-DD]
 > Última iteración: [YYYY-MM-DD]
-> PDR relacionado: [`pdr-[NUM]-[slug].md`](pdr-[NUM]-[slug].md)
-> Requerimientos relacionados: [`[ruta-o-doc].md`](ruta-o-doc.md)
+> Requerimientos relacionados: [`../pdr-<feature>.md`](../pdr-<feature>.md)
 
 ---
 
@@ -25,7 +24,7 @@
 
 ---
 
-## Especificaciones Técnicas (preliminares)
+## Especificaciones Técnicas
 
 ### 1. Base de Datos y Configuración
 - [Modelado de datos, tablas, índices, variables de entorno o configuraciones necesarias.]

@@ -1,6 +1,16 @@
-# Mini-Sprint [X]: [Título del Mini-Sprint]
+# Mini-Sprint [X] (PDR-<NNN> / ADR-<NNN>): [Título del Mini-Sprint]
+
+> **Buzón efímero local (no versionar en Git):** `.minisprints/pdr-<NNN>-ms<X>.md`
+> **Origen normativo:** `docs/sprints/<NNN>/pdr-<NNN>-<sprint-slug>.md` y `docs/sprints/<NNN>/adr-<NNN>-<sprint-slug>.md`
 
 **Objetivo:** [Propósito exacto y valor técnico del incremento en 1 o 2 líneas concretas]
+
+---
+
+### 0. Precondiciones de Entorno y Git (Obligatorias antes de tocar código)
+1. Verificar árbol limpio (`test -z "$(git status --porcelain)"`) y `docs/sprints/` confirmado en Git; detenerse si existen cambios previos sin confirmar.
+2. Confirmar que el buzón está ignorado (`git check-ignore -q .minisprints/pdr-<NNN>-ms<X>.md`).
+3. Ejecutar la línea base de pruebas del repositorio antes de editar.
 
 ---
 
@@ -68,9 +78,11 @@
 
 ---
 
-### 7. Verificación Prevista
-*(Adaptar según el stack tecnológico del proyecto: Java/Maven, TypeScript/Node, Python, Go, Rust, etc.)*
-- **Tests focalizados:** `[Comando para correr solo las pruebas de este incremento, ej: ./mvnw test -Dtest=... | npm test -- ... | pytest tests/... | cargo test ...]`
-- **Suite completa:** `[Comando de suite general del proyecto, ej: ./mvnw test | npm test | pytest | cargo test]`
-- **Formateo y linter:** `[Comando de linter/formateador del proyecto, ej: ./mvnw spotless:check | npm run lint | ruff check | cargo fmt --check]`
-- **Criterio de cierre:** [Diff limpio, tests en verde, 0 fallos, revisión con @Revisor Técnico antes de asentar en ADR]
+### 7. Verificación Prevista y Cierre en Staging
+*(Adaptar según el stack tecnológico del proyecto; usar banderas explícitas de fallo en bucles, `bash -n` archivo por archivo en scripts shell y distinción explícita de `rc=0/1/2` en `grep` para evitar falsos positivos)*
+- **Tests focalizados:** `[Comando para correr solo las pruebas de este incremento]`
+- **Suite completa:** `[Comando de suite general del proyecto]`
+- **Formateo y linter:** `[Comando de linter/formateador del proyecto]`
+- **Staging explícito preventivo:** `git add -- <archivos principales y tests declarados>`
+- **Higiene Git final:** verificar `test -z "$(git ls-files --others --exclude-standard)"` y `test -z "$(git diff --name-only)"` (`worktree == index`).
+- **Criterio de cierre:** prohibido ejecutar `git commit` o `git push`; reportar resultados reales y entregar bloque `text` ASCII plano para auditoría de `git diff --cached` con `@Revisor Técnico`.
