@@ -6,20 +6,20 @@
 | **Título** | Cimientos del Repositorio y Portabilidad de Skills |
 | **Estado** | `en implementación — borrador incremental; sin mini-sprints registrados aún` |
 | **Fecha** | 2026-11-26 |
-| **PDR de origen** | [`pdr-001-cimientos-portabilidad.md`](pdr-001-cimientos-portabilidad.md), aprobado tras revisión v1 |
+| **PDR de origen** | [`pdr-001-cimientos-portabilidad.md`](pdr-001-cimientos-portabilidad.md), aprobado tras revisión v1.1 |
 | **Decisiones relacionadas** | Ninguna previa (primer registro arquitectónico del repositorio; guiado por [`../pdr-profesionalizacion-repo.md`](../pdr-profesionalizacion-repo.md)) |
 
 ---
 
 ## 1. Contexto
 
-El repositorio `skills-agents` nació con las carpetas `arquitecto-sprint` y `arquitecto-revisor` ubicadas directamente en la raíz, con 10 enlaces Markdown acoplados a rutas locales del autor (`file:///home/zitrojj/.agents/skills/...`) y sin archivos de licencia, documentación pública ni verificación automatizada de estructura. De acuerdo con el contrato aprobado en `PDR-001` (v1), este sprint sienta los cimientos físicos y de calidad del repositorio en dos incrementos secuenciales (**MS1**: reubicación, desacoplamiento e higiene legal/documental; **MS2**: validador estructural determinista en Bash puro y suite aislada de auto-pruebas), manteniendo congelada la semántica interna de las skills hasta el Sprint `002`.
+El repositorio `skills-agents` nació con las carpetas `arquitecto-sprint` y `arquitecto-revisor` ubicadas directamente en la raíz, con 10 enlaces Markdown acoplados a rutas locales del autor (`file:///home/zitrojj/.agents/skills/...`) y sin archivos de licencia, documentación pública ni verificación automatizada de estructura. De acuerdo con el contrato aprobado en `PDR-001` (v1.1), este sprint sienta los cimientos físicos y de calidad del repositorio en dos incrementos secuenciales (**MS1**: reubicación, desacoplamiento e higiene legal/documental; **MS2**: validador estructural determinista en Bash puro y suite aislada de auto-pruebas), manteniendo congelada la semántica interna de las skills hasta el Sprint `002`.
 
 ---
 
 ## 2. Decisión
 
-Se adopta la topología canónica `skills/<slug>/` preservando historia mediante `git mv`, el reemplazo exclusivo de URIs locales por rutas relativas confinadas (`assets/...`), la incorporación de `.gitignore`, `LICENSE` (Apache-2.0 verificada por SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`) y `README.md` base en inglés en **MS1**, seguido en **MS2** por el validador `tests/validate_skills.sh` (`R1`–`R6`, `LC_ALL=C`, `grep -En`, acumulador compatible con `set -euo pipefail`) y su suite `tests/test_validate_skills.sh` con `bash -n` individual por archivo y *fixtures* temporales.
+Se adopta la topología canónica `skills/<slug>/` preservando historia mediante `git mv`, el reemplazo exclusivo de URIs locales por rutas relativas confinadas (`assets/...`), la incorporación de `.gitignore`, `LICENSE` (Apache-2.0 verificada por SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`) y `README.md` base en inglés en **MS1**, seguido en **MS2** por el validador `tests/validate_skills.sh` (`R1`–`R6`, `LC_ALL=C`, `grep -IEn`, acumulador compatible con `set -euo pipefail`) y su suite `tests/test_validate_skills.sh` con `bash -n` individual por archivo y *fixtures* temporales.
 
 Actualmente el ADR se encuentra inicializado y a la espera de la ejecución y auditoría de **MS1**.
 
@@ -95,15 +95,14 @@ Actualmente el ADR se encuentra inicializado y a la espera de la ejecución y au
 
 ## 10. Fuera del incremento actual
 
--Implementación de MS1 y MS2 de este Sprint `001` (en curso).
--Normalización LLM-first de `arquitecto-revisor`, creación de `ingeniero-sprint`, actualización funcional de `arquitecto-sprint` y bloques de handoff para `agy` (reservados al Sprint `002`).
--Motor e interfaz interactiva de `install.sh` sobre `~/.agents/skills` (reservados a los Sprints `003` y `004`).
+- Normalización LLM-first de `arquitecto-revisor`, creación de `ingeniero-sprint`, actualización funcional de `arquitecto-sprint` y bloques de handoff para `agy` (reservados al Sprint `002`).
+- Motor e interfaz interactiva de `install.sh` sobre `~/.agents/skills`, incluyendo la preservación de `~/.agents/skills/.git` como repositorio ajeno intocable (reservados a los Sprints `003` y `004`).
 
 ---
 
 ## Historial
 
-- [2026-11-26] `Arquitecto`: inicialización del borrador incremental de `ADR-001` tras sellarse `PDR-001` (v1) en estado `aprobado`. Pendiente ejecución de MS1.
+- [2026-11-26] `Arquitecto`: inicialización del borrador incremental de `ADR-001` tras sellarse `PDR-001` (v1.1) en estado `aprobado`. Pendiente ejecución de MS1.
 
 ---
 

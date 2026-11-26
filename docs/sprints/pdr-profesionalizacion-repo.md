@@ -1,7 +1,7 @@
 # PDR Funcional — Profesionalización del Repositorio e Instalador Multi-Herramienta
 
 > **Tipo de documento:** PDR Funcional / Contrato de Producto (No Técnico — Documento Vivo e Iterativo)
-> **Estado:** `aprobado limpio — contrato de producto activo (v3)`
+> **Estado:** `aprobado limpio — contrato de producto activo (v3.1)`
 > **Fecha de creación:** 2026-11-26
 > **Última actualización:** 2026-11-26
 > **Cliente / Product Owner:** `zitrojj`
@@ -73,7 +73,9 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 - **`arquitecto-sprint`**: soporte formal para ambos niveles de PDR (`pdr-<feature>.md` vivo desde volcados de entrevistas con el cliente y `pdr-<NNN>-<sprint-slug>.md` técnico de sprint), nueva convención `docs/sprints/` y retiro de referencias a `@Inspector`.
 - **`arquitecto-revisor`**: normalización al contrato LLM-first (`Activation Contract`, `Hard Rules`, `Decision Gates`, `Execution Steps`, `Output Contract`, `References`), preservando su rigor de auditoría y la propuesta de Conventional Commits al aprobar código.
 - **`ingeniero-sprint` (`@Ingeniero`)**: nueva skill ejecutora de órdenes técnicas de mini-sprint en pantalla, enfocada en cumplimiento estricto de contratos, pruebas, linters y entrega limpia para revisión.
-- **Salidas y bloques de traspaso (handoff) inmunes a recortes en `agy`**: estandarización del cierre de cada turno con bloques planos resistentes al recorte de margen izquierdo al copiar en `agy`, apoyados en rutas en disco e inspección directa de `git diff` desde el repositorio.
+- **Salidas, buzón efímero de mini-sprints y bloques de traspaso (handoff) inmunes a recortes en `agy`**:
+  - Las órdenes técnicas de mini-sprint no se versionan en Git como documentos permanentes del proyecto, pero se emiten en un buzón local efímero ignorado por Git (`.minisprints/pdr-<NNN>-ms<X>.md`) para evitar copiar órdenes extensas desde la terminal mientras exista el defecto de recorte de margen izquierdo en `agy`.
+  - Estandarización del cierre de cada turno con bloques planos cortos apoyados en rutas en disco (`.minisprints/`, `docs/sprints/`) e inspección directa de `git diff` desde el repositorio.
 
 ### 3.4 Instalador Multi-Herramienta (`install.sh`)
 
@@ -185,3 +187,4 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 - **2026-11-26 — v2 (`Revisor Técnico` + `zitrojj` + adjudicación `Arquitecto`)**: incorporación de identidad *personal-first dotfiles* y métrica norte `< 2 min`; separación estricta entre sincronización/versionado (`git`) y materialización/salud de enlaces (`install.sh` / `status`); paquete indivisible de skills sin perfiles; copia estable por defecto; manifiesto mínimo de propiedad en el Hub (`~/.agents/skills/.skills-agents.json`); descarte de `git pull` dentro del instalador; ratificación de slugs autónomos por sprint (`pdr-<NNN>-<sprint-slug>.md`); adición de *kill criterion*.
 - **2026-11-26 — v3 (`Arquitecto` tras auditoría formal de `Revisor Técnico`)**: resolución del punto crítico C1 adoptando política estilo GNU Stow sin sistema de respaldos (`skip + warn` por defecto y sustitución directa solo bajo `--force` o confirmación explícita en TUI, garantizando manifiesto mínimo, cero carpetas `.bak` duplicadas en escaneos de `SKILL.md` y `uninstall` con cero rastros); incorporación de gates obligatorios del Sprint `003` (matriz de lectura nativa del Hub, subruta de `Pi` y comando `gentle-ai`), columna de verificación real vs *best-effort* en el catálogo, unificación de naming `Antigravity App`, exclusión explícita de `.atl/` en `.gitignore` del Sprint `001` y precisión de redacción en §6.
 - **2026-11-26 — Cierre v3 (`Revisor Técnico`)**: `Aprobado limpio`. Ajuste menor aplicado en §5 reemplazando mención de reversibilidad por desinstalación sin rastros. Documento sellado como contrato de producto para abrir el Sprint `001`.
+- **2026-11-26 — v3.1 (`Arquitecto` + `zitrojj`)**: registro iterativo del buzón efímero ignorado por Git (`.minisprints/pdr-<NNN>-ms<X>.md`) para órdenes de mini-sprint (§3.3) y del gate de preservación de `.git` propio en `~/.agents/skills` para el Sprint `003` (§3.4).
