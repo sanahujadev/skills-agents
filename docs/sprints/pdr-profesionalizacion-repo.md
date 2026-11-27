@@ -1,7 +1,7 @@
 # PDR Funcional — Profesionalización del Repositorio e Instalador Multi-Herramienta
 
 > **Tipo de documento:** PDR Funcional / Contrato de Producto (No Técnico — Documento Vivo e Iterativo)
-> **Estado:** `aprobado limpio — contrato de producto activo (v3.4)`
+> **Estado:** `implementado — iniciativa completada (Sprints 001–006 cerrados, v3.4)`
 > **Fecha de creación:** 2026-11-26
 > **Última actualización:** 2026-11-27
 > **Cliente / Product Owner:** `zitrojj`
@@ -178,7 +178,7 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 - [x] Una máquina Linux limpia alcanza el flujo de trabajo completo mediante `git clone && cd skills-agents && ./install.sh` en menos de 2 minutos.
 - [x] El conjunto de skills instalado es idéntico en todas las máquinas (paquete completo indivisible), variando únicamente qué herramientas destino selecciona el usuario en cada entorno.
 - [x] La tríada obedece la gobernanza declarada del proyecto (`AGENTS.md` + `docs/technical-notes.md`), respeta la economía de cada rol (cero escaneo masivo en `@Arquitecto`, cero ejecución de tests/builds en `@Revisor Técnico`, tests sociables `GIVEN/WHEN/THEN/WHY` en `@Ingeniero`) y permite commitear cada mini-sprint directamente tras el `APROBADO para merge` y actualización de `ADR` por el Revisor.
-- [ ] `@Revisor Técnico` persiste sus dictámenes en `.minisprints/*-review.md` (evitando copiar bloques desde clientes con fallos de renderizado Markdown), `@Ingeniero` y `@Arquitecto` los consumen desde disco, y `@Arquitecto` avanza automáticamente a `MS(X+1)` o al siguiente sprint/cierre documental sin pedir permiso tras cada commit limpio.
+- [x] `@Revisor Técnico` persiste sus dictámenes en `.minisprints/*-review.md` (evitando copiar bloques desde clientes con fallos de renderizado Markdown), `@Ingeniero` y `@Arquitecto` los consumen desde disco, y `@Arquitecto` avanza automáticamente a `MS(X+1)` o al siguiente sprint/cierre documental sin pedir permiso tras cada commit limpio.
 - [x] Ejecutar `git pull && ./install.sh` actualiza la materialización de forma idempotente, podando renombres propios y aplicando `skip + warn` ante colisiones ajenas sin afectar skills de terceros en `~/.agents/skills/`.
 - [x] `./install.sh status` (y su alias `doctor`) detecta enlaces rotos, ausencias y entradas no gestionadas sin realizar escrituras en disco.
 - [x] `./install.sh uninstall` retira enlaces propios, entradas del Hub y `.skills-agents.json` dejando **cero rastros** del instalador en el sistema.
@@ -196,7 +196,7 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 
 ## 8. Preguntas Abiertas para el Cliente
 
-*(Sin bloqueantes abiertos tras el cierre de la iteración `v3.3`. Sección activa para registrar futuras consultas durante los Sprints `003` a `005`.)*
+*(Sin bloqueantes ni pendientes abiertos: los Sprints `001` a `006` han quedado implementados y auditados en `main`.)*
 
 ---
 
@@ -210,3 +210,4 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 - **2026-11-26 — v3.2 (`Arquitecto` tras observación `I4` de `Revisor Técnico` en `PDR-002`)**: reconciliación de la descripción de `ingeniero-sprint` en §3.3 para explicitar la lectura desde `.minisprints/pdr-<NNN>-ms<X>.md` con *fallback* en pantalla y entrega limpia en índice.
 - **2026-11-27 — v3.3 (`Arquitecto` + `zitrojj` tras sesión de diseño *grill-me*)**: inserción del Sprint `003` dedicado a gobernanza transversal de proyecto (`AGENTS.md` + `docs/technical-notes.md` con plantilla `assets/technical-notes-template.md`), economía diferenciada de modelos, prohibición de ejecución de tests/builds en `@Revisor Técnico`, certificación y cierre directo de `adr-<NNN>-<sprint-slug>.md` por el Revisor al aprobar diffs (con `Addendum` opcional del Arquitecto) y estándar de tests sociables `GIVEN/WHEN/THEN/WHY` en `@Ingeniero`; renumeración correlativa del motor `install.sh` al Sprint `004` y la TUI interactiva al Sprint `005` para validar el nuevo flujo en caliente.
 - **2026-11-27 — v3.4 (`Arquitecto` + `zitrojj` tras completar Sprints `004` y `005` en combate real, auditado por `Revisor Técnico`)**: tildado de los criterios completados en los Sprints `001`–`005` (`117/117` tests en verde) e inserción aprobada del Sprint `006` para incorporar persistencia sistemática de revisiones en `.minisprints/*-review.md` (mitigando fallos de renderizado Markdown en OpenCode y eliminando copiado manual de dictámenes largos), avance autónomo sin pedir permiso entre mini-sprints y cierre de sprints en `arquitecto-sprint`, y limpieza menor `M1`–`M3` en `install.sh`.
+- **2026-11-27 — Cierre definitivo (`Arquitecto` tras `ADR-006` en `05e7567`)**: los 9 criterios de éxito de §6 quedan cumplidos (`[x]`) con los Sprints `001` a `006` en estado `implementado` y `118/118` pruebas automatizadas en verde (`43` estructurales + `39` de tríada + `36` del instalador CLI/TUI/E2E).
