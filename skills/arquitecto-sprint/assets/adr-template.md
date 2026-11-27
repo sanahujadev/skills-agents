@@ -25,7 +25,7 @@
 
 ## 3.1 Registro incremental: Mini-Sprint 1
 
-> Este bloque se replica de forma inmutable por cada mini-sprint completado (`Mini-Sprint 1`, `Mini-Sprint 2`, etc.). Documenta lo que efectivamente se construyó, los desafíos resueltos y las decisiones de diseño tomadas durante la implementación.
+> `@Arquitecto` inicializa este ADR (`§1, §2, §4, §5` y tablas base) al aprobarse el PDR técnico. `@Revisor Técnico` anexa `## 3.1`..`## 3.X` al emitir `APROBADO para merge`, actualiza `Estado`, `§6–10` e `Historial`, y sella `implementado` al aprobar el último mini-sprint.
 
 ### 3.1.1 [Detalles técnicos y contratos implementados en MS1]
 - [Decisiones de implementación, contratos de interfaz, DTOs y persistencia.]
@@ -104,8 +104,17 @@
 
 ## Historial
 
-- [[YYYY-MM-DD]] `Arquitecto`: creación del borrador incremental de ADR-[NUM]. Se registra MS1 tras revisión; PDR-[NUM] sellado y ADR en estado `en implementación`.
-- [[YYYY-MM-DD]] `Arquitecto`: registro de MS2 tras revisión de código de `@Revisor Técnico`...
+- [[YYYY-MM-DD]] `Arquitecto`: inicialización de ADR-[NUM] tras sellar PDR-[NUM]; estado `en implementación`.
+- [[YYYY-MM-DD]] `Revisor Técnico`: registro de MS1 tras `APROBADO para merge` en `git diff --cached`.
+
+---
+
+<!-- Bloque opcional post-cierre (uso exclusivo de @Arquitecto o Humano sin alterar ## 3.1..3.N;
+     puede precisar matices o corregir/revertir un Estado 'implementado' prematuro):
+## Addendum Arquitectónico
+
+- [[YYYY-MM-DD]] `Arquitecto`: [Matiz arquitectónico o corrección de estado posterior al cierre.]
+-->
 
 ---
 

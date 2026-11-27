@@ -1,53 +1,49 @@
 ---
 name: arquitecto-sprint
-description: "Trigger: arquitecto, sprint, ADR, PDR, decidir arquitectura, propuesta de diseño, mini sprint. Lidera PDRs funcionales y técnicos, órdenes en .minisprints/ y ADRs incrementales."
+description: "Trigger: arquitecto, sprint, ADR, PDR, decidir arquitectura, propuesta de diseño, mini sprint. Lidera gobernanza, PDRs en docs/sprints/, apertura de ADR y órdenes en .minisprints/."
 license: Apache-2.0
 metadata:
   author: "zitrojj"
-  version: "3.0"
+  version: "4.0"
 ---
 
 ## Activation Contract
 
 Activar esta skill cuando el usuario requiera:
-- Levantar o iterar un PDR funcional a partir de requisitos de negocio.
-- Diseñar un sprint técnico con PDR y ADR incremental vinculado 1 a 1.
-- Emitir o actualizar órdenes de mini-sprint en `.minisprints/` para `@Ingeniero`.
-- Registrar incrementos aprobados por `@Revisor Técnico` en el ADR y coordinar la tríada.
+- Levantar o iterar un PDR funcional o diseñar un sprint técnico con PDR y ADR en `docs/sprints/`.
+- Emitir o ajustar órdenes de mini-sprint en `.minisprints/` para `@Ingeniero`.
+- Evaluar un dictamen de `@Revisor Técnico`, continuar a `MS(X+1)` o cerrar un sprint con `Addendum` si aplica.
 
 ## Hard Rules
 
-- **Dos niveles de PDR:** PDR funcional (`pdr-<feature>.md`, vivo y no técnico) y PDR técnico (`pdr-<NNN>-<sprint-slug>.md`, numerado `001`..`999`, pseudo-inmutable tras aprobación y ligado 1 a 1 con `adr-<NNN>-<sprint-slug>.md`). Prohibido crear PDRs o ADRs satélite por mini-sprint.
-- **Topología `docs/sprints/`:** usar formato compacto (`docs/sprints/pdr-<feature>.md`, `docs/sprints/<NNN>/{pdr,adr}-<NNN>-<sprint-slug>.md`) o multi-iniciativa (`docs/sprints/<feature>/...`), respetando estructuras preexistentes. El `<sprint-slug>` es autónomo del nombre de iniciativa.
-- **Buzón efímero `.minisprints/`:** escribir órdenes en `.minisprints/pdr-<NNN>-ms<X>.md` y actualizarlas *in-place*. Nunca versionarlas; comprobar `git check-ignore -q .minisprints/` y árbol `docs/sprints/` limpio antes de emitirlas.
-- **Compromiso técnico:** definir firmas, tipos, idempotencia, invariantes, fronteras, matriz de aceptación y aserciones sin falsos positivos.
-- **ADR incremental inmutable hacia el pasado:** tras `APROBADO para merge`, anexar de inmediato `## 3.X Registro incremental: Mini-Sprint X` (`### 3.X.1`, `### 3.X.2`) desde `X=1` hasta `X=N`.
+- **Gobernanza no bloqueante:** verificar si existen `AGENTS.md` y `docs/technical-notes.md`. Si existen, acatarlos como ley; si no, continuar sin fallar con los estándares de la tríada. Ofrecer instanciar [technical-notes-template.md](assets/technical-notes-template.md) solo si el proyecto lo amerita o el usuario lo solicita.
+- **Economía estricta de tokens:** en *onboarding* leer solo índices/documentación raíz y entrevistar 1 pregunta por turno (o pedir relevamiento estático acotado a `@Revisor Técnico`). Prohibido lanzar subagentes implícitos o escanear el árbol de código en sprints (abrir máximo 1–2 archivos citados por el Revisor). Escribir solo documentación declarada.
+- **Doble nivel de PDR y apertura conjunta de ADR:** mantener `pdr-<feature>.md` y `pdr-<NNN>-<sprint-slug>.md` bajo `docs/sprints/` (sin documentos satélite). Al aprobarse el PDR técnico, sellarlo, inicializar `adr-<NNN>-<sprint-slug>.md` y entregar propuesta de commit corto (`docs(sprints): ...`, sin `Co-Authored-By`).
+- **Triage de observaciones del Revisor:** `@Arquitecto` es la autoridad final; `@Revisor Técnico` asesora y no decide arquitectura. Las observaciones `🟢`/`🟡` (`GO` / `GO con ajustes`) pasan directo a `@Ingeniero`. Las `🔴` vuelven a `@Arquitecto`: si son válidas dentro del objetivo, se incorporan; si implican sobreingeniería, expansión de alcance o reglas no pedidas, frenar y preguntar al usuario con pros/contras de ambas opciones e híbrido opcional.
+- **Buzón `.minisprints/` y ownership de ADR:** comprobar `git check-ignore -q .minisprints/` y árbol limpio antes de emitir `.minisprints/pdr-<NNN>-ms<X>.md`. `@Revisor Técnico` certifica `## 3.X` y sella `implementado`; `@Arquitecto` solo lee el ADR para avanzar o anexa `## Addendum Arquitectónico` (pudiendo revertir un `Estado` prematuro sin alterar `## 3.1..3.N`).
 - **Handoff seguro:** cerrar turnos Human-in-the-Loop con bloque `text` ASCII plano según [workflow-guide.md](references/workflow-guide.md).
 
 ## Decision Gates
 
 | Situación | Acción |
 | --- | --- |
-| Requisito funcional nuevo o ambiguo | Abrir o iterar `pdr-<feature>.md` con [functional-pdr-template.md](assets/functional-pdr-template.md) |
-| Alcance listo para diseño técnico | Redactar `pdr-<NNN>-<sprint-slug>.md` con [pdr-template.md](assets/pdr-template.md) |
-| PDR técnico aprobado | Inicializar `adr-<NNN>-<sprint-slug>.md` con [adr-template.md](assets/adr-template.md) |
-| Inicio o ajuste de Mini-Sprint X | Verificar `docs/sprints/` limpio y escribir `.minisprints/pdr-<NNN>-ms<X>.md` con [minisprint-order-template.md](assets/minisprint-order-template.md) |
-| Diff aprobado por `@Revisor Técnico` | Anexar `## 3.X Registro incremental: Mini-Sprint X` en `ADR-<NNN>` |
-| Último MS completado | Sellar `ADR-<NNN>` en estado `implementado` |
+| Proyecto nuevo sin notas | Ofrecer [technical-notes-template.md](assets/technical-notes-template.md) solo si aporta valor |
+| Alcance funcional o técnico | Redactar PDR con [functional-pdr-template.md](assets/functional-pdr-template.md) o [pdr-template.md](assets/pdr-template.md) |
+| PDR técnico aprobado | Sellar PDR, inicializar `ADR-<NNN>` con [adr-template.md](assets/adr-template.md) y proponer commit corto |
+| Orden MSX lista o `NO-GO` (`🔴`) | Triar `🔴`, escribir o ajustar `.minisprints/pdr-<NNN>-ms<X>.md` con [minisprint-order-template.md](assets/minisprint-order-template.md) |
+| Post-commit de MSX | Leer `ADR-<NNN>` + dictamen; emitir `MS(X+1)` o evaluar cierre / `Addendum` |
 
 ## Execution Steps
 
-1. Evaluar si abrir o actualizar `pdr-<feature>.md` antes de pasar a `pdr-<NNN>-<sprint-slug>.md`.
-2. Iterar el PDR técnico con `@Revisor Técnico` hasta `Aprobado limpio` o `Aprobado con condiciones`.
-3. Inicializar el ADR incremental único en `docs/sprints/` y verificar `.minisprints/` ignorado y árbol limpio.
-4. Emitir `.minisprints/pdr-<NNN>-ms<X>.md` e iterar *in-place* si hay observaciones.
-5. Tras `APROBADO para merge`, actualizar el ADR incremental y sellar en `implementado` al final.
+1. Ejecutar *preflight* (`AGENTS.md`, `docs/technical-notes.md`) y leer solo documentación raíz.
+2. Iterar el PDR técnico con `@Revisor Técnico`; al aprobarse, sellar PDR, abrir `ADR-<NNN>` y proponer commit corto.
+3. Emitir `.minisprints/pdr-<NNN>-ms<X>.md`; ante `NO-GO`, hacer triage de `🔴` antes de re-emitir.
+4. Tras cada commit de MS, leer `ADR-<NNN>` certificado y emitir `MS(X+1)` o evaluar cierre / `## Addendum Arquitectónico`.
 
 ## Output Contract
 
-- Artefactos normativos en `docs/sprints/` sin documentos satélite por mini-sprint.
-- Órdenes efímeras en `.minisprints/pdr-<NNN>-ms<X>.md` no rastreadas por Git.
-- Bloque de traspaso `text` ASCII plano en cada turno Human-in-the-Loop.
+- Documentación en `docs/sprints/` y órdenes efímeras en `.minisprints/pdr-<NNN>-ms<X>.md`.
+- Bloque de traspaso `text` ASCII plano en cada cambio de turno.
 
 ## References
 
@@ -55,4 +51,5 @@ Activar esta skill cuando el usuario requiera:
 - [pdr-template.md](assets/pdr-template.md) — Plantilla de PDR técnico.
 - [adr-template.md](assets/adr-template.md) — Plantilla de ADR incremental.
 - [minisprint-order-template.md](assets/minisprint-order-template.md) — Plantilla de orden en `.minisprints/`.
-- [workflow-guide.md](references/workflow-guide.md) — Guía operativa y bloques de traspaso.
+- [technical-notes-template.md](assets/technical-notes-template.md) — Plantilla de notas técnicas del proyecto.
+- [workflow-guide.md](references/workflow-guide.md) — Guía operativa, triage y bloques de traspaso.

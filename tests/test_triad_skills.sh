@@ -60,11 +60,19 @@ validate_triad_root() {
   # T1(a): Base structural validator R1-R6
   "$BASE_VALIDATOR" --root "$TARGET_ROOT" >"$v_out" 2>"$v_err" || v_rc=$?
   if [[ "$v_rc" -ne 0 || -s "$v_err" ]]; then
-    report_failure "T1" "skills" "Structural validator validate_skills.sh failed (rc=$v_rc)"
+    local first_err=""
+    if [[ -s "$v_err" ]]; then
+      first_err="$(awk 'NF { print; exit }' "$v_err")"
+    fi
+    if [[ -n "$first_err" ]]; then
+      report_failure "T1" "skills" "Structural validator validate_skills.sh failed (rc=$v_rc): $first_err"
+    else
+      report_failure "T1" "skills" "Structural validator validate_skills.sh failed (rc=$v_rc)"
+    fi
   fi
   rm -rf "$v_tmp"
 
-  # T1(b): Exact 13 triad files must exist as regular, readable, non-empty files
+  # T1(b): Exact 14 triad files must exist as regular, readable, non-empty files
   local -a triad_files=(
     "skills/arquitecto-sprint/SKILL.md"
     "skills/arquitecto-sprint/references/workflow-guide.md"
@@ -72,6 +80,7 @@ validate_triad_root() {
     "skills/arquitecto-sprint/assets/functional-pdr-template.md"
     "skills/arquitecto-sprint/assets/minisprint-order-template.md"
     "skills/arquitecto-sprint/assets/pdr-template.md"
+    "skills/arquitecto-sprint/assets/technical-notes-template.md"
     "skills/arquitecto-revisor/SKILL.md"
     "skills/arquitecto-revisor/references/review-criteria.md"
     "skills/arquitecto-revisor/assets/adr-review-template.md"
@@ -92,10 +101,12 @@ validate_triad_root() {
   local -a triad_slugs=("arquitecto-sprint" "arquitecto-revisor" "ingeniero-sprint")
   local slug expected_ver skill_md
   for slug in "${triad_slugs[@]}"; do
-    if [[ "$slug" == "ingeniero-sprint" ]]; then
-      expected_ver="1.0"
-    else
+    if [[ "$slug" == "arquitecto-sprint" ]]; then
+      expected_ver="4.0"
+    elif [[ "$slug" == "arquitecto-revisor" ]]; then
       expected_ver="3.0"
+    else
+      expected_ver="1.0"
     fi
     skill_md="$TARGET_ROOT/skills/$slug/SKILL.md"
     if [[ -f "$skill_md" && -r "$skill_md" && -s "$skill_md" ]]; then
@@ -247,7 +258,7 @@ validate_triad_root() {
         FNR == 1 {
           if (NR > 1) end_file()
           file = FILENAME
-          rel = file; sub("^" root, "", rel)
+          rel = file; if (index(rel, root) == 1) rel = substr(rel, length(root) + 1)
           in_text = 0; in_other = 0; fc = ""; fl = 0
         }
         in_other {
@@ -331,7 +342,8 @@ validate_triad_root() {
   check_literals "skills/arquitecto-sprint/SKILL.md" \
     "assets/adr-template.md" "assets/functional-pdr-template.md" \
     "assets/minisprint-order-template.md" "assets/pdr-template.md" \
-    "references/workflow-guide.md" "docs/sprints/" ".minisprints/"
+    "assets/technical-notes-template.md" "references/workflow-guide.md" \
+    "AGENTS.md" "technical-notes.md" "docs/sprints/" ".minisprints/" "Addendum"
   check_literals "skills/arquitecto-revisor/SKILL.md" \
     "assets/adr-review-template.md" "assets/diff-review-template.md" \
     "references/review-criteria.md" "git diff --cached" \
@@ -627,6 +639,10 @@ assert_fail_rule "T6 missing text block in references/" "T6" "$SELF_SCRIPT" --ro
 make_baseline_fixture
 sed -i 's/Co-Authored-By/Removed-Trailer/g' "$d/skills/arquitecto-revisor/SKILL.md"
 assert_fail_rule "T6 missing T6-c literal" "T6" "$SELF_SCRIPT" --root "$d"
+
+make_baseline_fixture
+sed -i 's/Addendum/Nota/g' "$d/skills/arquitecto-sprint/SKILL.md"
+assert_fail_rule "T6 missing v4.0 Addendum literal" "T6" "$SELF_SCRIPT" --root "$d"
 
 # 10. T7 negative cases
 make_baseline_fixture
