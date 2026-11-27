@@ -972,6 +972,85 @@ test_tui_cancel_keys_esc_eof_and_sigint_exit_130() {
   assert_eq "" "$(find "$CASE_HOME" -mindepth 1)" "zero writes on SIGINT"
 }
 
+test_e2e_git_clone_interactive_install_under_two_minutes() {
+  # GIVEN an isolated git snapshot of the current working tree and realistic Linux tool markers
+  # WHEN cloning the snapshot, running cd "$WORK_CLONE" && ./install.sh in PTY (Enter), and running status
+  # THEN clone + interactive install + status complete in < 120s (flow check, not micro-benchmark) with healthy Hub/agy
+  # WHY Quick Start must work end-to-end under 2 minutes on a fresh clone without global git config
+  local snap_origin work_clone
+  snap_origin="$(mktemp -d "$TMP_BASE/snap_origin.XXXXXX")"
+  work_clone="$(mktemp -d "$TMP_BASE/work_clone.XXXXXX")"
+
+  cp "$REPO_ROOT/install.sh" "$snap_origin/install.sh"
+  chmod 0755 "$snap_origin/install.sh"
+  cp "$REPO_ROOT/README.md" "$snap_origin/README.md"
+  cp "$REPO_ROOT/LICENSE" "$snap_origin/LICENSE"
+  cp "$REPO_ROOT/.gitignore" "$snap_origin/.gitignore"
+  cp -r "$REPO_ROOT/skills" "$snap_origin/skills"
+  cp -r "$REPO_ROOT/tests" "$snap_origin/tests"
+
+  env -i HOME="$CASE_HOME" PATH="$MOCK_BIN:/usr/bin:/bin" LC_ALL=C git init -q "$snap_origin"
+  env -i HOME="$CASE_HOME" PATH="$MOCK_BIN:/usr/bin:/bin" LC_ALL=C git -C "$snap_origin" add .
+  env -i HOME="$CASE_HOME" PATH="$MOCK_BIN:/usr/bin:/bin" LC_ALL=C \
+    git -C "$snap_origin" -c user.name="test" -c user.email="test@example.invalid" -c commit.gpgsign=false \
+    commit -qm "working tree snapshot"
+
+  mkdir -p "$CASE_HOME/.gemini/antigravity-cli" "$CASE_HOME/.config/opencode" "$CASE_HOME/.pi/agent"
+
+  local start_ts elapsed out rc=0
+  start_ts="$(date +%s)"
+
+  env -i HOME="$CASE_HOME" PATH="$MOCK_BIN:/usr/bin:/bin" LC_ALL=C git clone -q "$snap_origin" "$work_clone"
+  grep -Fq "./tests/test_install.sh" "$work_clone/README.md" || return 1
+
+  local work_q
+  printf -v work_q '%q' "$work_clone"
+  out="$(printf '\n' | env -i HOME="$CASE_HOME" PATH="$MOCK_BIN:/usr/bin:/bin" TERM="xterm-256color" LC_ALL=C \
+    script -qefc "cd $work_q && ./install.sh" /dev/null)" || rc=$?
+  assert_eq "0" "$rc" "cloned PTY install exits 0"
+
+  local status_out
+  status_out="$(run_installer_in_env "$work_clone/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)"
+  grep -Fq "OK: status healthy." <<< "$status_out" || return 1
+
+  elapsed=$(( $(date +%s) - start_ts ))
+  (( elapsed < 120 )) || return 1
+
+  local slug
+  for slug in arquitecto-sprint arquitecto-revisor ingeniero-sprint; do
+    [[ -d "$CASE_HOME/.agents/skills/$slug" ]] || return 1
+    [[ -L "$CASE_HOME/.gemini/antigravity-cli/skills/$slug" ]] || return 1
+  done
+}
+
+test_readme_synchronized_with_installer_cli_and_no_interim_notes() {
+  # GIVEN README.md and the output of install.sh --help
+  # WHEN auditing subcommands, flags, 10 catalog slugs, exit 130, 4 test scripts, and absence of interim notes
+  # THEN every CLI contract item is documented in README.md and zero interim installation notes remain
+  # WHY README.md must stay strictly synchronized with install.sh --help and repository test suites
+  local readme="$REPO_ROOT/README.md"
+  local help_out
+  help_out="$(run_installer_in_env "$INSTALLER" "" "/usr/bin:/bin" --help)"
+
+  local tok
+  for tok in \
+    install status doctor uninstall \
+    --all --tools --custom-dir --dev-link --force --dry-run --yes --help \
+    130 '~/.agents/skills' '.skills-agents.json' \
+    './tests/validate_skills.sh' './tests/test_validate_skills.sh' \
+    './tests/test_triad_skills.sh' './tests/test_install.sh'; do
+    grep -Fq -- "$tok" "$readme" || { printf 'Missing in README.md: %s\n' "$tok" >&2; return 1; }
+  done
+
+  local slug
+  while IFS= read -r slug; do
+    [[ -z "$slug" ]] && continue
+    grep -Fq -- "$slug" "$readme" || { printf 'Missing tool slug in README.md: %s\n' "$slug" >&2; return 1; }
+  done < <(awk '/^Supported tools:/{f=1;next} /^Exit codes:/{f=0} f && NF {print $1}' <<< "$help_out")
+
+  ! grep -Eq 'Manual Installation \(Interim\)|Until the interactive|cp -r skills/\*' "$readme" || return 1
+}
+
 run_test test_help_prioritized_before_home_validation
 run_test test_no_targets_vs_dry_run_default_all
 run_test test_invalid_cli_flags_tools_and_subcommand_guards
@@ -1006,6 +1085,8 @@ run_test test_tui_custom_dir_prompt_validation_and_persistence
 run_test test_tui_dry_run_toggle_skips_writes_and_collision_screen
 run_test test_tui_collision_screen_quit_skip_and_replace
 run_test test_tui_cancel_keys_esc_eof_and_sigint_exit_130
+run_test test_e2e_git_clone_interactive_install_under_two_minutes
+run_test test_readme_synchronized_with_installer_cli_and_no_interim_notes
 
 if [[ "$TESTS_FAILED" -eq 0 ]]; then
   printf 'OK: all %d installer test(s) passed.\n' "$TESTS_RUN"

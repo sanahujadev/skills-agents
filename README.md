@@ -1,53 +1,89 @@
 # skills-agents
 
-Personal dotfiles repository of reusable skills for AI coding agents.
+Portable dotfiles repository containing an LLM-first AI coding agent skill triad and a dependency-free multi-tool installer (`./install.sh`) designed for Linux and Fedora Workstation.
+
+## Quick Start (< 2 min)
+
+```bash
+git clone <repo-url> skills-agents
+cd skills-agents
+./install.sh
+./install.sh status
+```
+
+On an interactive terminal (`TTY`), `./install.sh` launches the inline TUI, autodetects installed tools, and materializes the full skill package with a single `Enter`. In non-interactive environments or scripts, pass `--all`, `--tools <csv>`, or `--custom-dir <dir>`.
 
 ## Product Posture & Support
 
-- **Personal-first**: Designed and maintained primarily for the author's own workflows and tooling.
-- **Linux-only by design**: Built and verified on Linux. Windows is out of scope; any use on other platforms is limited to manual copying.
-- **No-support SLA**: Issues are addressed solely at the author's discretion and interest. Improvements and fixes are welcome via Pull Request.
+- **Personal-first**: Built and maintained primarily for the author's daily workflows.
+- **Linux-only by design**: Verified on Linux (Fedora Workstation priority) using Bash `5+` and standard POSIX/GNU utilities—zero `sudo`, zero external dependencies (`jq`, `python3`, `gum`, `fzf`), and zero network calls or `git pull` inside `./install.sh` (`git` syncs versions; `./install.sh` materializes locally). Windows is out of scope (manual copy only).
+- **No-support SLA**: Issues are addressed solely at the author's discretion; improvements are welcome via Pull Request.
 
 ## Available Skills
 
 | Skill | Path | Purpose |
 | --- | --- | --- |
-| `arquitecto-sprint` | `skills/arquitecto-sprint/` | Leads conditional governance (`AGENTS.md`, `docs/technical-notes.md`), functional/technical PDRs under `docs/sprints/`, `.minisprints/` orders, triage of review findings, and ADR initialization. |
-| `arquitecto-revisor` | `skills/arquitecto-revisor/` | Acts as critical advisor auditing PDRs, `.minisprints/` orders, and `git diff --cached` statically (without running tests/builds), and certifies ADRs on disk upon `APROBADO para merge`. |
-| `ingeniero-sprint` | `skills/ingeniero-sprint/` | Executes `.minisprints/` orders under conditional governance, applies non-decisional adjustments, writes sociable `GIVEN/WHEN/THEN/WHY` tests, and stages clean increments with deterministic evidence. |
+| `arquitecto-sprint` | `skills/arquitecto-sprint/` | `v4.0` — Leads conditional governance (`AGENTS.md`, `docs/technical-notes.md`), functional/technical PDRs under `docs/sprints/`, `.minisprints/` orders, triage of review findings, and ADR initialization. |
+| `arquitecto-revisor` | `skills/arquitecto-revisor/` | `v4.0` — Critical advisor auditing PDRs, `.minisprints/` orders, and `git diff --cached` statically (without running tests/builds), certifying ADRs on disk upon `APROBADO para merge`. |
+| `ingeniero-sprint` | `skills/ingeniero-sprint/` | `v2.0` — Executes `.minisprints/` orders under conditional governance, integrates non-decisional adjustments, writes sociable `GIVEN/WHEN/THEN/WHY` tests, and stages clean increments with deterministic evidence. |
+
+## Installer Usage & Tool Matrix
+
+### Hub & Ownership Manifest
+
+`./install.sh` materializes the full skill package as an indivisible unit under `~/.agents/skills/<slug>` in `copy` mode (default; disposable copies refreshed via `git pull && ./install.sh --all`) or `--dev-link` mode (live symlinks to `<repo>/skills/<slug>`). Managed state is tracked in `~/.agents/skills/.skills-agents.json` without embedded versions, git hashes, or `.bak` backups.
+
+### Interactive TUI Controls
+
+- Navigation & selection: `Up`/`Down`/`j`/`k` to move, `Space` or `1`–`7` to toggle a `symlink` tool, `a` to toggle all/none, `m` to switch `copy`/`dev-link`, `d` to toggle `--dry-run`, `c` to add a custom directory, `Enter` to confirm, `q`/`Esc` to cancel (`exit 130`).
+- Reinstallations preload previous choices from `.skills-agents.json`; `hub-native` tools are shown as `[auto: hub-native]`.
+- If unmanaged collisions exist, Screen 2 prompts `[s]` Skip (default), `[r]` Replace & adopt (zero `.bak`), or `[q]` Cancel.
+
+### CLI Subcommands, Options & Exit Codes
+
+- **Subcommands**: `install` (default), `status` (read-only diagnostics), `doctor` (alias for `status`), `uninstall` (zero-trace removal of managed entries).
+- **Options**: `--all`, `--tools <csv>`, `--custom-dir <dir>` (repeatable), `--dev-link`, `--force`, `--dry-run`, `--yes` (`-y`), `--help` (`-h`).
+- **Exit codes**: `0` success / healthy status / clean uninstall; `1` runtime, environment, corrupt-manifest, or degraded/not-installed status; `2` invalid CLI usage or boundary violation; `130` cancelled in TUI or interrupted by signal.
+
+### Supported Tools Matrix (`10` slugs)
+
+| Slug | Tool | Path (`~/...`) | Strategy |
+| --- | --- | --- | --- |
+| `antigravity-app` | Antigravity App | `.gemini/antigravity/skills` | `symlink` |
+| `antigravity-ide` | Antigravity IDE | `.gemini/antigravity-ide/skills` | `symlink` |
+| `agy` | Antigravity CLI | `.gemini/antigravity-cli/skills` | `symlink` |
+| `gemini-cli` | Gemini CLI | `.gemini/skills` | `hub-native` |
+| `opencode` | OpenCode | `.config/opencode/skills` | `hub-native` |
+| `pi` | Pi | `.pi/agent/skills` | `hub-native` |
+| `claude-code` | Claude Code | `.claude/skills` | `symlink` |
+| `codex` | Codex CLI | `.codex/skills` | `symlink` |
+| `cursor` | Cursor | `.cursor/skills` | `symlink` |
+| `windsurf` | Windsurf | `.codeium/windsurf/skills` | `symlink` |
+
+Additional symlink targets outside the catalog can be added with `--custom-dir <dir>`. `hub-native` tools read `~/.agents/skills` directly without per-tool symlinks.
+
+### Collisions, `.git` Preservation & `uninstall`
+
+- Unmanaged entries are skipped with a warning by default (GNU Stow style); pass `--force` (or choose `[r]` in TUI) to replace and adopt them without creating `.bak` files.
+- `~/.agents/skills/.git`, hidden metadata, and third-party skills are never modified or pruned.
+- When `gentle-ai` is present in `PATH`, `install` and `uninstall` run `gentle-ai skill-registry refresh --force` non-fatally.
+- `./install.sh uninstall` removes all managed symlinks, Hub copies, manifest, and empty installer-created directories.
 
 ## Repository Layout
 
+- `install.sh` — Dependency-free Bash `5+` installer, TUI, status diagnostics, and uninstaller.
 - `skills/` — Self-contained skill packages (`SKILL.md`, `assets/`, and `references/`).
 - `docs/sprints/` — Sprint PDRs and incremental ADRs documenting repository evolution.
-- `tests/` — Automated validation scripts and test suites.
-
-## Manual Installation (Interim)
-
-Until the interactive `./install.sh` installer is introduced in Sprints `004`–`005`, copy or symlink the desired skill directories into `~/.agents/skills/`:
-
-```bash
-cp -r skills/* ~/.agents/skills/
-```
+- `tests/` — Automated validation scripts and isolated sociable test suites.
+- `LICENSE` — Apache License 2.0 text.
 
 ## Validation
 
-Run the structural validator against the repository (or a custom directory via `--root <dir>`, see `--help`):
-
 ```bash
 ./tests/validate_skills.sh
-```
-
-Run the isolated structural test suite (independent of working directory):
-
-```bash
 ./tests/test_validate_skills.sh
-```
-
-Run the triad contract validator and isolated test suite (`T1`–`T7`, supporting `--root <dir>` and `--help`):
-
-```bash
 ./tests/test_triad_skills.sh
+./tests/test_install.sh
 ```
 
 ## License
