@@ -1,0 +1,1003 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+# Modular non-interactive installer for skills-agents (Sprint 004 MS1).
+
+CMD="install"
+OPT_ALL=0
+OPT_DEV_LINK=0
+OPT_FORCE=0
+OPT_DRY_RUN=0
+OPT_YES=0
+declare -a OPT_TOOLS=()
+declare -a OPT_CUSTOM_DIRS_RAW=()
+declare -a CUSTOM_DIRS=()
+declare -a EPHEMERAL_PATHS=()
+
+HOME_CANON=""
+AGENTS_DIR=""
+HUB_DIR=""
+MANIFEST_PATH=""
+SCRIPT_REAL=""
+REPO_ROOT=""
+declare -a REPO_SKILLS=()
+
+declare -A TOOL_LABEL=(
+  ["antigravity-app"]="Antigravity App"
+  ["antigravity-ide"]="Antigravity IDE"
+  ["agy"]="Antigravity CLI"
+  ["gemini-cli"]="Gemini CLI"
+  ["opencode"]="OpenCode"
+  ["pi"]="Pi"
+  ["claude-code"]="Claude Code"
+  ["codex"]="Codex CLI"
+  ["cursor"]="Cursor"
+  ["windsurf"]="Windsurf"
+)
+
+declare -A TOOL_STRATEGY=(
+  ["antigravity-app"]="symlink"
+  ["antigravity-ide"]="symlink"
+  ["agy"]="symlink"
+  ["gemini-cli"]="hub-native"
+  ["opencode"]="hub-native"
+  ["pi"]="hub-native"
+  ["claude-code"]="symlink"
+  ["codex"]="symlink"
+  ["cursor"]="symlink"
+  ["windsurf"]="symlink"
+)
+
+declare -A TOOL_REL_PATH=(
+  ["antigravity-app"]=".gemini/antigravity/skills"
+  ["antigravity-ide"]=".gemini/antigravity-ide/skills"
+  ["agy"]=".gemini/antigravity-cli/skills"
+  ["gemini-cli"]=".gemini/skills"
+  ["opencode"]=".config/opencode/skills"
+  ["pi"]=".pi/agent/skills"
+  ["claude-code"]=".claude/skills"
+  ["codex"]=".codex/skills"
+  ["cursor"]=".cursor/skills"
+  ["windsurf"]=".codeium/windsurf/skills"
+)
+
+declare -a ALL_CATALOG_SLUGS=(
+  "antigravity-app"
+  "antigravity-ide"
+  "agy"
+  "gemini-cli"
+  "opencode"
+  "pi"
+  "claude-code"
+  "codex"
+  "cursor"
+  "windsurf"
+)
+
+PREV_HUB_MODE=""
+declare -a PREV_HUB_SKILLS=()
+declare -a PREV_TOOL_LINKS=()
+declare -a PREV_CREATED_DIRS=()
+declare -a PREV_CREATED_FILES=()
+
+declare -a ACTIVE_HUB_SKILLS=()
+declare -a ACTIVE_TOOL_LINKS=()
+declare -a CREATED_DIRS=()
+declare -a CREATED_FILES=()
+
+cleanup_ephemeral() {
+  local p
+  for p in "${EPHEMERAL_PATHS[@]+"${EPHEMERAL_PATHS[@]}"}"; do
+    if [[ -n "$p" && ( -e "$p" || -L "$p" ) ]]; then
+      rm -rf -- "$p" || true
+    fi
+  done
+}
+trap cleanup_ephemeral EXIT INT TERM
+
+usage() {
+  cat <<'EOF'
+Usage: install.sh [SUBCOMMAND] [OPTIONS]
+
+Install and manage skills-agents packages under ~/.agents/skills.
+
+Subcommands:
+  install            Install and reconcile skills (default)
+  status             Show installation status (scheduled for Sprint 004 MS2)
+  doctor             Diagnose installation health (scheduled for Sprint 004 MS2)
+  uninstall          Remove managed skills and links (scheduled for Sprint 004 MS2)
+
+Options:
+  --all              Select all autodetected tools
+  --tools <csv>      Comma-separated list of tool slugs
+  --custom-dir <dir> Additional symlink target directory (repeatable)
+  --dev-link         Symlink ~/.agents/skills/<slug> to repo instead of copying
+  --force            Replace unmanaged collisions and rebuild corrupt manifest
+  --dry-run          Preview changes without modifying the filesystem
+  --yes, -y          Non-interactive confirmation
+  -h, --help         Show this help message and exit 0
+
+Supported tools:
+  antigravity-app    Antigravity App (symlink)
+  antigravity-ide    Antigravity IDE (symlink)
+  agy                Antigravity CLI (symlink)
+  gemini-cli         Gemini CLI (hub-native)
+  opencode           OpenCode (hub-native)
+  pi                 Pi (hub-native)
+  claude-code        Claude Code (symlink)
+  codex              Codex CLI (symlink)
+  cursor             Cursor (symlink)
+  windsurf           Windsurf (symlink)
+
+Exit codes:
+  0  Success
+  1  Runtime, environment, or corrupt-manifest error
+  2  Invalid CLI usage, boundary violation, or unimplemented subcommand
+EOF
+}
+
+parse_help_first() {
+  local arg
+  for arg in "$@"; do
+    if [[ "$arg" == "--" ]]; then
+      break
+    fi
+    if [[ "$arg" == "-h" || "$arg" == "--help" ]]; then
+      usage
+      exit 0
+    fi
+  done
+}
+
+add_tools_csv() {
+  local csv="$1"
+  if [[ -z "$csv" || "$csv" =~ ^,|,,|,$ ]]; then
+    printf '[ERROR] Invalid --tools value: %s\n' "$csv" >&2
+    exit 2
+  fi
+  local -a parts=()
+  IFS=',' read -r -a parts <<< "$csv"
+  local slug
+  for slug in "${parts[@]}"; do
+    if [[ -z "${TOOL_STRATEGY[$slug]:-}" ]]; then
+      printf '[ERROR] Unknown tool slug in --tools: %s\n' "$slug" >&2
+      exit 2
+    fi
+    OPT_TOOLS+=("$slug")
+  done
+}
+
+parse_cli_args() {
+  if [[ $# -gt 0 && "$1" != -* ]]; then
+    case "$1" in
+      install|status|doctor|uninstall)
+        CMD="$1"
+        shift
+        ;;
+      *)
+        printf '[ERROR] Unknown subcommand or positional argument: %s\n' "$1" >&2
+        exit 2
+        ;;
+    esac
+  fi
+
+  if [[ "$CMD" == "status" || "$CMD" == "doctor" || "$CMD" == "uninstall" ]]; then
+    printf '[ERROR] Subcommand '\''%s'\'' is scheduled for Sprint 004 MS2.\n' "$CMD" >&2
+    exit 2
+  fi
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --all)
+        OPT_ALL=1
+        shift
+        ;;
+      --tools)
+        if [[ -z "${2:-}" ]]; then
+          printf '[ERROR] --tools requires a non-empty comma-separated value\n' >&2
+          exit 2
+        fi
+        add_tools_csv "$2"
+        shift 2
+        ;;
+      --tools=*)
+        add_tools_csv "${1#--tools=}"
+        shift
+        ;;
+      --custom-dir)
+        if [[ -z "${2:-}" ]]; then
+          printf '[ERROR] --custom-dir requires a non-empty directory argument\n' >&2
+          exit 2
+        fi
+        OPT_CUSTOM_DIRS_RAW+=("$2")
+        shift 2
+        ;;
+      --custom-dir=*)
+        local cval="${1#--custom-dir=}"
+        if [[ -z "$cval" ]]; then
+          printf '[ERROR] --custom-dir requires a non-empty directory argument\n' >&2
+          exit 2
+        fi
+        OPT_CUSTOM_DIRS_RAW+=("$cval")
+        shift
+        ;;
+      --dev-link)
+        OPT_DEV_LINK=1
+        shift
+        ;;
+      --force)
+        OPT_FORCE=1
+        shift
+        ;;
+      --dry-run)
+        OPT_DRY_RUN=1
+        shift
+        ;;
+      --yes|-y)
+        OPT_YES=1
+        shift
+        ;;
+      *)
+        printf '[ERROR] Unknown option or unexpected argument: %s\n' "$1" >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  if [[ "$OPT_ALL" -eq 0 && "${#OPT_TOOLS[@]}" -eq 0 && "${#OPT_CUSTOM_DIRS_RAW[@]}" -eq 0 ]]; then
+    if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+      OPT_ALL=1
+      printf '[INFO] --dry-run without explicit targets: previewing --all autodetected tools (interactive TUI arrives in Sprint 005).\n'
+    else
+      printf '[ERROR] No target selected. Pass --all, --tools <csv>, --custom-dir <dir>, --dry-run, status, or uninstall (interactive TUI arrives in Sprint 005).\n' >&2
+      exit 2
+    fi
+  fi
+}
+
+validate_environment_and_paths() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    printf '[ERROR] Unsupported OS: Linux is required.\n' >&2
+    exit 1
+  fi
+  if (( BASH_VERSINFO[0] < 5 )); then
+    printf '[ERROR] Bash 5.0+ is required.\n' >&2
+    exit 1
+  fi
+
+  if [[ -z "${HOME:-}" || "$HOME" != /* || "$HOME" =~ [[:cntrl:]] ]]; then
+    printf '[ERROR] Invalid HOME environment variable.\n' >&2
+    exit 2
+  fi
+  HOME_CANON="$(realpath -m -- "$HOME")" || exit 2
+  if [[ -z "$HOME_CANON" || "$HOME_CANON" == "/" ]]; then
+    printf '[ERROR] HOME cannot resolve to root directory /\n' >&2
+    exit 2
+  fi
+
+  AGENTS_DIR="$HOME_CANON/.agents"
+  HUB_DIR="$AGENTS_DIR/skills"
+  MANIFEST_PATH="$HUB_DIR/.skills-agents.json"
+
+  SCRIPT_REAL="$(realpath -- "${BASH_SOURCE[0]}")"
+  REPO_ROOT="$(dirname -- "$SCRIPT_REAL")"
+
+  if [[ ! -d "$REPO_ROOT/skills" ]]; then
+    printf '[ERROR] Repository skills/ directory not found at %s/skills\n' "$REPO_ROOT" >&2
+    exit 1
+  fi
+
+  REPO_SKILLS=()
+  local entry slug
+  while IFS= read -r entry; do
+    [[ -z "$entry" ]] && continue
+    slug="$(basename -- "$entry")"
+    if [[ "$slug" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] && [[ -f "$entry/SKILL.md" && ! -L "$entry/SKILL.md" ]]; then
+      REPO_SKILLS+=("$slug")
+    fi
+  done < <(find "$REPO_ROOT/skills" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | LC_ALL=C sort)
+
+  if [[ "${#REPO_SKILLS[@]}" -eq 0 ]]; then
+    printf '[ERROR] No valid skill packages found under %s/skills\n' "$REPO_ROOT" >&2
+    exit 1
+  fi
+
+  CUSTOM_DIRS=()
+  local -A seen_custom=()
+  local raw expanded canon
+  for raw in "${OPT_CUSTOM_DIRS_RAW[@]+"${OPT_CUSTOM_DIRS_RAW[@]}"}"; do
+    if [[ -z "$raw" || "$raw" =~ [[:cntrl:]] ]]; then
+      printf '[ERROR] Invalid --custom-dir path.\n' >&2
+      exit 2
+    fi
+    if [[ "$raw" == "~" ]]; then
+      expanded="$HOME_CANON"
+    elif [[ "$raw" == "~/"* ]]; then
+      expanded="$HOME_CANON/${raw#\~/}"
+    else
+      expanded="$raw"
+    fi
+    canon="$(realpath -m -- "$expanded")" || exit 2
+    if [[ "$canon" == "/" || "$canon" == "$HOME_CANON" ]]; then
+      printf '[ERROR] --custom-dir cannot point to / or HOME: %s\n' "$canon" >&2
+      exit 2
+    fi
+    if [[ "$REPO_ROOT" == "$canon" || "$REPO_ROOT" == "$canon/"* || "$canon" == "$REPO_ROOT/"* ]]; then
+      printf '[ERROR] --custom-dir cannot overlap repository root: %s\n' "$canon" >&2
+      exit 2
+    fi
+    if [[ "$AGENTS_DIR" == "$canon" || "$AGENTS_DIR" == "$canon/"* || "$canon" == "$AGENTS_DIR/"* ]]; then
+      printf '[ERROR] --custom-dir cannot overlap %s: %s\n' "$AGENTS_DIR" "$canon" >&2
+      exit 2
+    fi
+    if [[ -z "${seen_custom[$canon]:-}" ]]; then
+      seen_custom["$canon"]=1
+      CUSTOM_DIRS+=("$canon")
+    fi
+  done
+}
+
+resolve_symlink_target() {
+  local link_path="$1"
+  local raw
+  raw="$(readlink -- "$link_path")"
+  if [[ "$raw" == /* ]]; then
+    realpath -m -- "$raw"
+  else
+    realpath -m -- "$(dirname -- "$link_path")/$raw"
+  fi
+}
+
+ensure_dir_tracked() {
+  local target_dir="$1"
+  local prefix=""
+  local rest=""
+  if [[ "$target_dir" == "$HOME_CANON" || "$target_dir" == "$HOME_CANON/"* ]]; then
+    prefix="$HOME_CANON"
+    rest="${target_dir#"$HOME_CANON"}"
+  else
+    prefix=""
+    rest="$target_dir"
+  fi
+  rest="${rest#/}"
+  [[ -z "$rest" ]] && return 0
+
+  local -a parts=()
+  IFS='/' read -r -a parts <<< "$rest"
+  local cur="$prefix"
+  local part
+  for part in "${parts[@]}"; do
+    [[ -z "$part" ]] && continue
+    cur="$cur/$part"
+    if [[ ! -e "$cur" && ! -L "$cur" ]]; then
+      if [[ "$OPT_DRY_RUN" -eq 0 ]]; then
+        mkdir -- "$cur"
+        CREATED_DIRS+=("$cur")
+      fi
+    elif [[ ! -d "$cur" ]]; then
+      printf '[ERROR] Path component exists and is not a directory: %s\n' "$cur" >&2
+      exit 1
+    fi
+  done
+}
+
+is_tool_detected() {
+  local slug="$1"
+  case "$slug" in
+    antigravity-app) [[ -d "$HOME_CANON/.gemini/antigravity" ]] ;;
+    antigravity-ide) [[ -d "$HOME_CANON/.gemini/antigravity-ide" ]] ;;
+    agy) [[ -d "$HOME_CANON/.gemini/antigravity-cli" ]] || command -v agy >/dev/null 2>&1 ;;
+    gemini-cli) [[ -d "$HOME_CANON/.gemini/skills" ]] || command -v gemini >/dev/null 2>&1 ;;
+    opencode) [[ -d "$HOME_CANON/.config/opencode" ]] || command -v opencode >/dev/null 2>&1 ;;
+    pi) [[ -d "$HOME_CANON/.pi/agent" ]] || command -v pi >/dev/null 2>&1 ;;
+    claude-code) [[ -d "$HOME_CANON/.claude" ]] || command -v claude >/dev/null 2>&1 ;;
+    codex) [[ -d "$HOME_CANON/.codex" ]] || command -v codex >/dev/null 2>&1 ;;
+    cursor) [[ -d "$HOME_CANON/.cursor" ]] || command -v cursor >/dev/null 2>&1 ;;
+    windsurf) [[ -d "$HOME_CANON/.codeium/windsurf" ]] || command -v windsurf >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "$s"
+}
+
+sort_unique_array() {
+  local -n arr_ref="$1"
+  if [[ "${#arr_ref[@]}" -eq 0 ]]; then
+    return 0
+  fi
+  mapfile -t arr_ref < <(printf '%s\n' "${arr_ref[@]}" | LC_ALL=C sort -u)
+}
+
+write_manifest() {
+  local hub_mode="$1"
+  sort_unique_array ACTIVE_HUB_SKILLS
+  sort_unique_array ACTIVE_TOOL_LINKS
+  sort_unique_array CREATED_DIRS
+  sort_unique_array CREATED_FILES
+
+  local tmp_json
+  tmp_json="$(mktemp "$HUB_DIR/.skills-agents.json.tmp.XXXXXX")"
+  EPHEMERAL_PATHS+=("$tmp_json")
+
+  {
+    printf '{\n'
+    printf '  "schema": 1,\n'
+    printf '  "hub_mode": "%s",\n' "$(json_escape "$hub_mode")"
+
+    write_json_array() {
+      local key="$1"
+      local trailing_comma="$2"
+      local -n items_ref="$3"
+      if [[ "${#items_ref[@]}" -eq 0 ]]; then
+        printf '  "%s": []%s\n' "$key" "$trailing_comma"
+      else
+        printf '  "%s": [\n' "$key"
+        local i
+        for ((i = 0; i < ${#items_ref[@]}; i++)); do
+          local comma=","
+          if (( i == ${#items_ref[@]} - 1 )); then
+            comma=""
+          fi
+          printf '    "%s"%s\n' "$(json_escape "${items_ref[$i]}")" "$comma"
+        done
+        printf '  ]%s\n' "$trailing_comma"
+      fi
+    }
+
+    write_json_array "hub_skills" "," ACTIVE_HUB_SKILLS
+    write_json_array "tool_links" "," ACTIVE_TOOL_LINKS
+    write_json_array "created_dirs" "," CREATED_DIRS
+    write_json_array "created_files" "" CREATED_FILES
+    printf '}\n'
+  } > "$tmp_json"
+
+  mv -f -- "$tmp_json" "$MANIFEST_PATH"
+}
+
+read_manifest() {
+  local mpath="$1"
+  PREV_HUB_MODE=""
+  PREV_HUB_SKILLS=()
+  PREV_TOOL_LINKS=()
+  PREV_CREATED_DIRS=()
+  PREV_CREATED_FILES=()
+
+  if [[ -L "$mpath" || ! -f "$mpath" || ! -r "$mpath" ]]; then
+    return 1
+  fi
+
+  local parsed=""
+  local awk_rc=0
+  parsed="$(LC_ALL=C awk '
+    function fail(msg) { exit 1 }
+    function skip_ws() {
+      while (pos <= len) {
+        ch = substr(src, pos, 1)
+        if (ch == " " || ch == "\t" || ch == "\n" || ch == "\r") pos++
+        else break
+      }
+    }
+    function expect_char(c) {
+      skip_ws()
+      if (pos > len || substr(src, pos, 1) != c) fail("expected " c)
+      pos++
+    }
+    function parse_string(   out, c, nx) {
+      skip_ws()
+      if (pos > len || substr(src, pos, 1) != "\"") fail("expected quote")
+      pos++
+      out = ""
+      while (pos <= len) {
+        c = substr(src, pos, 1)
+        if (c == "\"") { pos++; return out }
+        if (c == "\\") {
+          pos++
+          if (pos > len) fail("dangling escape")
+          nx = substr(src, pos, 1)
+          if (nx == "\\" || nx == "\"") { out = out nx; pos++ }
+          else fail("invalid escape")
+        } else {
+          if (c ~ /[[:cntrl:]]/) fail("control char in string")
+          out = out c
+          pos++
+        }
+      }
+      fail("unterminated string")
+    }
+    function parse_int_one(   d) {
+      skip_ws()
+      if (pos > len || substr(src, pos, 1) != "1") fail("schema must be 1")
+      pos++
+      if (pos <= len && substr(src, pos, 1) ~ /[0-9]/) fail("schema must be 1")
+      return 1
+    }
+    function parse_array(key,   val) {
+      expect_char("[")
+      skip_ws()
+      if (pos <= len && substr(src, pos, 1) == "]") { pos++; return }
+      while (1) {
+        val = parse_string()
+        printf "%s\t%s\n", key, val
+        skip_ws()
+        if (pos <= len && substr(src, pos, 1) == ",") { pos++; continue }
+        if (pos <= len && substr(src, pos, 1) == "]") { pos++; return }
+        fail("expected , or ]")
+      }
+    }
+    BEGIN { src = "" }
+    {
+      if ($0 ~ /[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/) fail("control char")
+      src = (NR == 1 ? $0 : src "\n" $0)
+    }
+    END {
+      if (src == "") fail("empty")
+      pos = 1; len = length(src)
+      expect_char("{")
+      if (parse_string() != "schema") fail("k1")
+      expect_char(":")
+      parse_int_one()
+      expect_char(",")
+      if (parse_string() != "hub_mode") fail("k2")
+      expect_char(":")
+      hm = parse_string()
+      if (hm != "copy" && hm != "dev-link") fail("bad hub_mode")
+      printf "hub_mode\t%s\n", hm
+      expect_char(",")
+      if (parse_string() != "hub_skills") fail("k3")
+      expect_char(":")
+      parse_array("hub_skills")
+      expect_char(",")
+      if (parse_string() != "tool_links") fail("k4")
+      expect_char(":")
+      parse_array("tool_links")
+      expect_char(",")
+      if (parse_string() != "created_dirs") fail("k5")
+      expect_char(":")
+      parse_array("created_dirs")
+      expect_char(",")
+      if (parse_string() != "created_files") fail("k6")
+      expect_char(":")
+      parse_array("created_files")
+      expect_char("}")
+      skip_ws()
+      if (pos <= len) fail("trailing content")
+    }
+  ' "$mpath")" || awk_rc=$?
+
+  if [[ "$awk_rc" -ne 0 ]]; then
+    return 1
+  fi
+
+  local k v
+  while IFS=$'\t' read -r k v; do
+    [[ -z "$k" ]] && continue
+    case "$k" in
+      hub_mode)
+        PREV_HUB_MODE="$v"
+        ;;
+      hub_skills)
+        if [[ ! "$v" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || [[ "$v" =~ [[:cntrl:]] ]]; then
+          return 1
+        fi
+        PREV_HUB_SKILLS+=("$v")
+        ;;
+      tool_links)
+        if [[ "$v" != /* || "$v" =~ [[:cntrl:]] ]]; then
+          return 1
+        fi
+        PREV_TOOL_LINKS+=("$v")
+        ;;
+      created_dirs)
+        if [[ "$v" != /* || "$v" =~ [[:cntrl:]] ]]; then
+          return 1
+        fi
+        PREV_CREATED_DIRS+=("$v")
+        ;;
+      created_files)
+        if [[ "$v" != /* || "$v" =~ [[:cntrl:]] ]]; then
+          return 1
+        fi
+        PREV_CREATED_FILES+=("$v")
+        ;;
+      *)
+        return 1
+        ;;
+    esac
+  done <<< "$parsed"
+
+  [[ -n "$PREV_HUB_MODE" ]]
+}
+
+infer_previous_state() {
+  PREV_HUB_MODE=""
+  PREV_HUB_SKILLS=()
+  PREV_TOOL_LINKS=()
+  PREV_CREATED_DIRS=()
+  PREV_CREATED_FILES=()
+
+  local slug cand resolved
+  for slug in "${REPO_SKILLS[@]}"; do
+    cand="$HUB_DIR/$slug"
+    if [[ -L "$cand" && -e "$cand" ]]; then
+      resolved="$(realpath -- "$cand")"
+      if [[ "$resolved" == "$REPO_ROOT/skills/$slug" ]]; then
+        PREV_HUB_SKILLS+=("$slug")
+      fi
+    elif [[ -d "$cand" && ! -L "$cand" ]]; then
+      if diff -rq -- "$REPO_ROOT/skills/$slug" "$cand" >/dev/null 2>&1; then
+        PREV_HUB_SKILLS+=("$slug")
+      fi
+    fi
+  done
+
+  local -a infer_dirs=()
+  local tslug
+  for tslug in "${ALL_CATALOG_SLUGS[@]}"; do
+    if [[ "${TOOL_STRATEGY[$tslug]}" == "symlink" ]]; then
+      infer_dirs+=("$HOME_CANON/${TOOL_REL_PATH[$tslug]}")
+    fi
+  done
+  local cdir
+  for cdir in "${CUSTOM_DIRS[@]+"${CUSTOM_DIRS[@]}"}"; do
+    [[ -n "$cdir" ]] && infer_dirs+=("$cdir")
+  done
+
+  local idir link_p
+  for idir in "${infer_dirs[@]+"${infer_dirs[@]}"}"; do
+    [[ -d "$idir" ]] || continue
+    for slug in "${PREV_HUB_SKILLS[@]+"${PREV_HUB_SKILLS[@]}"}"; do
+      [[ -z "$slug" ]] && continue
+      link_p="$idir/$slug"
+      if [[ -L "$link_p" ]]; then
+        if [[ "$(resolve_symlink_target "$link_p")" == "$(realpath -m -- "$HUB_DIR/$slug")" ]]; then
+          PREV_TOOL_LINKS+=("$link_p")
+        fi
+      fi
+    done
+  done
+}
+
+in_array() {
+  local needle="$1"
+  shift
+  local item
+  for item in "$@"; do
+    if [[ "$item" == "$needle" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+cmd_install() {
+  local desired_mode="copy"
+  [[ "$OPT_DEV_LINK" -eq 1 ]] && desired_mode="dev-link"
+
+  # 1. Sweep orphan ephemeral files in Hub
+  if [[ "$OPT_DRY_RUN" -eq 0 && -d "$HUB_DIR" ]]; then
+    local stale
+    while IFS= read -r stale; do
+      [[ -z "$stale" ]] && continue
+      rm -rf -- "$stale"
+    done < <(find "$HUB_DIR" -mindepth 1 -maxdepth 1 \( -name '.staging-*' -o -name '.skills-agents.json.tmp.*' \) | LC_ALL=C sort)
+  fi
+
+  # 2. Load previous manifest or infer state
+  if [[ -e "$MANIFEST_PATH" || -L "$MANIFEST_PATH" ]]; then
+    if ! read_manifest "$MANIFEST_PATH"; then
+      if [[ "$OPT_FORCE" -eq 0 ]]; then
+        printf '[ERROR] Corrupt or invalid manifest at %s (re-run with --force to rebuild).\n' "$MANIFEST_PATH" >&2
+        exit 1
+      fi
+      printf '[WARN] Rebuilding invalid manifest at %s (--force).\n' "$MANIFEST_PATH" >&2
+      if [[ "$OPT_DRY_RUN" -eq 0 ]]; then
+        rm -f -- "$MANIFEST_PATH"
+      fi
+      infer_previous_state
+    fi
+  else
+    infer_previous_state
+  fi
+
+  # Determine desired tool selection
+  local -A selected_tools_map=()
+  local tslug
+  if [[ "$OPT_ALL" -eq 1 ]]; then
+    for tslug in "${ALL_CATALOG_SLUGS[@]}"; do
+      if is_tool_detected "$tslug"; then
+        selected_tools_map["$tslug"]=1
+      fi
+    done
+  fi
+  for tslug in "${OPT_TOOLS[@]+"${OPT_TOOLS[@]}"}"; do
+    [[ -n "$tslug" ]] && selected_tools_map["$tslug"]=1
+  done
+
+  local -a DESIRED_HUB_NATIVE=()
+  local -a DESIRED_SYMLINK_DIRS=()
+  local -A seen_symlink_dirs=()
+  for tslug in "${ALL_CATALOG_SLUGS[@]}"; do
+    if [[ -n "${selected_tools_map[$tslug]:-}" ]]; then
+      if [[ "${TOOL_STRATEGY[$tslug]}" == "hub-native" ]]; then
+        DESIRED_HUB_NATIVE+=("$tslug")
+      else
+        local tdir="$HOME_CANON/${TOOL_REL_PATH[$tslug]}"
+        if [[ -z "${seen_symlink_dirs[$tdir]:-}" ]]; then
+          seen_symlink_dirs["$tdir"]=1
+          DESIRED_SYMLINK_DIRS+=("$tdir")
+        fi
+      fi
+    fi
+  done
+  local cdir
+  for cdir in "${CUSTOM_DIRS[@]+"${CUSTOM_DIRS[@]}"}"; do
+    [[ -z "$cdir" ]] && continue
+    if [[ -z "${seen_symlink_dirs[$cdir]:-}" ]]; then
+      seen_symlink_dirs["$cdir"]=1
+      DESIRED_SYMLINK_DIRS+=("$cdir")
+    fi
+  done
+
+  # 3. Declarative pruning of old tool links and old hub skills
+  local old_link old_dir old_base
+  for old_link in "${PREV_TOOL_LINKS[@]+"${PREV_TOOL_LINKS[@]}"}"; do
+    [[ -z "$old_link" ]] && continue
+    old_dir="$(dirname -- "$old_link")"
+    old_base="$(basename -- "$old_link")"
+    if ! in_array "$old_dir" "${DESIRED_SYMLINK_DIRS[@]+"${DESIRED_SYMLINK_DIRS[@]}"}" || ! in_array "$old_base" "${REPO_SKILLS[@]}"; then
+      if [[ -L "$old_link" ]]; then
+        if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+          printf '[DRY-RUN] PRUNE %s\n' "$old_link"
+        else
+          rm -f -- "$old_link"
+          printf '[PRUNE] %s\n' "$old_link"
+        fi
+      elif [[ -e "$old_link" ]]; then
+        printf '[WARN] Expected managed symlink at %s, found non-symlink; leaving untouched.\n' "$old_link" >&2
+      fi
+    fi
+  done
+
+  local old_slug
+  for old_slug in "${PREV_HUB_SKILLS[@]+"${PREV_HUB_SKILLS[@]}"}"; do
+    [[ -z "$old_slug" ]] && continue
+    if ! in_array "$old_slug" "${REPO_SKILLS[@]}"; then
+      local old_hub_entry="$HUB_DIR/$old_slug"
+      if [[ -e "$old_hub_entry" || -L "$old_hub_entry" ]]; then
+        if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+          printf '[DRY-RUN] PRUNE %s\n' "$old_hub_entry"
+        else
+          rm -rf -- "$old_hub_entry"
+          printf '[PRUNE] %s\n' "$old_hub_entry"
+        fi
+      fi
+    fi
+  done
+
+  # 4. Materialize Hub (~/.agents/skills/<slug>)
+  ensure_dir_tracked "$HUB_DIR"
+
+  local slug hub_entry repo_entry
+  for slug in "${REPO_SKILLS[@]}"; do
+    hub_entry="$HUB_DIR/$slug"
+    repo_entry="$REPO_ROOT/skills/$slug"
+    if [[ ( -e "$hub_entry" || -L "$hub_entry" ) && "$OPT_FORCE" -eq 0 ]] && ! in_array "$slug" "${PREV_HUB_SKILLS[@]+"${PREV_HUB_SKILLS[@]}"}"; then
+      printf '[WARN] Collision at %s (unmanaged entry; skipping — pass --force to replace)\n' "$hub_entry" >&2
+      if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+        printf '[DRY-RUN] SKIP (collision) %s\n' "$hub_entry"
+      fi
+      continue
+    fi
+
+    local diverged_owned=0
+    if in_array "$slug" "${PREV_HUB_SKILLS[@]+"${PREV_HUB_SKILLS[@]}"}" && [[ -d "$hub_entry" && ! -L "$hub_entry" ]]; then
+      if ! diff -rq -- "$repo_entry" "$hub_entry" >/dev/null 2>&1; then
+        diverged_owned=1
+      fi
+    fi
+
+    if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+      if [[ "$desired_mode" == "dev-link" ]]; then
+        if [[ "$diverged_owned" -eq 1 ]]; then
+          printf '[DRY-RUN] UPDATE %s (switching diverged Hub copy to --dev-link; Hub copies are disposable)\n' "$hub_entry"
+        else
+          printf '[DRY-RUN] LINK %s -> %s\n' "$hub_entry" "$repo_entry"
+        fi
+      else
+        if [[ "$diverged_owned" -eq 1 ]]; then
+          printf '[DRY-RUN] UPDATE %s (refreshed from repo; Hub copies are disposable)\n' "$hub_entry"
+        else
+          printf '[DRY-RUN] COPY %s\n' "$hub_entry"
+        fi
+      fi
+      ACTIVE_HUB_SKILLS+=("$slug")
+      continue
+    fi
+
+    if [[ "$desired_mode" == "copy" ]]; then
+      local stage_dir
+      stage_dir="$(mktemp -d "$HUB_DIR/.staging-${slug}.XXXXXX")"
+      EPHEMERAL_PATHS+=("$stage_dir")
+      cp -a -- "$repo_entry/." "$stage_dir/"
+      if [[ ! -f "$stage_dir/SKILL.md" ]]; then
+        printf '[ERROR] Staged skill missing SKILL.md: %s\n' "$stage_dir" >&2
+        exit 1
+      fi
+      if [[ -e "$hub_entry" || -L "$hub_entry" ]]; then
+        rm -rf -- "$hub_entry"
+      fi
+      mv -T -- "$stage_dir" "$hub_entry"
+      if [[ "$diverged_owned" -eq 1 ]]; then
+        printf '[UPDATE] %s (refreshed from repo; Hub copies are disposable)\n' "$hub_entry"
+      else
+        printf '[COPY] %s\n' "$hub_entry"
+      fi
+    else
+      if [[ "$diverged_owned" -eq 1 ]]; then
+        printf '[UPDATE] %s (switching diverged Hub copy to --dev-link; Hub copies are disposable)\n' "$hub_entry"
+      fi
+      if [[ -e "$hub_entry" || -L "$hub_entry" ]]; then
+        rm -rf -- "$hub_entry"
+      fi
+      ln -s -- "$repo_entry" "$hub_entry"
+      printf '[LINK] %s -> %s\n' "$hub_entry" "$repo_entry"
+    fi
+    ACTIVE_HUB_SKILLS+=("$slug")
+  done
+
+  # 5a. Hub-native tools
+  for tslug in "${DESIRED_HUB_NATIVE[@]+"${DESIRED_HUB_NATIVE[@]}"}"; do
+    [[ -z "$tslug" ]] && continue
+    printf '[INFO] %s: hub-native (served via ~/.agents/skills)\n' "$tslug"
+    local tool_dir="$HOME_CANON/${TOOL_REL_PATH[$tslug]}"
+    if [[ -d "$tool_dir" ]]; then
+      local s_slug cand cand_real
+      for s_slug in "${REPO_SKILLS[@]}"; do
+        cand="$tool_dir/$s_slug"
+        if [[ -L "$cand" ]]; then
+          local is_redundant=0
+          if [[ ! -e "$cand" ]]; then
+            is_redundant=1
+          else
+            cand_real="$(realpath -- "$cand")"
+            if [[ "$cand_real" == "$HUB_DIR/$s_slug" || "$cand_real" == "$REPO_ROOT/skills/$s_slug" ]]; then
+              is_redundant=1
+            fi
+          fi
+          if [[ "$is_redundant" -eq 1 ]]; then
+            if [[ "$OPT_FORCE" -eq 1 ]]; then
+              if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+                printf '[DRY-RUN] PRUNE-REDUNDANT %s\n' "$cand"
+              else
+                rm -f -- "$cand"
+                printf '[PRUNE-REDUNDANT] %s\n' "$cand"
+              fi
+            else
+              printf '[WARN] Redundant symlink %s in hub-native tool %s (pass --force to prune)\n' "$cand" "$tslug" >&2
+            fi
+          else
+            printf '[WARN] Unmanaged duplicate at %s in hub-native tool %s; inspect/remove manually: rm -rf -- '\''%s'\''\n' "$cand" "$tslug" "$cand" >&2
+          fi
+        elif [[ -e "$cand" ]]; then
+          printf '[WARN] Unmanaged duplicate at %s in hub-native tool %s; inspect/remove manually: rm -rf -- '\''%s'\''\n' "$cand" "$tslug" "$cand" >&2
+        fi
+      done
+    fi
+  done
+
+  # 5b. Symlink targets
+  local target_dir link_path hub_target
+  for target_dir in "${DESIRED_SYMLINK_DIRS[@]+"${DESIRED_SYMLINK_DIRS[@]}"}"; do
+    [[ -z "$target_dir" ]] && continue
+    if [[ "${#ACTIVE_HUB_SKILLS[@]}" -gt 0 ]]; then
+      ensure_dir_tracked "$target_dir"
+    fi
+    for slug in "${ACTIVE_HUB_SKILLS[@]+"${ACTIVE_HUB_SKILLS[@]}"}"; do
+      [[ -z "$slug" ]] && continue
+      link_path="$target_dir/$slug"
+      hub_target="$HUB_DIR/$slug"
+
+      if [[ -L "$link_path" && "$(resolve_symlink_target "$link_path")" == "$(realpath -m -- "$hub_target")" ]]; then
+        if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+          printf '[DRY-RUN] LINK %s -> %s\n' "$link_path" "$hub_target"
+        else
+          ln -sfn -- "$hub_target" "$link_path"
+          printf '[LINK] %s -> %s\n' "$link_path" "$hub_target"
+        fi
+        ACTIVE_TOOL_LINKS+=("$link_path")
+        continue
+      fi
+
+      if [[ ( -e "$link_path" || -L "$link_path" ) && "$OPT_FORCE" -eq 0 ]] && { ! in_array "$link_path" "${PREV_TOOL_LINKS[@]+"${PREV_TOOL_LINKS[@]}"}" || [[ ! -L "$link_path" ]]; }; then
+        printf '[WARN] Collision at %s (unmanaged entry; skipping — pass --force to replace)\n' "$link_path" >&2
+        if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+          printf '[DRY-RUN] SKIP (collision) %s\n' "$link_path"
+        fi
+        continue
+      fi
+
+      if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+        printf '[DRY-RUN] LINK %s -> %s\n' "$link_path" "$hub_target"
+      else
+        if [[ -L "$link_path" ]]; then
+          rm -f -- "$link_path"
+        elif [[ -e "$link_path" ]]; then
+          rm -rf -- "$link_path"
+        fi
+        ln -s -- "$hub_target" "$link_path"
+        printf '[LINK] %s -> %s\n' "$link_path" "$hub_target"
+      fi
+      ACTIVE_TOOL_LINKS+=("$link_path")
+    done
+  done
+
+  # 6. Dry-run exit, gentle-ai hook, and manifest write
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    exit 0
+  fi
+
+  local atl_existed=0
+  if [[ -e "$AGENTS_DIR/.atl" || -L "$AGENTS_DIR/.atl" ]]; then
+    atl_existed=1
+  fi
+
+  if command -v gentle-ai >/dev/null 2>&1; then
+    local gai_rc=0
+    (cd "$AGENTS_DIR" && gentle-ai skill-registry refresh --force >/dev/null 2>&1) || gai_rc=$?
+    if [[ "$gai_rc" -ne 0 ]]; then
+      printf '[WARN] gentle-ai skill-registry refresh failed (non-fatal)\n' >&2
+    fi
+    if [[ "$atl_existed" -eq 0 ]]; then
+      if [[ -d "$AGENTS_DIR/.atl" && ! -L "$AGENTS_DIR/.atl" ]]; then
+        CREATED_DIRS+=("$AGENTS_DIR/.atl")
+      fi
+      if [[ -f "$AGENTS_DIR/.atl/skill-registry.md" && ! -L "$AGENTS_DIR/.atl/skill-registry.md" ]]; then
+        CREATED_FILES+=("$AGENTS_DIR/.atl/skill-registry.md")
+      fi
+    fi
+  else
+    printf '[INFO] gentle-ai not found in PATH; skipping skill-registry refresh.\n'
+  fi
+
+  local -a merged_dirs=()
+  local -a merged_files=()
+  local d f
+  for d in "${PREV_CREATED_DIRS[@]+"${PREV_CREATED_DIRS[@]}"}" "${CREATED_DIRS[@]+"${CREATED_DIRS[@]}"}"; do
+    [[ -n "$d" && -d "$d" && ! -L "$d" ]] && merged_dirs+=("$d")
+  done
+  for f in "${PREV_CREATED_FILES[@]+"${PREV_CREATED_FILES[@]}"}" "${CREATED_FILES[@]+"${CREATED_FILES[@]}"}"; do
+    [[ -n "$f" && -f "$f" && ! -L "$f" ]] && merged_files+=("$f")
+  done
+  if [[ "${#merged_dirs[@]}" -gt 0 ]]; then
+    CREATED_DIRS=("${merged_dirs[@]}")
+  else
+    CREATED_DIRS=()
+  fi
+  if [[ "${#merged_files[@]}" -gt 0 ]]; then
+    CREATED_FILES=("${merged_files[@]}")
+  else
+    CREATED_FILES=()
+  fi
+
+  write_manifest "$desired_mode"
+}
+
+main() {
+  parse_help_first "$@"
+  parse_cli_args "$@"
+  validate_environment_and_paths
+
+  case "$CMD" in
+    install)
+      cmd_install
+      ;;
+  esac
+}
+
+main "$@"

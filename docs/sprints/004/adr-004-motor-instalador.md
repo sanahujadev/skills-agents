@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-004 |
 | **Título** | Motor del Instalador Multi-Herramienta (`install.sh`), Manifiesto Mínimo y Diagnóstico |
-| **Estado** | `en implementación — borrador incremental; pendiente de MS1` |
+| **Estado** | `en implementación — MS1 registrado; pendiente de MS2` |
 | **Fecha** | 2026-11-27 |
 | **PDR de origen** | [`pdr-004-motor-instalador.md`](pdr-004-motor-instalador.md), aprobado tras revisión v1 (`Aprobado limpio`) |
 | **Decisiones relacionadas** | [`../001/adr-001-cimientos-portabilidad.md`](../001/adr-001-cimientos-portabilidad.md), sin cambios (`validate_skills.sh` y `43` tests intactos); [`../003/adr-003-gobernanza-flujo-triada.md`](../003/adr-003-gobernanza-flujo-triada.md), sin cambios (`14` archivos de tríada y `38` tests intactos); guiado por [`../pdr-profesionalizacion-repo.md`](../pdr-profesionalizacion-repo.md) (`v3.3`) |
@@ -42,7 +42,30 @@ Se adopta íntegramente la arquitectura aprobada en [`pdr-004-motor-instalador.m
 
 ---
 
-<!-- Secciones ## 3.1 y ## 3.2 reservadas para certificación incremental por @Revisor Técnico tras aprobar MS1 y MS2 -->
+## 3. Certificación incremental
+
+### 3.1. MS1 — Núcleo de materialización, manifiesto estricto, colisiones e inferencia (2026-11-27)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el `git diff --cached` de MS1 (2 archivos nuevos `0755`, `1509` líneas). Evidencia determinista del reporte de `@Ingeniero`, validada estáticamente (el Revisor no ejecuta suites).
+
+**Construido:**
+
+- `install.sh` (`1003` líneas, `0755`, inglés): motor CLI modular con `--help` prioritario; preflight Linux/Bash `5+` y fronteras de `$HOME`/`--custom-dir` (incluye ancestros de `<repo>` y ancestros/descendientes de `~/.agents`); parser CLI (`--all`, `--tools`, `--custom-dir`, `--dev-link`, `--force`, `--dry-run`, `--yes`, `-h/--help`) con `--dry-run` sin destino previsualizando `--all`; serializador y parser `awk` de gramática estricta de 6 claves con escapado RFC 8259; catálogo de 10 herramientas `symlink`/`hub-native`; materialización atómica `copy` (`.staging-*` + `mv -T`) y `--dev-link`; poda declarativa; colisiones `skip + warn`/`--force` preservando `.git`, `.gitignore`, `.atl` y terceros; poda `--force` de symlinks redundantes/rotos en `hub-native`; inferencia conservadora (`realpath`/`diff -rq`); `trap` de temporales propios; *hook* no fatal de `gentle-ai`; `status`/`doctor`/`uninstall` con stub `exit 2` reservado a MS2.
+- `tests/test_install.sh` (`506` líneas, `0755`, inglés): suite aislada `cwd`-independent con `$HOME` efímero, `PATH="$MOCK_BIN:/usr/bin:/bin"` y stubs de `gentle-ai`; `16` tests sociables `GIVEN / WHEN / THEN / WHY` (catálogo, transiciones `copy <-> --dev-link`, actualización de copia poseída, poda por renombre/cambio de herramienta, colisiones, `--force` preservando `.git`/terceros, poda `hub-native`, JSON/escapado, inferencia `copy` y `--dev-link`, temporales huérfanos y 3 ramas del *hook*).
+
+**Ajustes incorporados durante la revisión:**
+
+- `C1` (corregido, bloqueante): `resolve_symlink_target` resolvía el componente final vía `realpath -m`; en `--dev-link` el Hub es un symlink al repo, por lo que la inferencia de `tool_links` y el *fast-path* de enlace fallaban. Se canonicalizan ambos lados con `realpath -m` en `install.sh:658` y `:906`, y se añadió cobertura de regresión `--dev-link` + manifiesto borrado en `test_inference_on_install_when_manifest_deleted`.
+- `M-a`/`M-b`/`M-c`/`M-d`: poda `hub-native` limitada a symlinks rotos o resueltos a `$HUB_DIR/<slug>`/`$REPO_ROOT/skills/<slug>`; repo *fixture* en `/tmp` para descubrimiento sin skills válidas; `[INFO] <tool>: hub-native`; rechazo simétrico de ancestros de `$REPO_ROOT` en `--custom-dir`.
+
+**Verificación determinista:**
+
+- `bash -n` `5/5` scripts OK; `./tests/validate_skills.sh` `3` paquetes; `./tests/test_validate_skills.sh` `43/43`; `./tests/test_triad_skills.sh` `38/38`; `./tests/test_install.sh` `16/16`; corridas desde la raíz y desde `/tmp` con `exit 0`.
+- Índice: `2` archivos nuevos exactos, `worktree == index`, `0` untracked no ignorados, `.minisprints/` ignorado.
+
+**Estado tras MS1:** `install.sh` y `tests/test_install.sh` implementados para el alcance MS1; `status`/`doctor`/`uninstall` permanecen como stubs `exit 2` hasta MS2.
+
+<!-- ## 3.2 reservado para certificación incremental por @Revisor Técnico tras aprobar MS2 -->
 
 ---
 
@@ -74,15 +97,15 @@ Se adopta íntegramente la arquitectura aprobada en [`pdr-004-motor-instalador.m
 | Módulo | Tipo de cambio |
 |---|---|
 | `docs/sprints/004/pdr-004-motor-instalador.md` | Aprobado y sellado (`v1`) en preparación del sprint |
-| `docs/sprints/004/adr-004-motor-instalador.md` | Inicializado en preparación; se completará incrementalmente en **MS1** y **MS2** |
-| `install.sh` | Pendiente (**MS1**: motor de instalación, manifiesto estricto, poda y colisiones; **MS2**: `status`/`doctor`, `uninstall` e inferencia completa) |
-| `tests/test_install.sh` | Pendiente (**MS1** y **MS2**: suite aislada con `$HOME` y repos *fixture* en `/tmp`, `PATH` saneado con stubs de `gentle-ai` y tests sociables `GIVEN / WHEN / THEN / WHY`) |
+| `docs/sprints/004/adr-004-motor-instalador.md` | Actualizado incrementalmente: `## 3.1` certificado en **MS1**; `## 3.2` pendiente de **MS2** |
+| `install.sh` | Implementado **MS1** (motor, manifiesto estricto, poda, colisiones, inferencia, `--dry-run`, *hook* `gentle-ai`); **MS2** pendiente (`status`/`doctor`, `uninstall`) |
+| `tests/test_install.sh` | Bloque **MS1** implementado (`16` tests); cierre integral pendiente en **MS2** |
 
 ---
 
 ## 7. Criterio de implementación completa
 
-- [ ] **MS1**: `./install.sh` (preflight, `--help` prioritario, fronteras de `$HOME`/`--custom-dir`, `--dry-run` por defecto sobre `--all`, manifiesto JSON estricto en Bash/`awk`, materialización atómica `copy`/`--dev-link` con `.staging-*` + `trap`, matriz `symlink` vs `hub-native` con poda `--force` de symlinks redundantes, poda declarativa, `skip + warn`/`--force` protegiendo `.git` y terceros, inferencia en `install` y *hook* de `gentle-ai`) y bloque inicial de `./tests/test_install.sh` implementados y auditados con `APROBADO para merge`.
+- [x] **MS1**: `./install.sh` (preflight, `--help` prioritario, fronteras de `$HOME`/`--custom-dir`, `--dry-run` por defecto sobre `--all`, manifiesto JSON estricto en Bash/`awk`, materialización atómica `copy`/`--dev-link` con `.staging-*` + `trap`, matriz `symlink` vs `hub-native` con poda `--force` de symlinks redundantes, poda declarativa, `skip + warn`/`--force` protegiendo `.git` y terceros, inferencia en `install` y *hook* de `gentle-ai`) y bloque inicial de `./tests/test_install.sh` implementados y auditados con `APROBADO para merge`.
 - [ ] **MS2**: `status`/`doctor` (`0` escrituras, 7 condiciones de salud), `uninstall` no interactivo con cero rastros del instalador e inferencia completa en `status`/`uninstall` implementados junto al cierre de `./tests/test_install.sh` y auditados con `APROBADO para merge`.
 - [ ] Verificación en verde de `./tests/validate_skills.sh`, `./tests/test_validate_skills.sh` (`43/43`), `./tests/test_triad_skills.sh` (`38/38`) y `./tests/test_install.sh` (desde la raíz y desde `/tmp`, más `bash -n install.sh tests/test_install.sh`) para sellar `ADR-004` en `implementado`.
 
@@ -92,20 +115,25 @@ Se adopta íntegramente la arquitectura aprobada en [`pdr-004-motor-instalador.m
 
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
-| **MS1** | Motor de instalación en `./install.sh` (`copy`/`--dev-link`, manifiesto estricto, matriz `symlink`/`hub-native`, poda, colisiones GNU Stow, `--dry-run`, *hook* `gentle-ai`) + bloque inicial de `./tests/test_install.sh` | Pendiente de implementación y registro |
+| **MS1** | Motor de instalación en `./install.sh` (`copy`/`--dev-link`, manifiesto estricto, matriz `symlink`/`hub-native`, poda, colisiones GNU Stow, `--dry-run`, *hook* `gentle-ai`) + bloque inicial de `./tests/test_install.sh` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
 | **MS2** | Diagnóstico `status`/`doctor` *read-only*, `uninstall` cero-rastros, inferencia completa ante manifiesto ausente y cierre integral de `./tests/test_install.sh` | Pendiente de implementación y registro |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-*(Pendiente de implementación: se registrará al certificar **MS1** y **MS2**.)*
+**MS1 (registrado):**
+
+- Motor CLI no interactivo `./install.sh` en inglés con `--help` prioritario, preflight Linux/Bash `5+`, fronteras de `$HOME`/`--custom-dir`, catálogo `symlink`/`hub-native` y `--dry-run` sobre `--all` por defecto.
+- Manifiesto `.skills-agents.json` de 6 claves con escritura atómica, escapado RFC 8259 y parser `awk` estricto; inferencia conservadora ante ausencia/corrupción (incluyendo `--dev-link`).
+- Materialización `copy`/`--dev-link` atómica sin enlaces anidados, poda declarativa por renombre/baja y colisiones GNU Stow `skip + warn`/`--force` sin `.bak`, preservando `.git`/terceros y podando symlinks redundantes `hub-native` bajo `--force`.
+- *Hook* no fatal de `gentle-ai`, gobierno de temporales propios y suite aislada `tests/test_install.sh` (`16` tests sociables `PATH` hermético).
 
 ---
 
 ## 10. Fuera del incremento actual
 
-- Implementación en código de `./install.sh` y `./tests/test_install.sh` (pendiente de ejecución en **MS1** y **MS2** de este mismo sprint).
+- `status`/`doctor`, `uninstall` e inferencia completa en `./install.sh`, junto al cierre integral de `./tests/test_install.sh` (**MS2** de este mismo sprint).
 - Interfaz TUI interactiva sobre `./install.sh`, validación integral `< 2 min` en Fedora y actualización final en inglés de `README.md` (reservados para el Sprint `005`).
 
 ---
@@ -113,6 +141,7 @@ Se adopta íntegramente la arquitectura aprobada en [`pdr-004-motor-instalador.m
 ## Historial
 
 - [2026-11-27] `Arquitecto`: inicialización de `ADR-004` en estado `en implementación — borrador incremental; pendiente de MS1` tras obtener dictamen `Aprobado limpio` sobre `PDR-004` (`v1`, sellado en `aprobado` incorporando precisiones no bloqueantes `M-a`–`M-d` y `M-f`).
+- [2026-11-27] `Revisor Técnico`: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`install.sh` + `tests/test_install.sh`, `2` archivos nuevos `0755`, `43/43`, `38/38`, `16/16` desde raíz y `/tmp`). `C1` corregido (canonicalización simétrica de symlinks en inferencia y *fast-path* de `--dev-link`) y `M-a`–`M-d` registrados. `Estado` actualizado a `en implementación — MS1 registrado; pendiente de MS2`.
 
 ---
 
