@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-003 |
 | **Título** | Gobernanza de Proyecto, Economía de Modelos y Redefinición del Flujo PDR/ADR |
-| **Estado** | `implementado` |
+| **Estado** | `implementado (parcialmente superado por ../006/adr-006-buzon-revisiones-y-avance-autonomo.md)` |
 | **Fecha** | 2026-11-27 |
 | **PDR de origen** | [`pdr-003-gobernanza-flujo-triada.md`](pdr-003-gobernanza-flujo-triada.md), aprobado tras revisión v1 |
 | **Decisiones relacionadas** | [`../001/adr-001-cimientos-portabilidad.md`](../001/adr-001-cimientos-portabilidad.md), sin cambios (`validate_skills.sh` intacto); supera parcialmente [`../002/adr-002-workflow-triada-agentes.md`](../002/adr-002-workflow-triada-agentes.md); guiado por [`../pdr-profesionalizacion-repo.md`](../pdr-profesionalizacion-repo.md) (`v3.3`) |
@@ -150,3 +150,12 @@ Auditoría estática de `@Revisor Técnico` (`APROBADO para merge`) y ejecución
 - [2026-11-27] `Arquitecto`: inicialización del borrador incremental de `ADR-003` en estado `en implementación — borrador incremental; pendiente de MS1` tras incorporar `I1`–`I4` y `M1`–`M4` en `PDR-003` (`v1`, sellado en `aprobado`), `pdr-profesionalizacion-repo.md` (`v3.3`) y `ADR-002`.
 - [2026-11-27] `Arquitecto`: registro incremental de **MS1** (`## 3.1`, incluyendo la regla de triage anti-sobreingeniería `A1`) tras dictamen `APROBADO para merge` de `@Revisor Técnico` y verificación empírica (`43/43` y `35/35` en verde); estado actualizado a `en implementación — borrador incremental; MS1 registrado`.
 - [2026-11-27] `Arquitecto`: registro incremental de **MS2** (`## 3.2`, incluyendo integración directa del ajuste `A1` de subshell en `--root .`) tras dictamen `APROBADO para merge` de `@Revisor Técnico` (en sesión aún *read-only* previa a materializar el Hub) y ejecución real de las suites (`43/43` y `38/38` desde raíz y `/tmp`); `ADR-003` sellado en estado `implementado`.
+
+---
+
+## Historial de superación
+
+**Estado:** `parcialmente superado`  
+**Superado por:** [`../006/adr-006-buzon-revisiones-y-avance-autonomo.md`](../006/adr-006-buzon-revisiones-y-avance-autonomo.md)  
+**Fecha:** 2026-11-27  
+**Motivo:** `ADR-006` preserva vigentes de `ADR-003` la gobernanza condicional no bloqueante (`AGENTS.md` + `docs/technical-notes.md`), la economía de modelos por rol, la prohibición de ejecutar suites/builds en `@Revisor Técnico`, el triage anti-sobreingeniería (`A1`), la certificación directa de `adr-<NNN>-*.md` en `APROBADO para merge` y el TDD sociable `GIVEN / WHEN / THEN / WHY`, pero supera dos cláusulas operativas al evolucionar la tríada a `v4.1`/`v4.1`/`v2.1`: (1) habilita a `@Revisor Técnico` a escribir siempre sus dictámenes efímeros en `.minisprints/*-review.md` (manteniendo `adr-<NNN>-*.md` como único archivo versionado editable en `APROBADO para merge`) para que `@Ingeniero` y `@Arquitecto` los consuman desde disco, y (2) establece el avance autónomo sin pedir autorización en `arquitecto-sprint` al emitir `MS(X+1)` o pasar al siguiente sprint/cierre documental tras cada commit limpio.
