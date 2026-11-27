@@ -23,9 +23,9 @@ On an interactive terminal (`TTY`), `./install.sh` launches the inline TUI, auto
 
 | Skill | Path | Purpose |
 | --- | --- | --- |
-| `arquitecto-sprint` | `skills/arquitecto-sprint/` | `v4.0` — Leads conditional governance (`AGENTS.md`, `docs/technical-notes.md`), functional/technical PDRs under `docs/sprints/`, `.minisprints/` orders, triage of review findings, and ADR initialization. |
-| `arquitecto-revisor` | `skills/arquitecto-revisor/` | `v4.0` — Critical advisor auditing PDRs, `.minisprints/` orders, and `git diff --cached` statically (without running tests/builds), certifying ADRs on disk upon `APROBADO para merge`. |
-| `ingeniero-sprint` | `skills/ingeniero-sprint/` | `v2.0` — Executes `.minisprints/` orders under conditional governance, integrates non-decisional adjustments, writes sociable `GIVEN/WHEN/THEN/WHY` tests, and stages clean increments with deterministic evidence. |
+| `arquitecto-sprint` | `skills/arquitecto-sprint/` | `v4.1` — Leads conditional governance (`AGENTS.md`, `docs/technical-notes.md`), functional/technical PDRs under `docs/sprints/`, `.minisprints/` orders, `.minisprints/*-review.md` triage, ADR initialization, and autonomous post-commit progression. |
+| `arquitecto-revisor` | `skills/arquitecto-revisor/` | `v4.1` — Critical advisor auditing PDRs, `.minisprints/` orders, and `git diff --cached` statically (without running tests/builds), persisting verdicts to `.minisprints/*-review.md` and certifying ADRs on disk upon `APROBADO para merge`. |
+| `ingeniero-sprint` | `skills/ingeniero-sprint/` | `v2.1` — Executes `.minisprints/` orders and `.minisprints/*-review.md` feedback under conditional governance, integrates non-decisional adjustments, writes sociable `GIVEN/WHEN/THEN/WHY` tests, and stages clean increments with deterministic evidence. |
 
 ## Installer Usage & Tool Matrix
 

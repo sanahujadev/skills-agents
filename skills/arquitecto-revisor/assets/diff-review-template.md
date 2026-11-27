@@ -1,5 +1,7 @@
 # 📋 Code Review: [Fase/Feature] — [Título del Cambio]
 
+> Archivo efímero local (no versionar en Git): `.minisprints/<superficie>-diff-review.md`
+
 **Veredicto:** [⚠️ **REQUIERE AJUSTES** / ✅ **APROBADO para merge**]
 
 [Breve introducción de diagnóstico. Contexto general del cambio, su correspondencia con el ADR activo y alineación general].

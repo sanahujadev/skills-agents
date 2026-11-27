@@ -8,10 +8,16 @@
    - Si existen, acatar sus wrappers, convenciones y **líneas rojas de ejecución prohibida** (p. ej. suites E2E no idempotentes, índices o versionado SemVer humano).
    - Si no existen, operar sin fallar bajo los estándares de la tríada.
 
-## 2. Entrada Dual y Filtro de Observaciones `🟡/🟢`
+## 2. Entrada Dual desde `.minisprints/*-review.md` y Filtro `🟡/🟢`
 
+- Leer directamente desde disco:
+  - `.minisprints/pdr-<NNN>-ms<X>.md` (orden técnica).
+  - `.minisprints/pdr-<NNN>-ms<X>-review.md` cuando el dictamen previo sea `GO con ajustes`.
+  - `.minisprints/pdr-<NNN>-ms<X>-diff-review.md` cuando se atienda un `REQUIERE AJUSTES`.
+  - Usar texto en pantalla únicamente como respaldo si los archivos `*-review.md` no existieran en disco.
+- **Prohibiciones de escritura:** jamás sobrescribir órdenes `ms<X>.md`, archivos `*-review.md` ni `docs/sprints/**`.
 - **Ajustes no decisionales (aplicar directo):** aclaraciones de verificación, nombres locales, validaciones de borde o formato dentro de los archivos del MS.
-- **Ajustes decisionales (escalar a `@Arquitecto`):** cualquier cambio que altere alcance, contratos públicos, fronteras de módulo, reglas de `PDR-<NNN>` o `docs/technical-notes.md`. Nunca improvisar ni editar `docs/sprints/**`.
+- **Ajustes decisionales (escalar a `@Arquitecto`):** cualquier cambio que altere alcance, contratos públicos, fronteras de módulo, reglas de `PDR-<NNN>` o `docs/technical-notes.md`.
 
 ## 3. TDD Sociable y Estructura `GIVEN / WHEN / THEN / WHY`
 
@@ -31,7 +37,8 @@ Handoff hacia `@Revisor Técnico` al entregar el incremento en `git diff --cache
 
 ```text
 @Revisor Tecnico: auditar git diff --cached del incremento completado.
-- Orden: .minisprints/pdr-003-ms2.md
+- Orden: .minisprints/pdr-006-ms1.md
+- Salida esperada: persistir dictamen en .minisprints/pdr-006-ms1-diff-review.md.
 - Estado: checks en verde con evidencia determinista y worktree igual al indice.
 ```
 
@@ -39,7 +46,7 @@ Handoff hacia `@Arquitecto` ante bloqueo o ajuste decisional:
 
 ```text
 @Arquitecto: ejecucion detenida por bloqueo o ajuste decisional en observacion.
-- Orden: .minisprints/pdr-003-ms2.md
-- Referencia: docs/sprints/003/pdr-003-gobernanza-flujo-triada.md
-- Detalle: revisar evidencia adjunta antes de reanudar implementacion.
+- Orden: .minisprints/pdr-006-ms1.md
+- Revision: .minisprints/pdr-006-ms1-review.md
+- Referencia: docs/sprints/006/pdr-006-buzon-revisiones-y-avance-autonomo.md
 ```

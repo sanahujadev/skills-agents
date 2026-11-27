@@ -11,7 +11,6 @@ OPT_FORCE=0
 OPT_DRY_RUN=0
 OPT_YES=0
 OPT_TUI=0
-TUI_CONFIRMED=0
 TUI_ACTIVE=0
 TUI_SAVED_STTY=""
 TUI_PRELOADED=0
@@ -342,7 +341,10 @@ validate_custom_dir_path() {
     expanded="$raw"
   fi
   local canon
-  canon="$(realpath -m -- "$expanded")" || return 2
+  if ! canon="$(realpath -m -- "$expanded" 2>/dev/null)"; then
+    printf '[ERROR] Failed to resolve --custom-dir path: %s\n' "$raw" >&2
+    return 2
+  fi
   if [[ "$canon" == "/" || "$canon" == "$HOME_CANON" ]]; then
     printf '[ERROR] --custom-dir cannot point to / or HOME: %s\n' "$canon" >&2
     return 2
@@ -1661,10 +1663,6 @@ run_interactive_tui() {
   done
 
   if [[ "$TUI_MANIFEST_VALID" -eq 1 ]]; then
-    local -a cat_dirs=()
-    for slug in "${SYMLINK_CATALOG_SLUGS[@]}"; do
-      cat_dirs+=("$HOME_CANON/${TOOL_REL_PATH[$slug]}")
-    done
     local -A seen_preloaded_custom=()
     local cdir_init
     for cdir_init in "${CUSTOM_DIRS[@]+"${CUSTOM_DIRS[@]}"}"; do
@@ -1840,7 +1838,6 @@ run_interactive_tui() {
 
   OPT_DEV_LINK="$tui_dev_link"
   OPT_DRY_RUN="$tui_dry_run"
-  TUI_CONFIRMED=1
   OPT_TOOLS=()
   for slug in "${SYMLINK_CATALOG_SLUGS[@]}"; do
     if [[ "${tui_checked[$slug]}" -eq 1 ]]; then

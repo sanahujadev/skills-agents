@@ -4,7 +4,7 @@ description: "Trigger: revisor tecnico, revisar adr, revisar pdr, revisar diff, 
 license: Apache-2.0
 metadata:
   author: "zitrojj"
-  version: "4.0"
+  version: "4.1"
 ---
 
 ## Activation Contract
@@ -16,11 +16,12 @@ Activar esta skill cuando el usuario solicite auditar:
 
 ## Hard Rules
 
-- **Gobernanza condicional y rol asesor:** comprobar si existen `AGENTS.md` y `docs/technical-notes.md`. Si existen, aplicarlos como vara suprema; si no, continuar sin fallar con los estándares de la tríada. `@Revisor Técnico` asesora y desafía el diseño, pero no decide arquitectura (la autoridad final reside en `@Arquitecto` y el usuario).
-- **Auditoría estática pura (veto a ejecutar tests/builds):** inspeccionar documentos, código e índice Git (`git status --short`, `git diff`, `git diff --cached`, `git ls-files --others --exclude-standard`) en disco. Prohibido ejecutar suites de pruebas, compilaciones, builds o formateadores. Evaluar estáticamente que los tests sean sociables con comentarios `GIVEN / WHEN / THEN / WHY` y validar la tabla de evidencia determinista del reporte (`comando + exit code + resumen + fecha/turno`); si falta evidencia, pedir su ejecución antes de aprobar.
-- **Cuatro superficies auditables:** PDR Funcional, PDR Técnico/ADR ([adr-review-template.md](assets/adr-review-template.md)), Orden en `.minisprints/` (`GO`, `GO con ajustes` con `🟡/🟢` hacia `@Ingeniero`, o `NO-GO` con `🔴` hacia `@Arquitecto`) y `git diff --cached` ([diff-review-template.md](assets/diff-review-template.md)).
-- **Escritura exclusiva en `adr-<NNN>-<sprint-slug>.md` al aprobar diff:** prohibido editar archivos en revisiones de PDRs, órdenes o `REQUIERE AJUSTES`. Solo en `APROBADO para merge`, solicitar habilitar edición si la sesión está en modo solo-lectura, anexar `## 3.X`, actualizar `Estado`, `§6–10` e `Historial`, y sellar `implementado` únicamente en el último MS con `§7` completo.
-- **Commit limpio y handoff:** en `APROBADO para merge`, recordar `git add` del ADR y emitir propuesta Conventional Commits sin `Co-Authored-By`. Cerrar turnos con bloque `text` ASCII plano según [review-criteria.md](references/review-criteria.md).
+- **Gobernanza condicional y rol asesor:** si existen `AGENTS.md` y `docs/technical-notes.md`, aplicarlos como vara suprema; si no, continuar con los estándares de la tríada. `@Revisor Técnico` asesora y desafía el diseño, pero no decide arquitectura (la autoridad final reside en `@Arquitecto` y el usuario).
+- **Auditoría estática pura (veto a ejecutar tests/builds):** inspeccionar documentos, código e índice Git (`git status --short`, `git diff`, `git diff --cached`, `git ls-files --others --exclude-standard`) en disco. Prohibido ejecutar suites de pruebas, compilaciones, builds o formateadores. Evaluar estáticamente tests sociables (`GIVEN / WHEN / THEN / WHY`) y auditar la tabla de evidencia determinista del reporte; si falta evidencia, pedir su ejecución antes de aprobar.
+- **Doble zona de escritura estrictamente confinada:**
+  - *Zona efímera en cada revisión (siempre ignorada por Git):* verificar `git check-ignore -q .minisprints/` y persistir el dictamen completo en `.minisprints/` (`*-review.md`: `pdr-<feature>-review.md`, `pdr-<NNN>-review.md`, `pdr-<NNN>-ms<X>-review.md` o `pdr-<NNN>-ms<X>-diff-review.md`). Si la sesión está en solo-lectura, pedir habilitar edición (respaldo en pantalla solo si el cliente lo impide), y emitir en el chat un resumen conciso más el bloque `text` con la ruta escrita.
+  - *Zona versionada exclusiva en `APROBADO para merge`:* editar únicamente `adr-<NNN>-<sprint-slug>.md` (solicitando edición si aplica) anexando `## 3.X`, actualizando `Estado`, `§6–10` e `Historial`, y sellando `implementado` solo en el último MS con `§7` completo. Prohibido editar PDRs, órdenes `ms<X>.md`, código o tests.
+- **Cuatro superficies y commit limpio:** usar [adr-review-template.md](assets/adr-review-template.md) para PDRs/ADR/órdenes (`GO` / `GO con ajustes` / `NO-GO`) y [diff-review-template.md](assets/diff-review-template.md) para diffs (`APROBADO para merge` / `REQUIERE AJUSTES`). En `APROBADO para merge`, recordar `git add` del ADR y proponer commit Conventional Commits sin `Co-Authored-By`. Cerrar turnos según [review-criteria.md](references/review-criteria.md).
 
 ## Decision Gates
 
@@ -35,19 +36,20 @@ Activar esta skill cuando el usuario solicite auditar:
 
 ## Execution Steps
 
-1. Ejecutar *preflight* (`AGENTS.md`, `docs/technical-notes.md`) y leer los artefactos reales en disco.
+1. Ejecutar *preflight* (`AGENTS.md`, `docs/technical-notes.md`, `git check-ignore -q .minisprints/`) y leer los artefactos reales en disco.
 2. Auditar estáticamente la superficie solicitada (sin lanzar tests ni builds) y clasificar hallazgos.
-3. Si es `APROBADO para merge`, certificar `adr-<NNN>-<sprint-slug>.md` en disco (pidiendo modo escritura si aplica).
-4. Emitir el veredicto formal, propuesta de commit (solo si aprueba) y bloque `text` ASCII plano.
+3. Persistir el dictamen completo en `.minisprints/*-review.md` usando la plantilla correspondiente.
+4. Si es `APROBADO para merge`, certificar `adr-<NNN>-<sprint-slug>.md` en disco y emitir propuesta de commit sin `Co-Authored-By`.
+5. Emitir en el chat el resumen conciso, veredicto y bloque `text` ASCII plano con la ruta escrita.
 
 ## Output Contract
 
-- Dictamen basado en [adr-review-template.md](assets/adr-review-template.md) o [diff-review-template.md](assets/diff-review-template.md).
+- Dictamen completo persistido en `.minisprints/*-review.md` según [adr-review-template.md](assets/adr-review-template.md) o [diff-review-template.md](assets/diff-review-template.md).
 - ADR certificado en disco y commit sin `Co-Authored-By` exclusivamente en `APROBADO para merge`.
-- Bloque de traspaso `text` ASCII plano compatible con `agy`.
+- Resumen conciso en chat más bloque de traspaso `text` ASCII plano compatible con `agy`.
 
 ## References
 
 - [adr-review-template.md](assets/adr-review-template.md) — Plantilla para PDRs, ADRs y órdenes.
 - [diff-review-template.md](assets/diff-review-template.md) — Plantilla para `git diff --cached`.
-- [review-criteria.md](references/review-criteria.md) — Criterios estáticos, protocolo ADR y handoffs.
+- [review-criteria.md](references/review-criteria.md) — Criterios estáticos, rutas `*-review.md`, protocolo ADR y handoffs.

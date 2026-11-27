@@ -13,7 +13,7 @@
 
 ## 3. Ajustes de Revisión de Orden Aplicados
 
-- `[Ninguno (orden aprobada como GO limpio) | Detalle de cada observación 🟡/🟢 no decisional integrada]`
+- `[Ninguno (orden aprobada como GO limpio) | Detalle de cada observación 🟡/🟢 no decisional integrada desde .minisprints/pdr-<NNN>-ms<X>-review.md o .minisprints/pdr-<NNN>-ms<X>-diff-review.md]`
 
 ## 4. Estado de Higiene Git
 

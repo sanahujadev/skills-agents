@@ -1,5 +1,7 @@
 # Revisión de `Revisor Técnico` — [PDR Funcional / PDR-<NNN> / ADR-<NNN> / Orden MS<X>]: [Título]
 
+> Archivo efímero local (no versionar en Git): `.minisprints/<superficie>-review.md`
+
 [Diagnóstico general del documento u orden: consistencia estructural, alineación normativa y decisiones acertadas.]
 
 ---

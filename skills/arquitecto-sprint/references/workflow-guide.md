@@ -14,18 +14,30 @@ Al recibir aprobación del PDR técnico (`pdr-<NNN>-<sprint-slug>.md` via [pdr-t
 2. Inicializar `adr-<NNN>-<sprint-slug>.md` con [adr-template.md](../assets/adr-template.md) (`§1`, `§2`, `§4`, `§5` y tablas base) en el mismo turno.
 3. Entregar una propuesta breve de commit (`docs(sprints): ...`, sin `Co-Authored-By`) para que el usuario deje el árbol limpio antes de `MS1`.
 
-## 3. Órdenes `.minisprints/` y Triage de Observaciones del Revisor
+## 3. Buzón `.minisprints/*-review.md` y Triage de Observaciones
+
+`@Arquitecto` lee directamente desde disco los dictámenes persistidos por `@Revisor Técnico` en `.minisprints/`:
+
+| Superficie revisada | Ruta efímera en `.minisprints/` |
+| --- | --- |
+| PDR Funcional | `.minisprints/pdr-<feature>-review.md` |
+| PDR Técnico / ADR | `.minisprints/pdr-<NNN>-review.md` |
+| Orden de Mini-Sprint | `.minisprints/pdr-<NNN>-ms<X>-review.md` |
+| Diff de Implementación | `.minisprints/pdr-<NNN>-ms<X>-diff-review.md` |
 
 - Comprobar `git check-ignore -q .minisprints/` y árbol limpio en `docs/sprints/` antes de emitir `.minisprints/pdr-<NNN>-ms<X>.md` con [minisprint-order-template.md](../assets/minisprint-order-template.md).
 - Aplicar la regla de **Triage de observaciones del Revisor**:
   - `@Arquitecto` es la autoridad final de diseño; `@Revisor Técnico` es asesor y nunca decide arquitectura.
-  - **Verdes (`🟢`) y Amarillas (`🟡`)** con veredicto `GO` / `GO con ajustes`: pasan directo junto con la orden a `@Ingeniero` sin volver al usuario.
-  - **Rojas (`🔴`)** con veredicto `NO-GO`: nunca se implementan; vuelven a `@Arquitecto`. Si la observación es válida y cabe en el objetivo del sprint, se incorpora *in-place*. Si implica sobreingeniería, expansión de alcance, complejidad desproporcionada o reglas de negocio no declaradas, frenar y preguntar al usuario presentando: propuesta del Revisor (pros/contras), propuesta original del Arquitecto (pros/contras) e híbrido opcional.
+  - **Verdes (`🟢`) y Amarillas (`🟡`)** con veredicto `GO` / `GO con ajustes`: pasan directo junto con la orden y `.minisprints/pdr-<NNN>-ms<X>-review.md` a `@Ingeniero` sin volver al usuario.
+  - **Rojas (`🔴`)** con veredicto `NO-GO`: nunca se implementan; vuelven a `@Arquitecto`, quien lee `.minisprints/pdr-<NNN>-ms<X>-review.md`. Si la observación es válida y cabe en el objetivo del sprint, se incorpora *in-place*. Si implica sobreingeniería, expansión de alcance, complejidad desproporcionada o reglas de negocio no declaradas, frenar y preguntar al usuario presentando: propuesta del Revisor (pros/contras), propuesta original del Arquitecto (pros/contras) e híbrido opcional.
 
-## 4. Ownership del ADR, Continuación y Addendum Arquitectónico
+## 4. Ownership del ADR, Avance Autónomo Post-Commit y Addendum
 
 - `@Arquitecto` inicializa la base del ADR; `@Revisor Técnico` certifica `## 3.X`, actualiza `Estado`, `§6–10` e `Historial`, y sella `implementado` al aprobar el último MS.
-- Tras cada commit de MS, `@Arquitecto` lee únicamente el ADR actualizado y el dictamen para emitir `MS(X+1)` o evaluar el cierre del sprint.
+- **Avance autónomo post-commit (sin pedir permiso):**
+  - Tras cada commit limpio de `MSX`, cuando el ADR sigue en `en implementación`, `@Arquitecto` lee el ADR certificado (y `.minisprints/pdr-<NNN>-ms<X>-diff-review.md` si existe) y emite de inmediato `.minisprints/pdr-<NNN>-ms<X+1>.md` sin preguntar al usuario si desea continuar.
+  - Cuando el ADR queda sellado en `implementado`, `@Arquitecto` lee el ADR y `pdr-<feature>.md` (si existe): si hay otro sprint planificado pendiente, inicia de inmediato la propuesta técnica `pdr-<NNN+1>-<sprint-slug>.md`; si fue el último sprint del producto, actualiza `pdr-<feature>.md` (marcando criterios `[x]` y estados) y entrega su commit corto de cierre sin pausas innecesarias.
+  - Preguntar al usuario **únicamente** ante *trade-offs* reales detectados en el triage o dudas abiertas de producto.
 - Si tras el cierre requiere precisar un matiz o revertir un sellado `implementado` prematuro, anexa `## Addendum Arquitectónico` al final del ADR (y corrige `Estado` si aplica) sin alterar `## 3.1..3.N`.
 
 ## 5. Bloques de Traspaso `agy`-safe
@@ -38,7 +50,7 @@ Handoff hacia `@Revisor Técnico` para auditar PDR/ADR u orden MS:
 @Revisor Tecnico: auditar el siguiente artefacto en disco antes de continuar.
 - Artefacto: docs/sprints/003/pdr-003-ejemplo.md
 - Orden asociada (si aplica): .minisprints/pdr-003-ms1.md
-- Criterio: verificar contratos, gobernanza y ausencia de falsos positivos.
+- Salida esperada: persistir dictamen en .minisprints/pdr-003-ms1-review.md.
 ```
 
 Handoff hacia `@Ingeniero` tras `GO` / `GO con ajustes`:
@@ -46,6 +58,6 @@ Handoff hacia `@Ingeniero` tras `GO` / `GO con ajustes`:
 ```text
 @Ingeniero: ejecutar la orden aprobada en disco e integrar ajustes no bloqueantes.
 - Orden: .minisprints/pdr-003-ms1.md
-- Referencia normativa: docs/sprints/003/pdr-003-ejemplo.md
+- Revision: .minisprints/pdr-003-ms1-review.md
 - Cierre: git add -- <rutas> sin git commit y reporte con evidencia determinista.
 ```

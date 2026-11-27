@@ -102,9 +102,9 @@ validate_triad_root() {
   local slug expected_ver skill_md
   for slug in "${triad_slugs[@]}"; do
     if [[ "$slug" == "ingeniero-sprint" ]]; then
-      expected_ver="2.0"
+      expected_ver="2.1"
     else
-      expected_ver="4.0"
+      expected_ver="4.1"
     fi
     skill_md="$TARGET_ROOT/skills/$slug/SKILL.md"
     if [[ -f "$skill_md" && -r "$skill_md" && -s "$skill_md" ]]; then
@@ -341,16 +341,16 @@ validate_triad_root() {
     "assets/adr-template.md" "assets/functional-pdr-template.md" \
     "assets/minisprint-order-template.md" "assets/pdr-template.md" \
     "assets/technical-notes-template.md" "references/workflow-guide.md" \
-    "AGENTS.md" "technical-notes.md" "docs/sprints/" ".minisprints/" "Addendum"
+    "AGENTS.md" "technical-notes.md" "docs/sprints/" ".minisprints/" "Addendum" "-review.md"
   check_literals "skills/arquitecto-revisor/SKILL.md" \
     "assets/adr-review-template.md" "assets/diff-review-template.md" \
     "references/review-criteria.md" "AGENTS.md" "technical-notes.md" \
     "git diff --cached" "APROBADO para merge" "REQUIERE AJUSTES" \
-    "Co-Authored-By" "implementado"
+    "Co-Authored-By" "implementado" "-review.md"
   check_literals "skills/ingeniero-sprint/SKILL.md" \
     "assets/execution-report-template.md" "references/execution-guide.md" \
     "AGENTS.md" "technical-notes.md" ".minisprints/" "docs/sprints/" \
-    "GIVEN" "WHEN" "THEN" "WHY" "git add" "git commit"
+    "GIVEN" "WHEN" "THEN" "WHY" "git add" "git commit" "-review.md"
 
   # T7: README.md synchronization
   local readme="$TARGET_ROOT/README.md"
@@ -652,6 +652,10 @@ assert_fail_rule "T6 missing v4.0 implementado literal" "T6" "$SELF_SCRIPT" --ro
 make_baseline_fixture
 sed -i 's/WHY/MOTIVO/g' "$d/skills/ingeniero-sprint/SKILL.md"
 assert_fail_rule "T6 missing v2.0 WHY literal" "T6" "$SELF_SCRIPT" --root "$d"
+
+make_baseline_fixture
+sed -i 's/-review\.md/-rev.md/g' "$d/skills/arquitecto-revisor/SKILL.md"
+assert_fail_rule "T6 missing v4.1 -review.md literal" "T6" "$SELF_SCRIPT" --root "$d"
 
 # 10. T7 negative cases
 make_baseline_fixture

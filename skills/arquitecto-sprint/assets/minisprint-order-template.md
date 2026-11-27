@@ -11,7 +11,7 @@
 1. Verificar árbol limpio (`test -z "$(git status --porcelain)"`) y `docs/sprints/` confirmado en Git; detenerse si existen cambios previos sin confirmar.
 2. Confirmar que el buzón está ignorado (`git check-ignore -q .minisprints/pdr-<NNN>-ms<X>.md`).
 3. **Gobernanza condicional:** comprobar si existen `AGENTS.md` y `docs/technical-notes.md`. Si existen, acatar sus wrappers, convenciones y líneas rojas prohibidas; si no existen, continuar sin fallar con los estándares de la tríada.
-4. **Ajustes de revisión (`GO con ajustes`):** si se adjuntan observaciones `🟡/🟢` de `@Revisor Técnico`, integrarlas en la implementación y reportarlas explícitamente en el cierre.
+4. **Ajustes de revisión (`GO con ajustes`):** leer `.minisprints/pdr-<NNN>-ms<X>-review.md` desde disco (o las observaciones `🟡/🟢` en pantalla como respaldo), integrar directamente las no decisionales y reportarlas en el cierre.
 5. Ejecutar la línea base de pruebas del repositorio antes de editar.
 
 ---
