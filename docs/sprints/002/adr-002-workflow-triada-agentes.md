@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-002 |
 | **Título** | Evolución del Workflow y Tríada de Agentes |
-| **Estado** | `implementado` |
+| **Estado** | `implementado (parcialmente superado por ../003/adr-003-gobernanza-flujo-triada.md)` |
 | **Fecha** | 2026-11-26 |
 | **PDR de origen** | [`pdr-002-workflow-triada-agentes.md`](pdr-002-workflow-triada-agentes.md), aprobado tras revisión v1 (con refinamiento de precisión v1.1) |
 | **Decisiones relacionadas** | [`../001/adr-001-cimientos-portabilidad.md`](../001/adr-001-cimientos-portabilidad.md), sin cambios (`validate_skills.sh` preservado intacto); guiado por [`../pdr-profesionalizacion-repo.md`](../pdr-profesionalizacion-repo.md) (`v3.2`) |
@@ -150,3 +150,12 @@ Auditoría independiente de `@Revisor Técnico` (`APROBADO para merge`) compleme
 - [2026-11-26] `Arquitecto`: inicialización del borrador incremental de `ADR-002` en estado `en implementación — borrador incremental; pendiente de MS1` tras sellar `PDR-002` (`v1` / `v1.1` con veredicto `Aprobado limpio`) y reconciliar `pdr-profesionalizacion-repo.md` (`v3.2`).
 - [2026-11-26] `Arquitecto`: registro incremental de **MS1** (`## 3.1`) tras revisión de código de `@Revisor Técnico` con veredicto `APROBADO para merge`; estado actualizado a `en implementación — borrador incremental; MS1 registrado`.
 - [2026-11-27] `Arquitecto`: registro incremental de **MS2** (`## 3.2`) tras revisión de `@Revisor Técnico` (`APROBADO para merge`) y ejecución empírica completa de las suites (`43/43` estructurales y `34/34` contratos de tríada desde raíz y `/tmp`); `ADR-002` sellado en estado `implementado`.
+
+---
+
+## Historial de superación
+
+**Estado:** `parcialmente superado`  
+**Superado por:** [`../003/adr-003-gobernanza-flujo-triada.md`](../003/adr-003-gobernanza-flujo-triada.md)  
+**Fecha:** 2026-11-27  
+**Motivo:** `ADR-003` mantiene vigentes de `ADR-002` la partición LLM-first de 6 secciones, `docs/sprints/`, `.minisprints/`, los bloques ```` ```text ```` `agy`-safe y el arnés `tests/test_triad_skills.sh`, pero supera tres cláusulas operativas: (1) transfiere la certificación incremental (`## 3.X`, tablas) y el cierre a `implementado` del ADR hacia `@Revisor Técnico` en el turno de `APROBADO para merge` (dejando en `@Arquitecto` la inicialización y un `Addendum` opcional), (2) prohíbe a `@Revisor Técnico` ejecutar tests/builds en favor de auditoría estática pura más evidencia determinista reportada por `@Ingeniero`, e (3) introduce gobernanza condicional no bloqueante (`AGENTS.md` + `docs/technical-notes.md`) y TDD sociable `GIVEN / WHEN / THEN / WHY`.

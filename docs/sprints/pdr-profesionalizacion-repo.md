@@ -1,9 +1,9 @@
 # PDR Funcional — Profesionalización del Repositorio e Instalador Multi-Herramienta
 
 > **Tipo de documento:** PDR Funcional / Contrato de Producto (No Técnico — Documento Vivo e Iterativo)
-> **Estado:** `aprobado limpio — contrato de producto activo (v3.2)`
+> **Estado:** `aprobado limpio — contrato de producto activo (v3.3)`
 > **Fecha de creación:** 2026-11-26
-> **Última actualización:** 2026-11-26
+> **Última actualización:** 2026-11-27
 > **Cliente / Product Owner:** `zitrojj`
 > **Facilitador:** `Arquitecto` (auditado por `Revisor Técnico`)
 
@@ -21,21 +21,22 @@ Este repositorio constituye el conjunto de *dotfiles* de skills de IA del autor.
 
 Esta iniciativa transforma `skills-agents` de una carpeta inicial acoplada al entorno local en un repositorio de *dotfiles* de skills portable, reproducible y publicable bajo dos ejes:
 
-1. **Tríada de agentes completa y portable**: formalizar y estandarizar `arquitecto-sprint`, `ingeniero-sprint` y `arquitecto-revisor`, erradicar rutas absolutas de usuario, adoptar una organización cohesiva en `docs/sprints/` y blindar los traspasos entre agentes frente a recortes de texto al copiar y pegar en terminal.
+1. **Tríada de agentes completa, gobernada y portable**: formalizar y estandarizar `arquitecto-sprint`, `ingeniero-sprint` y `arquitecto-revisor` alineados a la economía real de modelos del autor, integrar una capa transversal de gobernanza de proyecto (`AGENTS.md` + `docs/technical-notes.md`), eliminar viajes redundantes en la certificación de ADRs, erradicar rutas absolutas de usuario, adoptar `docs/sprints/` y blindar los traspasos frente a recortes al copiar desde terminal.
 2. **Materializador local para Linux y Fedora (`install.sh`)**: proveer un instalador interactivo sin dependencias externas forzadas que materialice el paquete completo de skills en un Hub central (`~/.agents/skills`) y lo vincule mediante enlaces simbólicos en el ecosistema Antigravity, OpenCode, Pi y herramientas afines.
 
 ---
 
 ## 2. Contexto y Problemática Actual
 
-Tras auditar el repositorio actual y las rutas reales en Fedora Linux (`~/.gemini`, `~/.agents`, `~/.config/opencode`, `~/.pi`), se identificaron seis problemas de base:
+Tras auditar el repositorio inicial, las rutas reales en Fedora Linux (`~/.gemini`, `~/.agents`, `~/.config/opencode`, `~/.pi`) y la operación práctica de los primeros sprints, se identificaron siete problemas estructurales:
 
 | Problema detectado | Impacto práctico |
 |---|---|
 | **Acoplamiento a rutas locales** (`file:///home/zitrojj/...`) y skills en la raíz | Rompe la portabilidad entre máquinas o *forks* e impide ordenar documentación, pruebas e instalador. |
-| **Ausencia del PDR funcional vivo en `arquitecto-sprint`** | El flujo solo contemplaba PDRs técnicos de sprint (`pdr-[NUM]`), dejando sin contrato la captura iterativa de requerimientos de alto nivel con el cliente. |
+| **Ausencia del PDR funcional vivo y de plantilla de notas técnicas de proyecto** | El flujo inicial carecía tanto de contrato funcional iterativo (`pdr-<feature>.md`) como de una constitución técnica estandarizada (`docs/technical-notes.md`) para alinear infraestructura, costos, BBDD, seguridad y líneas rojas del autor. |
 | **División rígida entre `docs/pdr/` y `docs/adr/`** | Dispersa por tipo de archivo documentos que pertenecen al mismo sprint. |
-| **Tríada incompleta y frágil al copy/paste en `agy`** | Falta el rol ejecutor (`@Ingeniero`), quedan menciones huérfanas a `@Inspector`, y el recorte de margen izquierdo al copiar desde `agy` induce falsos errores en las revisiones. |
+| **Tríada incompleta y frágil al copy/paste en `agy`** | Faltaba el rol ejecutor (`@Ingeniero`), quedaban menciones huérfanas a `@Inspector`, y el recorte de margen izquierdo al copiar desde `agy` inducía falsos errores en las revisiones. |
+| **Fricción de *ownership* en el ADR y desajuste con la economía de modelos** | Exigir que `@Arquitecto` (modelo costoso de razonamiento) actualice `## 3.X` del ADR tras cada mini-sprint introduce un peaje humano redundante sin contexto del diff, mientras pedirle a `@Revisor Técnico` (sabueso estático en OpenCode) que ejecute suites/builds contradice su modo operativo. |
 | **Distribución manual propensa a deriva** | Conviven múltiples superficies locales sin una fuente única que materialice y verifique los enlaces simbólicos. |
 | **Mezcla conceptual entre versión de contenido y salud de enlaces** | Sin separar responsabilidades entre `git` (contenido) y el instalador (enlaces en disco), cualquier intento de rastrear versiones en el instalador genera estado redundante y desincronizable. |
 
@@ -64,18 +65,32 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
   - **`pdr-<feature>.md` (sin número)**: PDR funcional / no técnico. Define el **qué** a nivel producto o cliente; es vivo e iterativo.
   - **`pdr-<NNN>-<sprint-slug>.md` (con número)**: PDR técnico de sprint. Define el **qué** y el **cómo** arquitectónico de ese sprint (contratos, decisiones e invariantes, sin implementación completa salvo breves fragmentos ilustrativos), es pseudo-inmutable tras aprobación y se vincula 1 a 1 con `adr-<NNN>-<sprint-slug>.md`.
   - **Autonomía del slug de sprint**: el prefijo numérico `<NNN>-` elimina toda ambigüedad frente a `pdr-<feature>.md`. Por ello, cada sprint utiliza siempre un `<sprint-slug>` fiel al alcance específico que construye (ej. `pdr-001-cimientos-portabilidad.md`), coincidiendo con `<feature>` únicamente cuando toda la iniciativa se resuelve en un solo sprint.
-- **Adaptabilidad**: `arquitecto-sprint` sugiere esta convención por defecto, respetando cualquier estructura previa si el repositorio destino ya define otra.
+- **Adaptabilidad**: `arquitecto-sprint` sugiere esta convención por defecto, respetando cualquier estructura o jerarquía documental previa declarada en el repositorio destino (`AGENTS.md` / `docs/technical-notes.md`).
 
-### 3.3 Flujo de Trabajo y Tríada de Agentes
+### 3.3 Flujo de Trabajo, Gobernanza de Proyecto y Tríada de Agentes
 
 - **Axioma de sincronización**: **`git` sincroniza y versiona el contenido entre máquinas; el instalador únicamente materializa el estado local del repositorio en las herramientas de la máquina actual.**
-- **Portabilidad interna**: reemplazo de toda ruta absoluta local por referencias relativas (`assets/...`).
-- **`arquitecto-sprint`**: soporte formal para ambos niveles de PDR (`pdr-<feature>.md` vivo desde volcados de entrevistas con el cliente y `pdr-<NNN>-<sprint-slug>.md` técnico de sprint), nueva convención `docs/sprints/` y retiro de referencias a `@Inspector`.
-- **`arquitecto-revisor`**: normalización al contrato LLM-first (`Activation Contract`, `Hard Rules`, `Decision Gates`, `Execution Steps`, `Output Contract`, `References`), preservando su rigor de auditoría y la propuesta de Conventional Commits al aprobar código.
-- **`ingeniero-sprint` (`@Ingeniero`)**: nueva skill ejecutora de órdenes técnicas de mini-sprint desde el buzón efímero `.minisprints/pdr-<NNN>-ms<X>.md` (con *fallback* en pantalla), enfocada en cumplimiento estricto de contratos, pruebas, linters y entrega limpia en índice para revisión.
-- **Salidas, buzón efímero de mini-sprints y bloques de traspaso (handoff) inmunes a recortes en `agy`**:
-  - Las órdenes técnicas de mini-sprint no se versionan en Git como documentos permanentes del proyecto, pero se emiten en un buzón local efímero ignorado por Git (`.minisprints/pdr-<NNN>-ms<X>.md`) para evitar copiar órdenes extensas desde la terminal mientras exista el defecto de recorte de margen izquierdo en `agy`.
-  - Estandarización del cierre de cada turno con bloques planos cortos apoyados en rutas en disco (`.minisprints/`, `docs/sprints/`) e inspección directa de `git diff` desde el repositorio.
+- **Portabilidad interna**: reemplazo de toda ruta absoluta local por referencias relativas confinadas al propio paquete (`assets/...`, `references/...`).
+- **Gobernanza global del proyecto destino (`AGENTS.md` + `docs/technical-notes.md`)**:
+  - Los tres roles ejecutan un *preflight* no bloqueante comprobando si existen `AGENTS.md` (índice ligero de enrutamiento) y `docs/technical-notes.md` (o guía técnica equivalente del proyecto): **si existen, se acatan como Ley Suprema del Repositorio** (filosofía de infraestructura/costos, pureza arquitectónica, reutilización transversal, reglas de base de datos/índices, escudos de seguridad/recursos, disparadores de observabilidad/alarmas, tags/wrappers de tests, líneas rojas prohibidas a agentes y documentos vivos a sincronizar); **si no existen** (p. ej. repositorios en fase fundacional como `skills-agents`), **los agentes continúan sin fallar aplicando los estándares por defecto de la tríada**.
+  - `arquitecto-sprint` únicamente sugiere instanciar `assets/technical-notes-template.md` cuando la complejidad del proyecto lo amerite durante el *onboarding* o el usuario lo solicite expresamente, jamás creándola por iniciativa unilateral.
+- **Economía de modelos y fronteras estrictas de responsabilidad**:
+  - **`arquitecto-sprint` (`@Arquitecto` — modelo de alto razonamiento, economía estricta de tokens)**:
+    - *Onboarding* liviano mediante lectura exclusiva de índices/documentación (`README`, manifiesto raíz, `AGENTS.md`, `docs/technical-notes.md`, `docs/sprints/`) y entrevista interactiva (*grill-me*), sin subagentes implícitos ni escaneo masivo del árbol de código. En ciclo de sprint no escanea el proyecto (inspecciona como máximo 1–2 archivos puntuales si `@Revisor Técnico` le reporta un bug o colisión con ruta exacta) y edita únicamente documentación del proyecto (`docs/sprints/**`, `.minisprints/**` y documentación viva declarada).
+    - Dueño de los PDRs (`pdr-<feature>.md` y `pdr-<NNN>-<sprint-slug>.md`). Al obtener aprobación del PDR técnico, lo sella, inicializa `adr-<NNN>-<sprint-slug>.md` (cabecera, contexto, decisión, alternativas, consecuencias y tabla de mini-sprints) **y entrega una propuesta de commit corto de documentación** para limpiar el árbol antes de `MS1`.
+    - Al concluir un mini-sprint o el sprint completo, recibe la revisión del Revisor y lee únicamente el `ADR` actualizado para emitir `MS(X+1)` o evaluar el cierre; si requiere precisar algún matiz posterior al cierre, anexa un bloque inmutable `## Addendum Arquitectónico` en el ADR.
+  - **`arquitecto-revisor` (`@Revisor Técnico` — modelo económico a esfuerzo máximo, auditor estático)**:
+    - Escudriña en profundidad el código fuente, dependencias, `git diff --cached`, PDRs, ADRs, órdenes de `.minisprints/` y cumplimiento de `docs/technical-notes.md`.
+    - **Prohibición estricta de ejecutar tests, builds, linters o formateadores**: evalúa estáticamente la calidad y cobertura de los tests y valida el reporte de ejecución entregado por `@Ingeniero`; si detecta que falta correr algún test o bandera requerida, solicita explícitamente al usuario o a `@Ingeniero` que lo ejecute.
+    - Al auditar una orden `.minisprints/pdr-<NNN>-ms<X>.md`, si hay puntos `🔴 Críticos` (`NO-GO`) vuelve a `@Arquitecto`; si el veredicto es `GO` o `GO con ajustes` (`🟡/🟢`), el usuario transfiere directamente a `@Ingeniero` la orden junto con la revisión para ahorrar un ciclo de modelo costoso.
+    - **Escritura en disco confinada exclusivamente a `adr-<NNN>-<sprint-slug>.md`**: únicamente al dictaminar `APROBADO para merge` sobre `git diff --cached`, actualiza `adr-<NNN>-<sprint-slug>.md` (anexando `## 3.X` con lo construido y los ajustes `🟡/🟢` incorporados, actualizando las tablas de avance y, en el último mini-sprint, sellando `Estado: implementado`) junto con la propuesta exhaustiva de Conventional Commits sin `Co-Authored-By`. Nunca edita PDRs, órdenes, código ni otros documentos.
+  - **`ingeniero-sprint` (`@Ingeniero` — modelo de esfuerzo medio, ejecutor disciplinado)**:
+    - Ejecuta la orden `.minisprints/pdr-<NNN>-ms<X>.md` integrando las observaciones `🟡/🟢` adjuntas de `@Revisor Técnico` bajo las reglas de `AGENTS.md` y `docs/technical-notes.md` (respetando líneas rojas como no ejecutar suites E2E reservadas al autor).
+    - Aplica por defecto **tests unitarios sociables** (múltiples artefactos reales colaborando y **mocks permitidos únicamente en puertos de frontera externa**) y documenta cada test con los cuatro comentarios obligatorios **`GIVEN / WHEN / THEN / WHY`**.
+    - Ejecuta las suites/formateadores requeridos, realiza staging explícito preventivo (`git add -- <rutas declaradas>`, cero `git commit`) y entrega su reporte detallando comandos ejecutados y ajustes `🟡/🟢` aplicados.
+- **Buzón efímero `.minisprints/` y bloques de traspaso (`handoff`) inmunes a recortes en `agy`**:
+  - Las órdenes de mini-sprint viven en `.minisprints/pdr-<NNN>-ms<X>.md` (ignorado por Git, jamás versionado) con *fallback* en pantalla.
+  - Cierre estandarizado de turnos con bloques ```` ```text ```` en columna 1, ASCII puro y referencias a rutas en disco.
 
 ### 3.4 Instalador Multi-Herramienta (`install.sh`)
 
@@ -99,14 +114,14 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 - **Hub central en `~/.agents/skills/<skill>`**:
   - **Modo por defecto (`copy` — copia estable)**: copia el conjunto de skills al Hub, garantizando estabilidad aunque el repositorio clonado se mueva.
   - **Modo autoría (*opt-in*, enlace vivo)**: enlaza las entradas del Hub directamente a `<repo>/skills/<skill>` para reflejar ediciones y `git pull` al instante en la máquina de desarrollo.
-- **Enlaces simbólicos por herramienta**: cada herramienta elegida enlaza sus skills hacia `~/.agents/skills/<skill>`, sujeto a la matriz de lectura nativa del Hub que se auditará en el Sprint `003` para evitar registros duplicados.
+- **Enlaces simbólicos por herramienta**: cada herramienta elegida enlaza sus skills hacia `~/.agents/skills/<skill>`, sujeto a la matriz de lectura nativa del Hub que se auditará en el Sprint `004` para evitar registros duplicados.
 - **Manifiesto mínimo de propiedad**: archivo `~/.agents/skills/.skills-agents.json` que persiste únicamente la lista de entradas del Hub y enlaces simbólicos creados por este instalador (sin versiones, ni hashes de `git`, ni historial de respaldos). Permite podar con precisión skills renombradas o eliminadas sin tocar skills de terceros presentes en `~/.agents/skills/` (como `graphify`), e incluye *fallback* por inferencia si el manifiesto se eliminó manualmente.
 - **Manejo de colisiones no gestionadas (estilo GNU Stow, cero respaldos)**:
   - **Por defecto (`skip + warn`)**: si en el Hub o en una herramienta destino ya existe un directorio, archivo o enlace no gestionado por el instalador, no se toca ni se sobrescribe; se emite una advertencia clara y continúa con el resto de operaciones.
   - **Reemplazo explícito (`--force` o confirmación expresa en TUI)**: solo cuando el usuario autoriza explícitamente sustituir la entrada en conflicto, el instalador la reemplaza directamente y la incorpora al manifiesto como propiedad suya, **sin generar carpetas `.bak`** (evitando tanto rastros huérfanos en disco como cargas duplicadas en agentes que escanean `skills/*/SKILL.md`).
 - **`uninstall` como primitiva de confianza**: retira todos los enlaces gestionados, elimina del Hub exclusivamente las skills propias y borra `.skills-agents.json`, dejando la máquina con **cero rastros** del instalador y sin tocar skills ajenas.
 - **Interfaz dual (TUI + banderas CLI)**: ejecución interactiva guiada con autodetección de herramientas presentes al invocar `./install.sh`, y banderas no interactivas (`--all`, `--tools`, `--dev-link`, `--force`, `--dry-run`, `--yes`, `status`/`doctor`, `uninstall`) para automatización y pruebas.
-- **Refresco opcional de Gentle AI**: si `gentle-ai` está instalado y responde, ejecuta el subcomando de refresco de registro (sintaxis exacta a verificar como gate en el Sprint `003`, hoy `gentle-ai skill-registry refresh`); si no existe o falla, emite una advertencia no fatal sin abortar la operación.
+- **Refresco opcional de Gentle AI**: si `gentle-ai` está instalado y responde, ejecuta el subcomando de refresco de registro (sintaxis exacta a verificar como gate en el Sprint `004`, hoy `gentle-ai skill-registry refresh`); si no existe o falla, emite una advertencia no fatal sin abortar la operación.
 
 #### Catálogo de Herramientas Destino
 
@@ -118,14 +133,14 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 | **Antigravity CLI (`agy`)** | `~/.gemini/antigravity-cli/skills` | Ecosistema Antigravity | Verificada en Fedora 41 |
 | **Gemini CLI** | `~/.gemini/skills` | Ecosistema Google / Gemini | Verificada en Fedora 41 |
 | **OpenCode** | `~/.config/opencode/skills` | Favorita principal | Verificada en Fedora 41 |
-| **Pi** | `~/.pi/agent/skills` | Favorita principal | Base `~/.pi/agent` verificada; subruta `skills` a validar en `003` |
+| **Pi** | `~/.pi/agent/skills` | Favorita principal | Base `~/.pi/agent` verificada; subruta `skills` a validar en `004` |
 | **Claude Code** | `~/.claude/skills` | Pack agnóstico | Best-effort (detección en runtime) |
 | **Codex CLI** | `~/.codex/skills` | Pack agnóstico | Best-effort (detección en runtime) |
 | **Cursor** | `~/.cursor/skills` | Pack agnóstico | Best-effort (detección en runtime) |
 | **Windsurf** | `~/.codeium/windsurf/skills` | Pack agnóstico | Best-effort (detección en runtime) |
 | **Ruta personalizada** | Definida por el usuario | Extensibilidad | Definida en ejecución |
 
-#### Gates Arquitectónicos Obligatorios para el Diseño Técnico del Sprint `003`
+#### Gates Arquitectónicos Obligatorios para el Diseño Técnico del Sprint `004`
 
 1. **Matriz de lectura nativa del Hub**: verificar qué herramientas del catálogo ya escanean `~/.agents/skills` de forma nativa (o comparten lectura cruzada, como `agy` con `~/.gemini/skills`) para omitir o consolidar enlaces redundantes y evitar carga duplicada de skills.
 2. **Validación de subrutas y CLI de terceros**: confirmar la subruta efectiva de skills en `Pi` (`~/.pi/agent/skills`) y la firma exacta del subcomando `gentle-ai skill-registry refresh`.
@@ -141,7 +156,7 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 - **Sistema de respaldos (`.bak`) y restauración**: descartado deliberadamente en favor de `skip + warn` por defecto y reemplazo explícito con `--force` para garantizar `uninstall` sin rastros y evitar lecturas duplicadas de `SKILL.md`.
 - **Versionado semántico (SemVer) de skills**: el historial de commits de `git` es suficiente.
 - **Binario compilado con auto-actualización remota** (estilo `gentle-ai`).
-- **Rol `@Inspector` independiente** e **instalación dedicada por workspace local** (cubierta puntualmente vía ruta personalizada).
+- **Rol `@Inspector` independiente**, **subagentes implícitos en `@Arquitecto`** e **instalación dedicada por workspace local** (cubierta puntualmente vía ruta personalizada).
 
 ---
 
@@ -150,9 +165,10 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 | Sprint | Ruta prevista | Alcance técnico principal | Valor de producto entregado | Dependencias |
 |---|---|---|---|---|
 | **`001`** | `docs/sprints/001/` | Migración a `skills/<nombre>/`, rutas relativas `assets/...`, `LICENSE` (Apache-2.0), `.gitignore` (incluyendo exclusión de `.atl/`), base de `README.md` y validador estructural de skills. | El repositorio deja de ser una carpeta local acoplada y pasa a ser un paquete de *dotfiles* portable y publicable. | Aprobación limpia de este PDR `v3` |
-| **`002`** | `docs/sprints/002/` | Evolución de `arquitecto-sprint` (PDR funcional vivo + `docs/sprints/`), `arquitecto-revisor` LLM-first, creación de `ingeniero-sprint` y bloques de handoff inmunes al copy/paste en `agy`. | El activo principal (la tríada de agentes) queda completo, coherente y sin fricciones de uso diario. | Sprint `001` |
-| **`003`** | `docs/sprints/003/` | Motor del instalador (resolviendo gates de lectura nativa del Hub, `Pi` y `gentle-ai`): Hub en `~/.agents/skills`, manifiesto mínimo, política `skip + warn` / `--force` sin respaldos, enlaces al catálogo, `status`/`doctor`, `uninstall` sin rastros, banderas CLI y pruebas aisladas en Linux/Fedora. | Una máquina Linux limpia pasa de cero al flujo de trabajo exacto con un comando seguro, idempotente y con desinstalación sin rastros. | Sprint `001` |
-| **`004`** | `docs/sprints/004/` | Interfaz TUI interactiva sobre el motor del Sprint `003`, validación integral en Fedora y `README.md` definitivo en inglés. | Instalar es ágil y agradable en menos de 2 minutos, y cualquier *forker* entiende y usa el proyecto sin asistencia. | Sprints `002` y `003` |
+| **`002`** | `docs/sprints/002/` | Evolución de `arquitecto-sprint` (PDR funcional vivo + `docs/sprints/`), `arquitecto-revisor` LLM-first, creación de `ingeniero-sprint`, suite `T1`–`T7` y bloques de handoff inmunes al copy/paste en `agy`. | La tríada de agentes queda estructurada bajo contrato LLM-first verificable automáticamente. | Sprint `001` |
+| **`003`** | `docs/sprints/003/` | Gobernanza transversal (`AGENTS.md` + `docs/technical-notes.md` + plantilla oficial `technical-notes-template.md`), economía de modelos por rol, prohibición de ejecución de tests en `@Revisor Técnico`, certificación/cierre directo del `ADR` por el Revisor al aprobar diffs (con `Addendum` opcional del Arquitecto) y TDD sociable `GIVEN/WHEN/THEN/WHY` en `@Ingeniero`. | Flujo de trabajo alineado a la operación real del autor, sin peajes redundantes entre agentes ni fugas de tokens en modelos costosos, probado en caliente durante los Sprints `004` y `005`. | Sprint `002` |
+| **`004`** | `docs/sprints/004/` | Motor del instalador (resolviendo gates de lectura nativa del Hub, `Pi`, `gentle-ai` y `.git` del Hub): Hub en `~/.agents/skills`, manifiesto mínimo, política `skip + warn` / `--force` sin respaldos, enlaces al catálogo, `status`/`doctor`, `uninstall` sin rastros, banderas CLI y pruebas aisladas en Linux/Fedora. | Una máquina Linux limpia pasa de cero al flujo de trabajo exacto con un comando seguro, idempotente y con desinstalación sin rastros. | Sprints `001` y `003` |
+| **`005`** | `docs/sprints/005/` | Interfaz TUI interactiva sobre el motor del Sprint `004`, validación integral en Fedora y `README.md` definitivo en inglés. | Instalar es ágil y agradable en menos de 2 minutos, y cualquier *forker* entiende y usa el proyecto sin asistencia. | Sprint `004` |
 
 ---
 
@@ -160,6 +176,7 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 
 - [ ] Una máquina Linux limpia alcanza el flujo de trabajo completo mediante `git clone && cd skills-agents && ./install.sh` en menos de 2 minutos.
 - [ ] El conjunto de skills instalado es idéntico en todas las máquinas (paquete completo indivisible), variando únicamente qué herramientas destino selecciona el usuario en cada entorno.
+- [ ] La tríada obedece la gobernanza declarada del proyecto (`AGENTS.md` + `docs/technical-notes.md`), respeta la economía de cada rol (cero escaneo masivo en `@Arquitecto`, cero ejecución de tests/builds en `@Revisor Técnico`, tests sociables `GIVEN/WHEN/THEN/WHY` en `@Ingeniero`) y permite commitear cada mini-sprint directamente tras el `APROBADO para merge` y actualización de `ADR` por el Revisor.
 - [ ] Ejecutar `git pull && ./install.sh` actualiza la materialización de forma idempotente, podando renombres propios y aplicando `skip + warn` ante colisiones ajenas sin afectar skills de terceros en `~/.agents/skills/`.
 - [ ] `./install.sh status` (y su alias `doctor`) detecta enlaces rotos, ausencias y entradas no gestionadas sin realizar escrituras en disco.
 - [ ] `./install.sh uninstall` retira enlaces propios, entradas del Hub y `.skills-agents.json` dejando **cero rastros** del instalador en el sistema.
@@ -177,7 +194,7 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 
 ## 8. Preguntas Abiertas para el Cliente
 
-*(Sin bloqueantes abiertos tras el cierre de la iteración `v3`. Sección activa para registrar futuras consultas durante los Sprints `001` a `004`.)*
+*(Sin bloqueantes abiertos tras el cierre de la iteración `v3.3`. Sección activa para registrar futuras consultas durante los Sprints `003` a `005`.)*
 
 ---
 
@@ -189,3 +206,4 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 - **2026-11-26 — Cierre v3 (`Revisor Técnico`)**: `Aprobado limpio`. Ajuste menor aplicado en §5 reemplazando mención de reversibilidad por desinstalación sin rastros. Documento sellado como contrato de producto para abrir el Sprint `001`.
 - **2026-11-26 — v3.1 (`Arquitecto` + `zitrojj`)**: registro iterativo del buzón efímero ignorado por Git (`.minisprints/pdr-<NNN>-ms<X>.md`) para órdenes de mini-sprint (§3.3) y del gate de preservación de `.git` propio en `~/.agents/skills` para el Sprint `003` (§3.4).
 - **2026-11-26 — v3.2 (`Arquitecto` tras observación `I4` de `Revisor Técnico` en `PDR-002`)**: reconciliación de la descripción de `ingeniero-sprint` en §3.3 para explicitar la lectura desde `.minisprints/pdr-<NNN>-ms<X>.md` con *fallback* en pantalla y entrega limpia en índice.
+- **2026-11-27 — v3.3 (`Arquitecto` + `zitrojj` tras sesión de diseño *grill-me*)**: inserción del Sprint `003` dedicado a gobernanza transversal de proyecto (`AGENTS.md` + `docs/technical-notes.md` con plantilla `assets/technical-notes-template.md`), economía diferenciada de modelos, prohibición de ejecución de tests/builds en `@Revisor Técnico`, certificación y cierre directo de `adr-<NNN>-<sprint-slug>.md` por el Revisor al aprobar diffs (con `Addendum` opcional del Arquitecto) y estándar de tests sociables `GIVEN/WHEN/THEN/WHY` en `@Ingeniero`; renumeración correlativa del motor `install.sh` al Sprint `004` y la TUI interactiva al Sprint `005` para validar el nuevo flujo en caliente.
