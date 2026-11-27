@@ -12,9 +12,9 @@ Personal dotfiles repository of reusable skills for AI coding agents.
 
 | Skill | Path | Purpose |
 | --- | --- | --- |
-| `arquitecto-sprint` | `skills/arquitecto-sprint/` | Designs functional and technical PDRs under `docs/sprints/`, emits ephemeral `.minisprints/` orders, and maintains incremental cumulative ADRs. |
-| `arquitecto-revisor` | `skills/arquitecto-revisor/` | Audits functional/technical PDRs, ADRs, `.minisprints/` orders, and `git diff --cached` implementations empirically on disk. |
-| `ingeniero-sprint` | `skills/ingeniero-sprint/` | Executes `.minisprints/` orders within strict scope, runs repository checks, and stages clean increments without committing. |
+| `arquitecto-sprint` | `skills/arquitecto-sprint/` | Leads conditional governance (`AGENTS.md`, `docs/technical-notes.md`), functional/technical PDRs under `docs/sprints/`, `.minisprints/` orders, triage of review findings, and ADR initialization. |
+| `arquitecto-revisor` | `skills/arquitecto-revisor/` | Acts as critical advisor auditing PDRs, `.minisprints/` orders, and `git diff --cached` statically (without running tests/builds), and certifies ADRs on disk upon `APROBADO para merge`. |
+| `ingeniero-sprint` | `skills/ingeniero-sprint/` | Executes `.minisprints/` orders under conditional governance, applies non-decisional adjustments, writes sociable `GIVEN/WHEN/THEN/WHY` tests, and stages clean increments with deterministic evidence. |
 
 ## Repository Layout
 
@@ -24,7 +24,7 @@ Personal dotfiles repository of reusable skills for AI coding agents.
 
 ## Manual Installation (Interim)
 
-Until the interactive `./install.sh` installer is introduced in Sprints `003`–`004`, copy or symlink the desired skill directories into `~/.agents/skills/`:
+Until the interactive `./install.sh` installer is introduced in Sprints `004`–`005`, copy or symlink the desired skill directories into `~/.agents/skills/`:
 
 ```bash
 cp -r skills/* ~/.agents/skills/

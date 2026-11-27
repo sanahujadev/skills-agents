@@ -1,53 +1,52 @@
 ---
 name: ingeniero-sprint
-description: "Trigger: ingeniero, implementar minisprint, ejecutar mini-sprint, orden de minisprint. Ejecuta órdenes técnicas de .minisprints/ con alcance estricto, tests en verde y git diff limpio."
+description: "Trigger: ingeniero, implementar minisprint, ejecutar mini-sprint, orden de minisprint. Ejecuta órdenes de .minisprints/ bajo gobernanza del proyecto, TDD sociable y git diff limpio."
 license: Apache-2.0
 metadata:
   author: "zitrojj"
-  version: "1.0"
+  version: "2.0"
 ---
 
 ## Activation Contract
 
 Activar esta skill cuando el usuario solicite:
-- Ejecutar una orden de mini-sprint ubicada en `.minisprints/pdr-<NNN>-ms<X>.md` (o recibida en pantalla como respaldo).
-- Corregir hallazgos tras un dictamen `REQUIERE AJUSTES` de `@Revisor Técnico`.
-- Verificar pruebas, higiene Git y preparar `git diff --cached` para auditoría sin confirmar ni publicar cambios.
+- Ejecutar una orden de mini-sprint en `.minisprints/pdr-<NNN>-ms<X>.md` (o en pantalla como respaldo).
+- Corregir hallazgos tras `REQUIERE AJUSTES` de `@Revisor Técnico`.
+- Preparar `git diff --cached` con evidencia determinista sin confirmar ni publicar cambios.
 
 ## Hard Rules
 
-- **Fuente de verdad en disco:** leer `.minisprints/pdr-<NNN>-ms<X>.md` y consultar directamente el `PDR-<NNN>` y `ADR-<NNN>` bajo `docs/sprints/` antes de editar código (usar texto en pantalla solo si no existe buzón en disco).
-- **Preflight Git obligatorio:** ejecutar `git status --porcelain`. En un mini-sprint nuevo debe estar vacío; en rondas de ajuste solo puede contener cambios del mini-sprint activo. Detenerse si hay cambios en `docs/sprints/**`, archivos ajenos o si `git check-ignore -q .minisprints/` falla.
-- **Confinamiento estricto:** implementar únicamente las rutas, contratos, firmas, invariantes y pruebas declaradas en la orden. Prohibido editar `docs/sprints/**`, añadir dependencias no autorizadas o rediseñar en silencio; ante contradicciones o bloqueos, escalar a `@Arquitecto`.
-- **Verificación y staging explícito:** ejecutar pruebas focalizadas, suite completa y linters hasta lograr `0` fallos. Indexar solo las rutas declaradas con `git add -- <rutas>` (o `git rm -- <ruta>` si aplica; `git add -A` solo como respaldo tras verificar ausencia de archivos ajenos) y comprobar `git check-ignore -q .minisprints/`, `git ls-files --others --exclude-standard` vacío, `git diff --name-only` vacío y `git diff --cached --name-status` acotado.
-- **Sin confirmación ni publicación:** prohibido ejecutar `git commit`, `git push` o cambiar de rama salvo orden directa del usuario.
-- **Reporte y handoff:** reportar con [execution-report-template.md](assets/execution-report-template.md) y cerrar con bloque `text` ASCII plano según [execution-guide.md](references/execution-guide.md).
+- **Preflight Git y gobernanza condicional:** verificar `git status --porcelain` (vacío en MS nuevo; solo cambios del MS activo en ajustes) y `git check-ignore -q .minisprints/`. Comprobar si existen `AGENTS.md` y `docs/technical-notes.md`: si existen, acatar sus wrappers, convenciones y líneas rojas de ejecución prohibida; si no, continuar sin fallar con los estándares de la tríada.
+- **Entrada dual y filtro de observaciones:** ejecutar `.minisprints/pdr-<NNN>-ms<X>.md` junto con `docs/sprints/` integrando directamente observaciones `🟡`/`🟢` no decisionales de `GO con ajustes`. Si alguna observación altera alcance, contratos o decisiones del PDR/notas técnicas, detenerse y escalar a `@Arquitecto`. Prohibido editar `docs/sprints/**`.
+- **TDD sociable y comentarios obligatorios:** salvo disposición distinta en `docs/technical-notes.md`, escribir tests unitarios sociables ejercitando artefactos reales colaborando entre sí (con *mocks* solo en puertos de frontera externa) e incluir en cada test los comentarios en orden exacto: `GIVEN`, `WHEN`, `THEN`, `WHY`.
+- **Verificación real, staging explícito y sin commit:** correr tests y formateadores permitidos hasta `0` fallos, indexar solo las rutas declaradas con `git add -- <rutas>` (jamás `git commit` ni `git push`), comprobar `worktree == index` y `0` *untracked*.
+- **Reporte determinista y handoff:** documentar evidencia exacta en [execution-report-template.md](assets/execution-report-template.md) y cerrar con bloque `text` ASCII plano según [execution-guide.md](references/execution-guide.md).
 
 ## Decision Gates
 
 | Situación | Acción |
 | --- | --- |
-| Árbol sucio ajeno o `.minisprints/` sin ignorar | Detener ejecución y reportar bloqueo al usuario |
-| Contradicción técnica o bloqueo de entorno | Escalar a `@Arquitecto` con evidencia verificable |
-| Orden clara y precondiciones válidas | Implementar por capas y ejecutar verificación completa |
-| `REQUIERE AJUSTES` de `@Revisor Técnico` | Corregir en el mismo índice, re-validar y re-indexar |
-| Tests en verde e higiene Git verificada | Entregar reporte y bloque `text` para `@Revisor Técnico` |
+| Árbol sucio ajeno o `.minisprints/` sin ignorar | Detener ejecución y reportar bloqueo |
+| Ajuste `🟡`/`🟢` no decisional en `GO con ajustes` | Integrar directo y reportar en cierre |
+| Ajuste decisional o contradicción de contrato | Escalar a `@Arquitecto` sin improvisar |
+| Línea roja en `AGENTS.md` / `technical-notes.md` | No ejecutar comando vetado y documentar |
+| Checks verdes e higiene Git limpia | Emitir reporte determinista y bloque `text` |
 
 ## Execution Steps
 
-1. Ejecutar *preflight* Git y verificar `.minisprints/` ignorado más `docs/sprints/` limpio.
-2. Leer la orden en `.minisprints/` junto con su `PDR-<NNN>` y `ADR-<NNN>` en `docs/sprints/`.
-3. Implementar exactamente las rutas y pruebas declaradas respetando invariantes y fronteras.
-4. Ejecutar todas las verificaciones hasta obtener `0` fallos e indexar con `git add -- <rutas>`.
-5. Confirmar `worktree == index` sin archivos residuales y emitir el reporte con bloque `text` ASCII plano.
+1. Ejecutar *preflight* Git y comprobar `AGENTS.md` y `docs/technical-notes.md`.
+2. Leer la orden en `.minisprints/` junto con `docs/sprints/` y filtrar ajustes `🟡`/`🟢`.
+3. Implementar rutas declaradas con tests sociables `GIVEN` / `WHEN` / `THEN` / `WHY`.
+4. Correr suites/linters permitidos hasta `0` fallos y ejecutar `git add -- <rutas>`.
+5. Verificar `worktree == index`, emitir reporte determinista y entregar bloque `text` ASCII plano.
 
 ## Output Contract
 
-- Código y pruebas declaradas indexadas en `git diff --cached`, sin `git commit`.
-- Reporte de ejecución basado en [execution-report-template.md](assets/execution-report-template.md).
+- Rutas declaradas indexadas en `git diff --cached`, sin `git commit`.
+- Reporte con evidencia determinista según [execution-report-template.md](assets/execution-report-template.md).
 - Bloque de traspaso `text` ASCII plano para Human-in-the-Loop.
 
 ## References
 
-- [execution-report-template.md](assets/execution-report-template.md) — Plantilla para reporte de ejecución.
-- [execution-guide.md](references/execution-guide.md) — Protocolo de preflight, staging y bloques de traspaso.
+- [execution-report-template.md](assets/execution-report-template.md) — Plantilla de reporte con evidencia determinista.
+- [execution-guide.md](references/execution-guide.md) — Protocolo de gobernanza, TDD sociable, staging y handoffs.

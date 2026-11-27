@@ -5,21 +5,23 @@
 *(Salida real de `git diff --cached --name-status`)*
 - `[A/M/R/D]  [ruta/del/archivo]` — [Propósito resumido]
 
-## 2. Verificación Ejecutada
+## 2. Evidencia Determinista de Verificación
 
-| Check / Comando | Resultado |
-|---|---|
-| `[comando de tests focalizados]` | `[resultado real observado]` |
-| `[comando de suite completa]` | `[resultado real observado]` |
-| `[comando de linter / validador]` | `[resultado real observado]` |
+| Comando exacto | Exit code | Resumen cuantitativo | Fecha / Turno |
+|---|---|---|---|
+| `[comando exacto]` | `[0]` | `[ej. 43/43 tests passed]` | `[YYYY-MM-DD MSX]` |
 
-## 3. Estado de Higiene Git
+## 3. Ajustes de Revisión de Orden Aplicados
+
+- `[Ninguno (orden aprobada como GO limpio) | Detalle de cada observación 🟡/🟢 no decisional integrada]`
+
+## 4. Estado de Higiene Git
 
 - `worktree == index` (`git diff --name-only` vacío): `[Sí / No]`
 - Archivos *untracked* no ignorados (`git ls-files --others --exclude-standard` vacío): `[Sí / No]`
 - `.minisprints/` ignorado por `.gitignore`: `[Sí / No]`
 - Commits realizados: `Ninguno` (cambios listos en `git diff --cached` para auditoría).
 
-## 4. Notas Técnicas o Escalaciones
+## 5. Notas Técnicas o Escalaciones
 
-- [Sin desviaciones respecto de la orden / Detalle empírico si hubo bloqueo o escalación a `@Arquitecto`.]
+- `[Sin desviaciones respecto de la orden | Detalle empírico de bloqueo o escalación a @Arquitecto]`

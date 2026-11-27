@@ -1,46 +1,45 @@
 # Guía Operativa de `ingeniero-sprint`
 
-## 1. Protocolo de Preflight Git
+## 1. Preflight Git, Gobernanza Condicional y Líneas Rojas
 
-1. Ejecutar `git status --porcelain`:
-   - **Arranque de mini-sprint nuevo:** debe devolver cadena vacía (`""`). Si hay cambios previos sin confirmar en `docs/sprints/**` o archivos ajenos al incremento, detenerse y pedir al usuario regularizar el repositorio antes de editar.
-   - **Ronda de ajustes tras `REQUIERE AJUSTES`:** solo se permiten cambios pertenecientes al mini-sprint en curso.
-2. Confirmar que el buzón local está ignorado mediante `git check-ignore -q .minisprints/` antes de operar con órdenes en disco.
-3. Ejecutar la línea base de pruebas del repositorio indicada en la orden antes de introducir cambios.
+1. Ejecutar `git status --porcelain`: vacío al iniciar un MS nuevo; acotado al MS en curso en rondas de ajuste.
+2. Confirmar `.minisprints/` ignorado con `git check-ignore -q .minisprints/`.
+3. Comprobar si existen `AGENTS.md` y `docs/technical-notes.md`:
+   - Si existen, acatar sus wrappers, convenciones y **líneas rojas de ejecución prohibida** (p. ej. suites E2E no idempotentes, índices o versionado SemVer humano).
+   - Si no existen, operar sin fallar bajo los estándares de la tríada.
 
-## 2. Disciplina de Implementación y Escalamiento
+## 2. Entrada Dual y Filtro de Observaciones `🟡/🟢`
 
-- Leer la orden en `.minisprints/pdr-<NNN>-ms<X>.md` y contrastarla con el `PDR-<NNN>` y `ADR-<NNN>` en `docs/sprints/`.
-- Implementar estrictamente por capas siguiendo las firmas, tipos, invariantes y rutas declaradas.
-- Si aparece una contradicción entre la orden y el código real, falta un prerequisito del entorno o se requiere cambiar un contrato público, detenerse sin improvisar y escalar a `@Arquitecto` con la evidencia exacta observada.
+- **Ajustes no decisionales (aplicar directo):** aclaraciones de verificación, nombres locales, validaciones de borde o formato dentro de los archivos del MS.
+- **Ajustes decisionales (escalar a `@Arquitecto`):** cualquier cambio que altere alcance, contratos públicos, fronteras de módulo, reglas de `PDR-<NNN>` o `docs/technical-notes.md`. Nunca improvisar ni editar `docs/sprints/**`.
 
-## 3. Staging Explícito Preventivo y Cierre
+## 3. TDD Sociable y Estructura `GIVEN / WHEN / THEN / WHY`
 
-- Nunca ejecutar `git commit`, `git push` ni cambios de rama sin orden explícita del usuario.
-- Indexar exclusivamente las rutas declaradas en la orden con `git add -- <rutas>` (y `git rm -- <ruta>` si la orden pide bajas o renombres).
-- Verificar antes de entregar el reporte usando [execution-report-template.md](../assets/execution-report-template.md):
-  1. `git check-ignore -q .minisprints/` (si existe `.minisprints/`).
-  2. `test -z "$(git ls-files --others --exclude-standard)"` (cero archivos *untracked*).
-  3. `test -z "$(git diff --name-only)"` (*worktree* idéntico al índice).
-  4. `git diff --cached --name-status` restringido a las rutas de la orden.
+- Salvo otra indicación en `docs/technical-notes.md`, diseñar tests unitarios sociables que ejerciten varios artefactos reales colaborando entre sí, restringiendo *mocks* exclusivamente a puertos de frontera externa.
+- Incluir en cada test los cuatro comentarios de intención en orden exacto:
+  - `GIVEN` (contexto/precondición)
+  - `WHEN` (acción ejecutada)
+  - `THEN` (resultado esperado)
+  - `WHY` (invariante o riesgo que protege el caso)
 
-## 4. Bloques de Traspaso `agy`-safe
+## 4. Staging Preventivo, Evidencia Determinista y Handoffs `agy`-safe
 
-Todo bloque de traspaso debe abrirse con ```` ```text ```` en columna 1, usar solo ASCII imprimible (`0x20`–`0x7E`), sin sangría inicial ni líneas mayores a 100 bytes, y referenciar `.minisprints/`, `docs/sprints/` o `git diff --cached`.
+- Indexar solo rutas declaradas con `git add -- <rutas>` (sin `git commit` ni `git push`) y verificar `git diff --name-only` vacío más `git ls-files --others --exclude-standard` vacío.
+- Completar [execution-report-template.md](../assets/execution-report-template.md) registrando comando exacto, exit code, resumen cuantitativo y fecha/turno para que `@Revisor Técnico` audite sin correr tests.
 
-Handoff hacia `@Revisor Técnico` al entregar un mini-sprint listo en *staging*:
+Handoff hacia `@Revisor Técnico` al entregar el incremento en `git diff --cached`:
 
 ```text
 @Revisor Tecnico: auditar git diff --cached del incremento completado.
-- Orden: .minisprints/pdr-002-ms2.md
-- Estado: checks en verde, worktree igual al indice y archivos staged segun la orden.
+- Orden: .minisprints/pdr-003-ms2.md
+- Estado: checks en verde con evidencia determinista y worktree igual al indice.
 ```
 
-Handoff hacia `@Arquitecto` cuando se detecta un bloqueo o contradicción técnica:
+Handoff hacia `@Arquitecto` ante bloqueo o ajuste decisional:
 
 ```text
-@Arquitecto: ejecucion detenida por bloqueo tecnico o contradiccion de contrato.
-- Orden: .minisprints/pdr-002-ms2.md
-- Referencia: docs/sprints/002/pdr-002-workflow-triada-agentes.md
+@Arquitecto: ejecucion detenida por bloqueo o ajuste decisional en observacion.
+- Orden: .minisprints/pdr-003-ms2.md
+- Referencia: docs/sprints/003/pdr-003-gobernanza-flujo-triada.md
 - Detalle: revisar evidencia adjunta antes de reanudar implementacion.
 ```

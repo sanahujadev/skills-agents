@@ -101,12 +101,10 @@ validate_triad_root() {
   local -a triad_slugs=("arquitecto-sprint" "arquitecto-revisor" "ingeniero-sprint")
   local slug expected_ver skill_md
   for slug in "${triad_slugs[@]}"; do
-    if [[ "$slug" == "arquitecto-sprint" ]]; then
-      expected_ver="4.0"
-    elif [[ "$slug" == "arquitecto-revisor" ]]; then
-      expected_ver="3.0"
+    if [[ "$slug" == "ingeniero-sprint" ]]; then
+      expected_ver="2.0"
     else
-      expected_ver="1.0"
+      expected_ver="4.0"
     fi
     skill_md="$TARGET_ROOT/skills/$slug/SKILL.md"
     if [[ -f "$skill_md" && -r "$skill_md" && -s "$skill_md" ]]; then
@@ -346,11 +344,13 @@ validate_triad_root() {
     "AGENTS.md" "technical-notes.md" "docs/sprints/" ".minisprints/" "Addendum"
   check_literals "skills/arquitecto-revisor/SKILL.md" \
     "assets/adr-review-template.md" "assets/diff-review-template.md" \
-    "references/review-criteria.md" "git diff --cached" \
-    "APROBADO para merge" "REQUIERE AJUSTES" "Co-Authored-By"
+    "references/review-criteria.md" "AGENTS.md" "technical-notes.md" \
+    "git diff --cached" "APROBADO para merge" "REQUIERE AJUSTES" \
+    "Co-Authored-By" "implementado"
   check_literals "skills/ingeniero-sprint/SKILL.md" \
     "assets/execution-report-template.md" "references/execution-guide.md" \
-    ".minisprints/" "docs/sprints/" "git add" "git commit"
+    "AGENTS.md" "technical-notes.md" ".minisprints/" "docs/sprints/" \
+    "GIVEN" "WHEN" "THEN" "WHY" "git add" "git commit"
 
   # T7: README.md synchronization
   local readme="$TARGET_ROOT/README.md"
@@ -490,8 +490,9 @@ assert_cli_exit "cli --root missing value" 2 "$SELF_SCRIPT" --root
 assert_cli_exit "cli --root nonexistent" 2 "$SELF_SCRIPT" --root "/nonexistent_triad_dir_$$"
 assert_cli_exit "cli --bad" 2 "$SELF_SCRIPT" --bad
 
-# 3. Positive tests: real repo + cloned baseline with extra-helper and T4/T5 controls
+# 3. Positive tests: real repo + relative --root . + cloned baseline with extra-helper and T4/T5 controls
 assert_pass "real repo T1-T7" "$SELF_SCRIPT" --root "$REPO_ROOT"
+assert_pass "cli relative --root ." bash -c 'cd "$1" && shift; "$@"' _ "$REPO_ROOT" "$SELF_SCRIPT" --root .
 
 make_baseline_fixture
 mkdir -p "$d/skills/extra-helper/assets"
@@ -643,6 +644,14 @@ assert_fail_rule "T6 missing T6-c literal" "T6" "$SELF_SCRIPT" --root "$d"
 make_baseline_fixture
 sed -i 's/Addendum/Nota/g' "$d/skills/arquitecto-sprint/SKILL.md"
 assert_fail_rule "T6 missing v4.0 Addendum literal" "T6" "$SELF_SCRIPT" --root "$d"
+
+make_baseline_fixture
+sed -i 's/implementado/cerrado/g' "$d/skills/arquitecto-revisor/SKILL.md"
+assert_fail_rule "T6 missing v4.0 implementado literal" "T6" "$SELF_SCRIPT" --root "$d"
+
+make_baseline_fixture
+sed -i 's/WHY/MOTIVO/g' "$d/skills/ingeniero-sprint/SKILL.md"
+assert_fail_rule "T6 missing v2.0 WHY literal" "T6" "$SELF_SCRIPT" --root "$d"
 
 # 10. T7 negative cases
 make_baseline_fixture

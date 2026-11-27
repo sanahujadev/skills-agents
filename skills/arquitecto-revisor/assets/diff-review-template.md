@@ -38,6 +38,9 @@
 | Aspecto | Evaluación |
 |---------|-----------|
 | **[Aspecto analizado]** | ✅ [Por qué es correcto y se alinea con el PDR/ADR] |
+| **Gobernanza (`AGENTS.md` / `technical-notes.md`)** | ✅ [Cumplimiento verificado o no aplicable si el repositorio no los define] |
+| **Tests sociables (`GIVEN / WHEN / THEN / WHY`)** | ✅ [Mocks limitados a puertos externos e intención documentada estáticamente] |
+| **Evidencia determinista de `@Ingeniero`** | ✅ [Comandos exactos, exit code `0`, resumen cuantitativo y fecha/turno auditados] |
 | **Higiene Git (`worktree == index`, cero *untracked*, frontera intacta)** | ✅ [`git diff --name-only` vacío, cero residuales y `docs/sprints/**` sin cambios no autorizados] |
 
 ---
@@ -56,6 +59,17 @@
 | 1 | [Acción 1] | 🔴 Crítico | `[archivo]` |
 | 2 | [Acción 2] | ⚠️ Importante | `[archivo]` |
 | 3 | [Acción 3] | 🟢 Menor | `[archivo]` |
+
+---
+
+## 📝 Certificación en ADR (Únicamente si el veredicto es APROBADO para merge)
+
+> *Nota: En `REQUIERE AJUSTES`, omitir esta sección. Si la sesión está en solo-lectura, solicitar habilitar edición antes de certificar.*
+
+- **ADR actualizado en disco:** `docs/sprints/<NNN>/adr-<NNN>-<sprint-slug>.md`
+- **Incremento registrado:** `## 3.X Registro incremental: Mini-Sprint X`
+- **Nuevo estado del ADR:** `[en implementación — borrador incremental; MSX registrado | implementado]`
+- **Acción previa al commit:** ejecutar `git add docs/sprints/<NNN>/adr-<NNN>-<sprint-slug>.md` antes de `git commit`.
 
 ---
 
