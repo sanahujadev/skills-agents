@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-005 |
 | **Título** | Interfaz TUI Interactiva (`install.sh`), Validación `< 2 min` y Cierre Documental (`README.md`) |
-| **Estado** | `en implementación — borrador incremental; pendiente de MS1` |
+| **Estado** | `en implementación — MS1 registrado; pendiente de MS2` |
 | **Fecha** | 2026-11-27 |
 | **PDR de origen** | [`pdr-005-tui-interactiva-y-cierre-documental.md`](pdr-005-tui-interactiva-y-cierre-documental.md), aprobado tras revisión v1 |
 | **Decisiones relacionadas** | [`../001/adr-001-cimientos-portabilidad.md`](../001/adr-001-cimientos-portabilidad.md), sin cambios (`43` tests intactos); [`../003/adr-003-gobernanza-flujo-triada.md`](../003/adr-003-gobernanza-flujo-triada.md), sin cambios (`38` tests intactos); extiende [`../004/adr-004-motor-instalador.md`](../004/adr-004-motor-instalador.md) (`install.sh` y `tests/test_install.sh`); cierra [`../pdr-profesionalizacion-repo.md`](../pdr-profesionalizacion-repo.md) (`v3.3`) |
@@ -38,7 +38,29 @@ Se adopta la arquitectura sellada en [`pdr-005-tui-interactiva-y-cierre-document
 
 ---
 
-<!-- Secciones ## 3.1 y ## 3.2 reservadas para certificación incremental por @Revisor Técnico tras aprobar MS1 y MS2 -->
+## 3. Certificación incremental
+
+### 3.1. MS1 — TUI interactiva inline, Pantalla 2 de colisiones y pruebas PTY (2026-11-27)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el `git diff --cached` de MS1 (`install.sh` + `tests/test_install.sh`, `2` archivos modificados `0755`). Evidencia determinista del reporte de `@Ingeniero`, validada estáticamente.
+
+**Construido:**
+
+- `install.sh` (`1913` líneas): `OPT_TUI=1` en `parse_cli_args()` cuando no hay objetivos, sin `--dry-run`/`--yes` y en TTY con `TERM` válido; `main()` valida el entorno y ejecuta `run_interactive_tui` antes de `cmd_install`. `validate_custom_dir_path()` reutilizable; `read_tui_key()` inmune a `set -e` (`-t 0.05` para ESC/flechas, `IFS=` para Espacio, `\x04`/`\x03` -> EOF -> `exit 130`); `cleanup_ephemeral` restaura cursor/`stty` en EXIT y `handle_tui_signal` cubre `INT TERM HUP QUIT` con `exit 130`; `usage()` documenta la TUI y el código `130`. Pantalla 1 inline con `[auto: hub-native] (detected|not detected)`, memoria de reinstalación (`load_tui_previous_state`, `TUI_PRELOADED`) y `detect_tui_collisions` read-only con Pantalla 2 `[s]/[r]/[q]` sin `.bak`. `cmd_install` reutiliza `PREV_*` vía guard `TUI_PRELOADED`; manifiesto corrupto + `[s]` aborta con `exit 1`. Cierra `ADR-004 M2` (issues por traza inferida) y `M3` (condición 5a acotada a `PREV_HUB_SKILLS`).
+- `tests/test_install.sh` (`1016` líneas): `CASE_SEQ` retirado (`mktemp -d`), helper `run_in_pty` con `script -qefc` y `8` tests nuevos `#27..#34` (status M2/M3, guards de TUI, fast-path Enter, navegación/modo/memoria/0 symlinks, custom-dir inline, dry-run, colisiones `[s]/[r]/[q]` y cancelación `q`/ESC/EOF/SIGINT).
+
+**Ajustes incorporados durante la revisión:**
+
+- `A1`–`A3`, `A5`, `A6`: cobertura de `Space`/`1`-`7`, `script -qefc`, `handle_tui_signal`, guard `TUI_PRELOADED` y aborto `exit 1` con corrupto + `[s]`.
+
+**Verificación determinista:**
+
+- `bash -n` `5/5` scripts OK; `./tests/validate_skills.sh` `3` paquetes; `./tests/test_validate_skills.sh` `43/43`; `./tests/test_triad_skills.sh` `38/38`; `./tests/test_install.sh` `34/34`; corridas desde raíz y `/tmp` con `exit 0`; `0` `CASE_SEQ`.
+- Índice: `2` archivos modificados exactos, `worktree == index`, `0` untracked no ignorados, `.minisprints/` ignorado.
+
+**Estado tras MS1:** TUI interactiva y cierre de `ADR-004 M1–M3` operativos; `README.md` definitivo y E2E `< 120s` quedan para MS2.
+
+<!-- ## 3.2 reservado para certificación incremental por @Revisor Técnico tras aprobar MS2 -->
 
 ---
 
@@ -68,16 +90,16 @@ Se adopta la arquitectura sellada en [`pdr-005-tui-interactiva-y-cierre-document
 | Módulo | Tipo de cambio |
 |---|---|
 | `docs/sprints/005/pdr-005-tui-interactiva-y-cierre-documental.md` | Aprobado y sellado (`v1`) en preparación del sprint |
-| `docs/sprints/005/adr-005-tui-interactiva-y-cierre-documental.md` | Inicializado en preparación; se completará incrementalmente en **MS1** y **MS2** |
-| `install.sh` | Pendiente (**MS1**: TUI interactiva, confirmación de colisiones, manejo `stty`/señales, `usage()` y mejoras `ADR-004 M2–M3`) |
-| `tests/test_install.sh` | Pendiente (**MS1**: `ADR-004 M1` y pruebas PTY de TUI; **MS2**: E2E `< 120s` sobre *snapshot* Git y consistencia `README.md` vs `--help`) |
+| `docs/sprints/005/adr-005-tui-interactiva-y-cierre-documental.md` | Actualizado incrementalmente: `## 3.1` certificado en **MS1**; `## 3.2` pendiente de **MS2** |
+| `install.sh` | Implementado **MS1** (TUI interactiva, colisiones, `stty`/señales, `usage()` y `ADR-004 M2–M3`); **MS2** sin cambios de código |
+| `tests/test_install.sh` | Bloque **MS1** implementado (`34` tests, `ADR-004 M1` + PTY); **MS2** pendiente (E2E `< 120s` y consistencia `README.md` vs `--help`) |
 | `README.md` | Pendiente (**MS2**: documentación definitiva en inglés preservando los `7` tokens de `T7`) |
 
 ---
 
 ## 7. Criterio de implementación completa
 
-- [ ] **MS1**: TUI interactiva en `./install.sh` (`OPT_TUI=1`, `read_tui_key` inmune a `set -e`, `validate_custom_dir_path`, `run_interactive_tui`, `detect_tui_collisions` *read-only*, restauración `stty`/cursor + `exit 130` en señales, `usage()` actualizado y mejoras `ADR-004 M2–M3`) junto con retiro de `CASE_SEQ` (`ADR-004 M1`) y pruebas sociables PTY en `./tests/test_install.sh`, auditados con `APROBADO para merge`.
+- [x] **MS1**: TUI interactiva en `./install.sh` (`OPT_TUI=1`, `read_tui_key` inmune a `set -e`, `validate_custom_dir_path`, `run_interactive_tui`, `detect_tui_collisions` *read-only*, restauración `stty`/cursor + `exit 130` en señales, `usage()` actualizado y mejoras `ADR-004 M2–M3`) junto con retiro de `CASE_SEQ` (`ADR-004 M1`) y pruebas sociables PTY en `./tests/test_install.sh`, auditados con `APROBADO para merge`.
 - [ ] **MS2**: `README.md` definitivo en inglés (sin sección manual interina y conservando los `7` tokens `T7`) y pruebas sociables finales en `./tests/test_install.sh` (E2E `< 120s` con `git clone` de *snapshot* del *working tree* en PTY + consistencia `README.md` vs `--help`), auditados con `APROBADO para merge`.
 - [ ] Verificación final en verde de `./tests/validate_skills.sh` (`3` paquetes), `./tests/test_validate_skills.sh` (`43/43`), `./tests/test_triad_skills.sh` (`38/38`) y `./tests/test_install.sh` (todos los casos CLI + PTY + E2E desde la raíz y desde `/tmp`, más `bash -n`) para sellar `ADR-005` en `implementado`.
 
@@ -87,20 +109,24 @@ Se adopta la arquitectura sellada en [`pdr-005-tui-interactiva-y-cierre-document
 
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
-| **MS1** | TUI interactiva sin dependencias en `./install.sh`, mejoras `ADR-004 M1–M3` y pruebas sociables PTY en `./tests/test_install.sh` | Pendiente de implementación y registro |
+| **MS1** | TUI interactiva sin dependencias en `./install.sh`, mejoras `ADR-004 M1–M3` y pruebas sociables PTY en `./tests/test_install.sh` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
 | **MS2** | `README.md` definitivo en inglés (`T7`) + pruebas sociables E2E `< 120s` sobre *snapshot* Git y consistencia documental en `./tests/test_install.sh` | Pendiente de implementación y registro |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-*(Pendiente de implementación: se registrará al certificar **MS1** y **MS2**.)*
+**MS1 (registrado):**
+
+- TUI interactiva inline en Bash `5+` puro (`OPT_TUI=1`, `read_tui_key` inmune a `set -e`, restauración `stty`/cursor y `exit 130` en señales) con Pantalla 1 (`[auto: hub-native]`, memoria de reinstalación) y Pantalla 2 condicional `[s]/[r]/[q]` sin `.bak`.
+- `validate_custom_dir_path` reutilizable, `usage()` con TUI y código `130`, guard `TUI_PRELOADED` en `cmd_install` y aborto `exit 1` con manifiesto corrupto + `[s]`.
+- Cierre de `ADR-004 M1` (`CASE_SEQ`), `M2` (conteo de trazas inferidas) y `M3` (condición 5a); suite PTY con `script -qefc` (`34/34`).
 
 ---
 
 ## 10. Fuera del incremento actual
 
-- Implementación en código y documentación de **MS1** y **MS2** (pendiente de ejecución en este sprint).
+- Reescritura definitiva en inglés de `README.md` (TUI + CLI + matriz, `T7`) y pruebas E2E `< 120s` sobre *snapshot* Git del *working tree* + consistencia `README.md` vs `--help` (**MS2**).
 - Sincronización de cierre del contrato funcional `docs/sprints/pdr-profesionalizacion-repo.md` por `@Arquitecto` una vez sellado `ADR-005`.
 
 ---
@@ -108,6 +134,7 @@ Se adopta la arquitectura sellada en [`pdr-005-tui-interactiva-y-cierre-document
 ## Historial
 
 - [2026-11-27] `Arquitecto`: inicialización de `ADR-005` en estado `en implementación — borrador incremental; pendiente de MS1` tras resolver `I1`–`I4` y `M1`–`M6` en `PDR-005` (`v1`, sellado en `aprobado`).
+- [2026-11-27] `Revisor Técnico`: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`install.sh` + `tests/test_install.sh`, `2` archivos modificados, `43/43`, `38/38`, `34/34` desde raíz y `/tmp`, `0` `CASE_SEQ`). `A1`–`A3`, `A5` y `A6` registrados; observaciones menores `M1`–`M5` anotadas como no bloqueantes en el diff review local. `Estado` actualizado a `en implementación — MS1 registrado; pendiente de MS2`.
 
 ---
 

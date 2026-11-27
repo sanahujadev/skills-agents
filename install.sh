@@ -10,6 +10,14 @@ OPT_DEV_LINK=0
 OPT_FORCE=0
 OPT_DRY_RUN=0
 OPT_YES=0
+OPT_TUI=0
+TUI_CONFIRMED=0
+TUI_ACTIVE=0
+TUI_SAVED_STTY=""
+TUI_PRELOADED=0
+TUI_MANIFEST_VALID=0
+TUI_MANIFEST_CORRUPT=0
+TUI_KEY=""
 declare -a OPT_TOOLS=()
 declare -a OPT_CUSTOM_DIRS_RAW=()
 declare -a CUSTOM_DIRS=()
@@ -75,6 +83,22 @@ declare -a ALL_CATALOG_SLUGS=(
   "windsurf"
 )
 
+declare -a SYMLINK_CATALOG_SLUGS=(
+  "antigravity-app"
+  "antigravity-ide"
+  "agy"
+  "claude-code"
+  "codex"
+  "cursor"
+  "windsurf"
+)
+
+declare -a HUB_NATIVE_CATALOG_SLUGS=(
+  "gemini-cli"
+  "opencode"
+  "pi"
+)
+
 PREV_HUB_MODE=""
 declare -a PREV_HUB_SKILLS=()
 declare -a PREV_TOOL_LINKS=()
@@ -87,6 +111,13 @@ declare -a CREATED_DIRS=()
 declare -a CREATED_FILES=()
 
 cleanup_ephemeral() {
+  if [[ "$TUI_ACTIVE" -eq 1 ]]; then
+    printf '\033[?25h' || true
+    if [[ -n "$TUI_SAVED_STTY" ]]; then
+      stty "$TUI_SAVED_STTY" 2>/dev/null || true
+    fi
+    TUI_ACTIVE=0
+  fi
   local p
   for p in "${EPHEMERAL_PATHS[@]+"${EPHEMERAL_PATHS[@]}"}"; do
     if [[ -n "$p" && ( -e "$p" || -L "$p" ) ]]; then
@@ -94,13 +125,23 @@ cleanup_ephemeral() {
     fi
   done
 }
-trap cleanup_ephemeral EXIT INT TERM
+
+handle_tui_signal() {
+  cleanup_ephemeral
+  exit 130
+}
+
+trap cleanup_ephemeral EXIT
+trap handle_tui_signal INT TERM HUP QUIT
 
 usage() {
   cat <<'EOF'
 Usage: install.sh [SUBCOMMAND] [OPTIONS]
 
 Install and manage skills-agents packages under ~/.agents/skills.
+Running without explicit targets on an interactive TTY opens the TUI; in
+non-interactive environments (no-TTY, empty/dumb TERM, or --yes) pass
+--all, --tools <csv>, --custom-dir <dir>, or --dry-run (previews --all).
 
 Subcommands:
   install            Install and reconcile skills (default)
@@ -131,9 +172,10 @@ Supported tools:
   windsurf           Windsurf (symlink)
 
 Exit codes:
-  0  Success / healthy status / clean uninstall
-  1  Runtime, environment, corrupt-manifest, or degraded/not-installed status
-  2  Invalid CLI usage or boundary violation
+  0    Success / healthy status / clean uninstall
+  1    Runtime, environment, corrupt-manifest, or degraded/not-installed status
+  2    Invalid CLI usage or boundary violation
+  130  Cancelled by user in interactive TUI or interrupted by signal
 EOF
 }
 
@@ -275,12 +317,46 @@ parse_cli_args() {
   if [[ "$OPT_ALL" -eq 0 && "${#OPT_TOOLS[@]}" -eq 0 && "${#OPT_CUSTOM_DIRS_RAW[@]}" -eq 0 ]]; then
     if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
       OPT_ALL=1
-      printf '[INFO] --dry-run without explicit targets: previewing --all autodetected tools (interactive TUI arrives in Sprint 005).\n'
+      printf '[INFO] --dry-run without explicit targets: previewing --all autodetected tools.\n'
+    elif [[ "$OPT_YES" -eq 0 && -t 0 && -t 1 && -n "${TERM:-}" && "${TERM}" != "dumb" ]]; then
+      OPT_TUI=1
     else
-      printf '[ERROR] No target selected. Pass --all, --tools <csv>, --custom-dir <dir>, --dry-run, status, or uninstall (interactive TUI arrives in Sprint 005).\n' >&2
+      printf '[ERROR] No target selected (non-interactive terminal, invalid/dumb TERM, or --yes without targets). Pass --all, --tools <csv>, --custom-dir <dir>, or --dry-run.\n' >&2
       exit 2
     fi
   fi
+}
+
+validate_custom_dir_path() {
+  local raw="$1"
+  if [[ -z "$raw" || "$raw" =~ [[:cntrl:]] ]]; then
+    printf '[ERROR] Invalid --custom-dir path.\n' >&2
+    return 2
+  fi
+  local expanded
+  if [[ "$raw" == "~" ]]; then
+    expanded="$HOME_CANON"
+  elif [[ "$raw" == "~/"* ]]; then
+    expanded="$HOME_CANON/${raw#\~/}"
+  else
+    expanded="$raw"
+  fi
+  local canon
+  canon="$(realpath -m -- "$expanded")" || return 2
+  if [[ "$canon" == "/" || "$canon" == "$HOME_CANON" ]]; then
+    printf '[ERROR] --custom-dir cannot point to / or HOME: %s\n' "$canon" >&2
+    return 2
+  fi
+  if [[ "$REPO_ROOT" == "$canon" || "$REPO_ROOT" == "$canon/"* || "$canon" == "$REPO_ROOT/"* ]]; then
+    printf '[ERROR] --custom-dir cannot overlap repository root: %s\n' "$canon" >&2
+    return 2
+  fi
+  if [[ "$AGENTS_DIR" == "$canon" || "$AGENTS_DIR" == "$canon/"* || "$canon" == "$AGENTS_DIR/"* ]]; then
+    printf '[ERROR] --custom-dir cannot overlap %s: %s\n' "$AGENTS_DIR" "$canon" >&2
+    return 2
+  fi
+  printf '%s' "$canon"
+  return 0
 }
 
 validate_environment_and_paths() {
@@ -332,32 +408,9 @@ validate_environment_and_paths() {
 
   CUSTOM_DIRS=()
   local -A seen_custom=()
-  local raw expanded canon
+  local raw canon
   for raw in "${OPT_CUSTOM_DIRS_RAW[@]+"${OPT_CUSTOM_DIRS_RAW[@]}"}"; do
-    if [[ -z "$raw" || "$raw" =~ [[:cntrl:]] ]]; then
-      printf '[ERROR] Invalid --custom-dir path.\n' >&2
-      exit 2
-    fi
-    if [[ "$raw" == "~" ]]; then
-      expanded="$HOME_CANON"
-    elif [[ "$raw" == "~/"* ]]; then
-      expanded="$HOME_CANON/${raw#\~/}"
-    else
-      expanded="$raw"
-    fi
-    canon="$(realpath -m -- "$expanded")" || exit 2
-    if [[ "$canon" == "/" || "$canon" == "$HOME_CANON" ]]; then
-      printf '[ERROR] --custom-dir cannot point to / or HOME: %s\n' "$canon" >&2
-      exit 2
-    fi
-    if [[ "$REPO_ROOT" == "$canon" || "$REPO_ROOT" == "$canon/"* || "$canon" == "$REPO_ROOT/"* ]]; then
-      printf '[ERROR] --custom-dir cannot overlap repository root: %s\n' "$canon" >&2
-      exit 2
-    fi
-    if [[ "$AGENTS_DIR" == "$canon" || "$AGENTS_DIR" == "$canon/"* || "$canon" == "$AGENTS_DIR/"* ]]; then
-      printf '[ERROR] --custom-dir cannot overlap %s: %s\n' "$AGENTS_DIR" "$canon" >&2
-      exit 2
-    fi
+    canon="$(validate_custom_dir_path "$raw")" || exit 2
     if [[ -z "${seen_custom[$canon]:-}" ]]; then
       seen_custom["$canon"]=1
       CUSTOM_DIRS+=("$canon")
@@ -725,8 +778,10 @@ cmd_install() {
     done < <(find "$HUB_DIR" -mindepth 1 -maxdepth 1 \( -name '.staging-*' -o -name '.skills-agents.json.tmp.*' \) | LC_ALL=C sort)
   fi
 
-  # 2. Load previous manifest or infer state
-  if [[ -e "$MANIFEST_PATH" || -L "$MANIFEST_PATH" ]]; then
+  # 2. Load previous manifest or infer state (reusing TUI preload when valid, A5/A6)
+  if [[ "$TUI_PRELOADED" -eq 1 && "$TUI_MANIFEST_CORRUPT" -eq 0 ]]; then
+    : # PREV_* already populated by load_tui_previous_state
+  elif [[ -e "$MANIFEST_PATH" || -L "$MANIFEST_PATH" ]]; then
     if ! read_manifest "$MANIFEST_PATH"; then
       if [[ "$OPT_FORCE" -eq 0 ]]; then
         printf '[ERROR] Corrupt or invalid manifest at %s (re-run with --force to rebuild).\n' "$MANIFEST_PATH" >&2
@@ -1099,6 +1154,7 @@ cmd_status() {
     issues=$((issues + 1))
     for cand in "${inferred_traces[@]}"; do
       printf '[ISSUE] Inferred managed entry without manifest: %s\n' "$cand"
+      issues=$((issues + 1))
     done
   else
     if ! read_manifest "$MANIFEST_PATH"; then
@@ -1192,10 +1248,11 @@ cmd_status() {
         if ! in_array "$adir/$slug" "${PREV_TOOL_LINKS[@]+"${PREV_TOOL_LINKS[@]}"}"; then
           if [[ -e "$adir/$slug" || -L "$adir/$slug" ]]; then
             printf '[ISSUE] Unmanaged collision in target dir: %s\n' "$adir/$slug"
-          else
+            issues=$((issues + 1))
+          elif in_array "$slug" "${PREV_HUB_SKILLS[@]+"${PREV_HUB_SKILLS[@]}"}"; then
             printf '[ISSUE] Missing link in active target dir: %s\n' "$adir/$slug"
+            issues=$((issues + 1))
           fi
-          issues=$((issues + 1))
         fi
       done
     done
@@ -1466,6 +1523,372 @@ cmd_uninstall() {
   fi
 }
 
+read_tui_key() {
+  local k="" s1="" s2=""
+  if ! IFS= read -rsn1 k; then
+    TUI_KEY="EOF"
+    return 0
+  fi
+  if [[ "$k" == $'\x04' || "$k" == $'\x03' ]]; then
+    TUI_KEY="EOF"
+    return 0
+  fi
+  if [[ -z "$k" || "$k" == $'\r' || "$k" == $'\n' ]]; then
+    TUI_KEY="ENTER"
+    return 0
+  fi
+  if [[ "$k" == " " ]]; then
+    TUI_KEY="SPACE"
+    return 0
+  fi
+  if [[ "$k" == $'\033' ]]; then
+    if IFS= read -rsn1 -t 0.05 s1; then
+      if [[ "$s1" == "[" || "$s1" == "O" ]]; then
+        if IFS= read -rsn1 -t 0.05 s2; then
+          case "$s2" in
+            A) TUI_KEY="UP"; return 0 ;;
+            B) TUI_KEY="DOWN"; return 0 ;;
+          esac
+        fi
+      fi
+    fi
+    TUI_KEY="ESC"
+    return 0
+  fi
+  TUI_KEY="$k"
+}
+
+load_tui_previous_state() {
+  TUI_MANIFEST_VALID=0
+  TUI_MANIFEST_CORRUPT=0
+  if [[ -e "$MANIFEST_PATH" || -L "$MANIFEST_PATH" ]]; then
+    if read_manifest "$MANIFEST_PATH"; then
+      TUI_MANIFEST_VALID=1
+    else
+      TUI_MANIFEST_CORRUPT=1
+      infer_previous_state
+    fi
+  else
+    infer_previous_state
+  fi
+  TUI_PRELOADED=1
+}
+
+detect_tui_collisions() {
+  TUI_CONFLICTS=()
+  if [[ "$TUI_MANIFEST_CORRUPT" -eq 1 ]]; then
+    TUI_CONFLICTS+=("$MANIFEST_PATH (corrupt manifest)")
+  fi
+
+  local slug
+  for slug in "${REPO_SKILLS[@]}"; do
+    if [[ -e "$HUB_DIR/$slug" || -L "$HUB_DIR/$slug" ]] && ! in_array "$slug" "${PREV_HUB_SKILLS[@]+"${PREV_HUB_SKILLS[@]}"}"; then
+      TUI_CONFLICTS+=("$HUB_DIR/$slug (unmanaged Hub entry)")
+    fi
+  done
+
+  local -a chosen_symlink_dirs=()
+  local -A seen_chosen=()
+  local tslug tdir
+  for tslug in "${SYMLINK_CATALOG_SLUGS[@]}"; do
+    if in_array "$tslug" "${OPT_TOOLS[@]+"${OPT_TOOLS[@]}"}"; then
+      tdir="$HOME_CANON/${TOOL_REL_PATH[$tslug]}"
+      if [[ -z "${seen_chosen[$tdir]:-}" ]]; then
+        seen_chosen["$tdir"]=1
+        chosen_symlink_dirs+=("$tdir")
+      fi
+    fi
+  done
+  local cdir
+  for cdir in "${CUSTOM_DIRS[@]+"${CUSTOM_DIRS[@]}"}"; do
+    [[ -z "$cdir" ]] && continue
+    if [[ -z "${seen_chosen[$cdir]:-}" ]]; then
+      seen_chosen["$cdir"]=1
+      chosen_symlink_dirs+=("$cdir")
+    fi
+  done
+
+  local lp
+  for tdir in "${chosen_symlink_dirs[@]+"${chosen_symlink_dirs[@]}"}"; do
+    [[ -z "$tdir" ]] && continue
+    for slug in "${REPO_SKILLS[@]}"; do
+      lp="$tdir/$slug"
+      if [[ -e "$lp" || -L "$lp" ]] && ! is_hub_skill_symlink "$lp" "$slug"; then
+        if ! in_array "$lp" "${PREV_TOOL_LINKS[@]+"${PREV_TOOL_LINKS[@]}"}" || [[ ! -L "$lp" ]]; then
+          TUI_CONFLICTS+=("$lp (unmanaged target entry)")
+        fi
+      fi
+    done
+  done
+
+  local hslug hdir cand cand_real
+  for hslug in "${HUB_NATIVE_CATALOG_SLUGS[@]}"; do
+    if is_tool_detected "$hslug"; then
+      hdir="$HOME_CANON/${TOOL_REL_PATH[$hslug]}"
+      [[ -d "$hdir" ]] || continue
+      for slug in "${REPO_SKILLS[@]}"; do
+        cand="$hdir/$slug"
+        if [[ -L "$cand" ]]; then
+          if [[ ! -e "$cand" ]]; then
+            TUI_CONFLICTS+=("$cand (redundant hub-native symlink)")
+          else
+            cand_real="$(realpath -- "$cand")"
+            if [[ "$cand_real" == "$HUB_DIR/$slug" || "$cand_real" == "$REPO_ROOT/skills/$slug" ]]; then
+              TUI_CONFLICTS+=("$cand (redundant hub-native symlink)")
+            fi
+          fi
+        fi
+      done
+    fi
+  done
+}
+
+run_interactive_tui() {
+  load_tui_previous_state
+
+  local tui_dev_link="$OPT_DEV_LINK"
+  if [[ "$OPT_DEV_LINK" -eq 0 && "$TUI_MANIFEST_VALID" -eq 1 && "$PREV_HUB_MODE" == "dev-link" ]]; then
+    tui_dev_link=1
+  fi
+  local tui_dry_run=0
+  local cursor_idx=0
+  local tui_msg=""
+
+  local -A tui_checked=()
+  local slug
+  for slug in "${SYMLINK_CATALOG_SLUGS[@]}"; do
+    tui_checked["$slug"]=0
+  done
+
+  if [[ "$TUI_MANIFEST_VALID" -eq 1 ]]; then
+    local -a cat_dirs=()
+    for slug in "${SYMLINK_CATALOG_SLUGS[@]}"; do
+      cat_dirs+=("$HOME_CANON/${TOOL_REL_PATH[$slug]}")
+    done
+    local -A seen_preloaded_custom=()
+    local cdir_init
+    for cdir_init in "${CUSTOM_DIRS[@]+"${CUSTOM_DIRS[@]}"}"; do
+      seen_preloaded_custom["$cdir_init"]=1
+    done
+    local plink pdir
+    for plink in "${PREV_TOOL_LINKS[@]+"${PREV_TOOL_LINKS[@]}"}"; do
+      [[ -z "$plink" ]] && continue
+      pdir="$(dirname -- "$plink")"
+      local matched=0
+      for slug in "${SYMLINK_CATALOG_SLUGS[@]}"; do
+        if [[ "$pdir" == "$HOME_CANON/${TOOL_REL_PATH[$slug]}" ]]; then
+          tui_checked["$slug"]=1
+          matched=1
+          break
+        fi
+      done
+      if [[ "$matched" -eq 0 && -z "${seen_preloaded_custom[$pdir]:-}" ]]; then
+        local valid_pdir=""
+        if valid_pdir="$(validate_custom_dir_path "$pdir" 2>/dev/null)"; then
+          seen_preloaded_custom["$valid_pdir"]=1
+          CUSTOM_DIRS+=("$valid_pdir")
+        fi
+      fi
+    done
+  else
+    for slug in "${SYMLINK_CATALOG_SLUGS[@]}"; do
+      if is_tool_detected "$slug"; then
+        tui_checked["$slug"]=1
+      fi
+    done
+  fi
+
+  TUI_SAVED_STTY="$(stty -g 2>/dev/null || true)"
+  TUI_ACTIVE=1
+  stty -echo 2>/dev/null || true
+  printf '\033[?25l'
+
+  local rendered_lines=0
+  while true; do
+    if (( rendered_lines > 0 )); then
+      printf '\033[%dA\r\033[J' "$rendered_lines"
+    fi
+
+    local mode_str="copy"
+    [[ "$tui_dev_link" -eq 1 ]] && mode_str="dev-link"
+    local dry_str="off"
+    [[ "$tui_dry_run" -eq 1 ]] && dry_str="on"
+
+    local -a out_lines=()
+    out_lines+=("skills-agents Interactive Installer")
+    out_lines+=("Package (${#REPO_SKILLS[@]} skills): ${REPO_SKILLS[*]}")
+    out_lines+=("Hub: ~/.agents/skills  |  mode: $mode_str  |  dry-run: $dry_str")
+    out_lines+=("")
+    local hslug hstate
+    for hslug in "${HUB_NATIVE_CATALOG_SLUGS[@]}"; do
+      hstate="not detected"
+      is_tool_detected "$hslug" && hstate="detected"
+      out_lines+=("  ${TOOL_LABEL[$hslug]} ($hslug) [auto: hub-native] ($hstate)")
+    done
+    out_lines+=("")
+    local i mark ptr det
+    for ((i = 0; i < ${#SYMLINK_CATALOG_SLUGS[@]}; i++)); do
+      slug="${SYMLINK_CATALOG_SLUGS[$i]}"
+      mark="[ ]"
+      [[ "${tui_checked[$slug]}" -eq 1 ]] && mark="[x]"
+      ptr=" "
+      (( i == cursor_idx )) && ptr=">"
+      det="not detected"
+      is_tool_detected "$slug" && det="detected"
+      out_lines+=("$ptr $((i + 1)). $mark ${TOOL_LABEL[$slug]} ($slug) ($det)")
+    done
+    if [[ "${#CUSTOM_DIRS[@]}" -gt 0 ]]; then
+      out_lines+=("")
+      out_lines+=("Custom dirs: ${CUSTOM_DIRS[*]}")
+    fi
+    out_lines+=("")
+    if [[ -n "$tui_msg" ]]; then
+      out_lines+=("Status: $tui_msg")
+    fi
+    out_lines+=("[Up/Down/j/k] Move  [Space/1-7] Toggle  [a] All/None  [m] Mode  [d] Dry-run  [c] Custom dir  [Enter] Confirm  [q] Quit")
+
+    local line
+    for line in "${out_lines[@]}"; do
+      printf '%s\n' "$line"
+    done
+    rendered_lines="${#out_lines[@]}"
+
+    read_tui_key
+    tui_msg=""
+    case "$TUI_KEY" in
+      UP|k)
+        cursor_idx=$(( (cursor_idx + 6) % 7 ))
+        ;;
+      DOWN|j)
+        cursor_idx=$(( (cursor_idx + 1) % 7 ))
+        ;;
+      SPACE)
+        slug="${SYMLINK_CATALOG_SLUGS[$cursor_idx]}"
+        if [[ "${tui_checked[$slug]}" -eq 1 ]]; then
+          tui_checked["$slug"]=0
+        else
+          tui_checked["$slug"]=1
+        fi
+        ;;
+      [1-7])
+        local idx=$((TUI_KEY - 1))
+        cursor_idx="$idx"
+        slug="${SYMLINK_CATALOG_SLUGS[$idx]}"
+        if [[ "${tui_checked[$slug]}" -eq 1 ]]; then
+          tui_checked["$slug"]=0
+        else
+          tui_checked["$slug"]=1
+        fi
+        ;;
+      a|A)
+        local any_off=0
+        for slug in "${SYMLINK_CATALOG_SLUGS[@]}"; do
+          if [[ "${tui_checked[$slug]}" -eq 0 ]]; then
+            any_off=1
+            break
+          fi
+        done
+        local new_val=0
+        [[ "$any_off" -eq 1 ]] && new_val=1
+        for slug in "${SYMLINK_CATALOG_SLUGS[@]}"; do
+          tui_checked["$slug"]="$new_val"
+        done
+        ;;
+      m|M)
+        tui_dev_link=$(( 1 - tui_dev_link ))
+        ;;
+      d|D)
+        tui_dry_run=$(( 1 - tui_dry_run ))
+        ;;
+      c|C)
+        printf '\033[?25h'
+        if [[ -n "$TUI_SAVED_STTY" ]]; then
+          stty "$TUI_SAVED_STTY" 2>/dev/null || true
+        else
+          stty echo 2>/dev/null || true
+        fi
+        printf 'Custom dir path (blank to cancel): '
+        local raw_c=""
+        if ! IFS= read -r raw_c; then
+          raw_c=""
+        fi
+        stty -echo 2>/dev/null || true
+        printf '\033[?25l'
+        rendered_lines=$((rendered_lines + 1))
+        if [[ -n "$raw_c" ]]; then
+          local canon_c=""
+          if canon_c="$(validate_custom_dir_path "$raw_c" 2>&1)"; then
+            if ! in_array "$canon_c" "${CUSTOM_DIRS[@]+"${CUSTOM_DIRS[@]}"}"; then
+              CUSTOM_DIRS+=("$canon_c")
+            fi
+            tui_msg="Added custom dir: $canon_c"
+          else
+            tui_msg="$canon_c"
+          fi
+        fi
+        ;;
+      q|Q|ESC|EOF)
+        cleanup_ephemeral
+        printf '\n[INFO] Installation cancelled.\n'
+        exit 130
+        ;;
+      ENTER)
+        break
+        ;;
+    esac
+  done
+
+  OPT_DEV_LINK="$tui_dev_link"
+  OPT_DRY_RUN="$tui_dry_run"
+  TUI_CONFIRMED=1
+  OPT_TOOLS=()
+  for slug in "${SYMLINK_CATALOG_SLUGS[@]}"; do
+    if [[ "${tui_checked[$slug]}" -eq 1 ]]; then
+      OPT_TOOLS+=("$slug")
+    fi
+  done
+  for hslug in "${HUB_NATIVE_CATALOG_SLUGS[@]}"; do
+    if is_tool_detected "$hslug"; then
+      OPT_TOOLS+=("$hslug")
+    fi
+  done
+
+  if [[ "$OPT_DRY_RUN" -eq 0 && "$OPT_FORCE" -eq 0 ]]; then
+    declare -a TUI_CONFLICTS=()
+    detect_tui_collisions
+    if [[ "${#TUI_CONFLICTS[@]}" -gt 0 ]]; then
+      printf '\nCollisions detected:\n'
+      local cf
+      for cf in "${TUI_CONFLICTS[@]}"; do
+        printf '  - %s\n' "$cf"
+      done
+      # Note (A6): if manifest is corrupt and user picks [s], cmd_install aborts with exit 1.
+      printf '[s] Skip collisions (default)  [r] Replace & adopt (no .bak)  [q] Cancel: '
+      while true; do
+        read_tui_key
+        case "$TUI_KEY" in
+          ENTER|s|S)
+            printf '\n'
+            break
+            ;;
+          r|R)
+            OPT_FORCE=1
+            printf '\n'
+            break
+            ;;
+          q|Q|ESC|EOF)
+            cleanup_ephemeral
+            printf '\n[INFO] Installation cancelled.\n'
+            exit 130
+            ;;
+        esac
+      done
+    fi
+  fi
+
+  cleanup_ephemeral
+}
+
 main() {
   parse_help_first "$@"
   parse_cli_args "$@"
@@ -1473,6 +1896,9 @@ main() {
 
   case "$CMD" in
     install)
+      if [[ "$OPT_TUI" -eq 1 ]]; then
+        run_interactive_tui
+      fi
       cmd_install
       ;;
     status|doctor)

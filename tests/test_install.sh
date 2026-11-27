@@ -23,7 +23,6 @@ trap cleanup EXIT
 
 TESTS_RUN=0
 TESTS_FAILED=0
-CASE_SEQ=0
 CASE_HOME=""
 MOCK_BIN=""
 
@@ -50,6 +49,21 @@ run_installer_in_env() {
   local path_val="$3"
   shift 3
   env -i HOME="$home_val" PATH="$path_val" LC_ALL=C "$script_path" "$@"
+}
+
+run_in_pty() {
+  local script_path="$1"
+  local home_val="$2"
+  local path_val="$3"
+  local term_val="$4"
+  local input_bytes="$5"
+  shift 5
+  local cmd_q="" arg
+  printf -v cmd_q '%q' "$script_path"
+  for arg in "$@"; do
+    printf -v cmd_q '%s %q' "$cmd_q" "$arg"
+  done
+  printf '%b' "$input_bytes" | env -i HOME="$home_val" PATH="$path_val" TERM="$term_val" LC_ALL=C script -qefc "$cmd_q" /dev/null
 }
 
 assert_eq() {
@@ -184,8 +198,8 @@ test_repo_fixture_without_valid_skills_exits_1() {
   # WHEN running install.sh --all
   # THEN it exits 1 with an error on stderr and leaves HOME untouched
   # WHY installer must abort safely before touching HOME if source skills are missing
-  local fx="$TMP_BASE/no_skills_$CASE_SEQ"
-  mkdir -p "$fx"
+  local fx
+  fx="$(mktemp -d "$TMP_BASE/no_skills.XXXXXX")"
   cp "$INSTALLER" "$fx/install.sh"
   chmod 0755 "$fx/install.sh"
 
@@ -377,7 +391,9 @@ test_json_escaping_and_corrupt_manifest_guard() {
   # WHEN running twice with special chars, then corrupting manifest without vs with --force
   # THEN special-char paths round-trip cleanly; corrupt manifest exits 1 without --force and rebuilds with --force
   # WHY strict JSON escaping and corruption guards prevent silent data loss
-  local special_dir="$TMP_BASE/special_${CASE_SEQ}/dir \"with\" \\slash and space"
+  local special_base special_dir
+  special_base="$(mktemp -d "$TMP_BASE/special.XXXXXX")"
+  special_dir="$special_base/dir \"with\" \\slash and space"
   run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --custom-dir "$special_dir" >/dev/null
   run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --custom-dir "$special_dir" >/dev/null
   [[ -L "$special_dir/arquitecto-sprint" ]] || return 1
@@ -760,6 +776,202 @@ test_corrupt_manifest_blocks_uninstall_until_force() {
   assert_eq "" "$(find "$CASE_HOME" -mindepth 1)" "zero traces after uninstall --force"
 }
 
+test_status_inferred_count_and_condition_5a_precision() {
+  # GIVEN (a) deleted manifest with 3 skills and 3 links, and (b) 1 Hub collision with agy active
+  # WHEN running status in both scenarios
+  # THEN (a) STATUS DEGRADED counts each inferred trace and (b) condition 5a omits Missing link for missing Hub skill
+  # WHY ADR-004 M2 and M3 require accurate issue counts without duplicate Missing link noise
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null
+  rm -f -- "$CASE_HOME/.agents/skills/.skills-agents.json"
+  local out rc=0
+  out="$(run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
+  assert_eq "1" "$rc" "inferred status exits 1"
+  grep -Fq "STATUS DEGRADED: 7 issue(s) detected." <<< "$out" || return 1
+
+  setup_case_env
+  mkdir -p "$CASE_HOME/.agents/skills/arquitecto-sprint"
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null 2>&1
+  rc=0; out="$(run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
+  assert_eq "1" "$rc" "hub collision status exits 1"
+  grep -Fq "Unmanaged collision in Hub: $CASE_HOME/.agents/skills/arquitecto-sprint" <<< "$out" || return 1
+  ! grep -Fq "Missing link in active target dir: $CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" <<< "$out" || return 1
+}
+
+test_tui_guards_non_tty_empty_term_and_dumb_term() {
+  # GIVEN no-args install in non-TTY, PTY with empty TERM, and PTY with TERM=dumb
+  # WHEN invoking install.sh in each environment and checking --help
+  # THEN all three fail with exit 2 and 0 writes; --help documents interactive TUI and exit 130
+  # WHY TUI must only launch on a capable interactive terminal
+  local rc=0
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" >/dev/null 2>&1 || rc=$?
+  assert_eq "2" "$rc" "non-TTY no-args exits 2"
+
+  rc=0
+  run_in_pty "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "" "" >/dev/null 2>&1 || rc=$?
+  assert_eq "2" "$rc" "empty TERM in PTY exits 2"
+
+  rc=0
+  run_in_pty "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "dumb" "" >/dev/null 2>&1 || rc=$?
+  assert_eq "2" "$rc" "TERM=dumb in PTY exits 2"
+  assert_eq "" "$(find "$CASE_HOME" -mindepth 1)" "no writes on TUI guard failure"
+
+  local help_out
+  help_out="$(run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --help)"
+  grep -Fq "interactive TTY opens the TUI" <<< "$help_out" || return 1
+  grep -Fq "130" <<< "$help_out" || return 1
+}
+
+test_tui_autodetect_enter_fast_path_and_hub_native_info() {
+  # GIVEN CASE_HOME with agy, antigravity-app, opencode, and pi markers
+  # WHEN launching install.sh in a real PTY and pressing Enter immediately
+  # THEN it exits 0, shows [auto: hub-native], installs Hub + agy/antigravity-app, logs hub-native [INFO], and status is 0
+  # WHY the default fast-path Enter must install autodetected tools cleanly
+  mkdir -p "$CASE_HOME/.gemini/antigravity-cli" "$CASE_HOME/.gemini/antigravity" "$CASE_HOME/.config/opencode" "$CASE_HOME/.pi/agent"
+  local out rc=0
+  out="$(run_in_pty "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "xterm-256color" "\n")" || rc=$?
+  assert_eq "0" "$rc" "PTY Enter fast path exits 0"
+  grep -Fq "[auto: hub-native]" <<< "$out" || return 1
+  grep -Fq "[INFO] opencode: hub-native" <<< "$out" || return 1
+  grep -Fq "[INFO] pi: hub-native" <<< "$out" || return 1
+  [[ -L "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" ]] || return 1
+  [[ -L "$CASE_HOME/.gemini/antigravity/skills/arquitecto-sprint" ]] || return 1
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status >/dev/null || return 1
+}
+
+test_tui_navigation_mode_switch_reinstall_memory_and_zero_symlinks() {
+  # GIVEN an empty HOME in PTY (run 1: arrows, j/k, Space on agy, digit 4 on claude-code, m for dev-link, Enter)
+  # WHEN running PTY 1 then PTY 2 toggling all off with 'a' and confirming Enter
+  # THEN run 1 installs dev-link for agy+claude-code; run 2 preloads dev-link, prunes links, and keeps Hub healthy
+  # WHY Space, digits 1-7, arrows/j/k, mode toggle, and manifest preloading must all work under set -e
+  local out rc=0
+  # Row 0=antigravity-app, 1=antigravity-ide, 2=agy, 3=claude-code (digit 4).
+  # Move down twice (\033[B\033[B) to agy, down+up (jk) stays on agy, Space toggles agy, digit 4 toggles claude-code, m=dev-link, Enter.
+  out="$(run_in_pty "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "xterm-256color" '\033[B\033[Bjk 4m\n')" || rc=$?
+  assert_eq "0" "$rc" "PTY run 1 exits 0"
+  [[ -L "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
+  [[ -L "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" ]] || return 1
+  [[ -L "$CASE_HOME/.claude/skills/arquitecto-sprint" ]] || return 1
+  grep -Fq '"hub_mode": "dev-link"' "$CASE_HOME/.agents/skills/.skills-agents.json" || return 1
+
+  # Run 2: agy and claude-code are preselected (some on, some off). 'a' turns all 7 ON, second 'a' turns all 7 OFF, Enter confirms.
+  rc=0
+  run_in_pty "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "xterm-256color" 'aa\n' >/dev/null || rc=$?
+  assert_eq "0" "$rc" "PTY run 2 exits 0"
+  [[ ! -e "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" ]] || return 1
+  [[ ! -e "$CASE_HOME/.claude/skills/arquitecto-sprint" ]] || return 1
+  [[ -L "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
+  grep -Fq '"hub_mode": "dev-link"' "$CASE_HOME/.agents/skills/.skills-agents.json" || return 1
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status >/dev/null || return 1
+}
+
+test_tui_custom_dir_prompt_validation_and_persistence() {
+  # GIVEN an interactive PTY session entering an invalid custom dir then a valid ~/my-skills custom dir
+  # WHEN running PTY 1 (c -> invalid -> c -> ~/my-skills -> Enter) then PTY 2 (Enter only)
+  # THEN invalid path is rejected inline without aborting, ~/my-skills is linked, and PTY 2 persists it
+  # WHY inline custom-dir validation must keep the TUI alive and persist custom dirs in manifest
+  local out rc=0
+  out="$(
+    {
+      printf '%b' "c${REPO_ROOT}/bad\n"
+      sleep 0.2
+      printf '%b' "c~/my-skills\n"
+      sleep 0.2
+      printf '\n'
+      sleep 0.2
+    } | env -i HOME="$CASE_HOME" PATH="$MOCK_BIN:/usr/bin:/bin" TERM="xterm-256color" LC_ALL=C script -qefc "$INSTALLER" /dev/null
+  )" || rc=$?
+  assert_eq "0" "$rc" "PTY custom-dir exits 0"
+  grep -Fq "cannot overlap repository root" <<< "$out" || return 1
+  [[ -L "$CASE_HOME/my-skills/arquitecto-sprint" ]] || return 1
+  grep -Fq "$CASE_HOME/my-skills/arquitecto-sprint" "$CASE_HOME/.agents/skills/.skills-agents.json" || return 1
+
+  rc=0
+  run_in_pty "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "xterm-256color" '\n' >/dev/null || rc=$?
+  assert_eq "0" "$rc" "PTY run 2 persists custom dir"
+  grep -Fq "$CASE_HOME/my-skills/arquitecto-sprint" "$CASE_HOME/.agents/skills/.skills-agents.json" || return 1
+}
+
+test_tui_dry_run_toggle_skips_writes_and_collision_screen() {
+  # GIVEN an unmanaged collision in Hub
+  # WHEN launching PTY and pressing 'd' then Enter
+  # THEN it prints [DRY-RUN] without showing Screen 2 collisions, exits 0, and writes nothing
+  # WHY dry-run mode must never prompt for destructive collision resolution or modify disk
+  mkdir -p "$CASE_HOME/.agents/skills/arquitecto-sprint"
+  printf 'custom\n' > "$CASE_HOME/.agents/skills/arquitecto-sprint/custom.txt"
+  local out rc=0
+  out="$(run_in_pty "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "xterm-256color" 'd\n')" || rc=$?
+  assert_eq "0" "$rc" "PTY dry-run exits 0"
+  grep -Fq "[DRY-RUN]" <<< "$out" || return 1
+  ! grep -Fq "[r] Replace & adopt" <<< "$out" || return 1
+  assert_eq "custom" "$(cat "$CASE_HOME/.agents/skills/arquitecto-sprint/custom.txt")" "collision untouched"
+}
+
+test_tui_collision_screen_quit_skip_and_replace() {
+  # GIVEN Hub with .git/HEAD, graphify, collision at arquitecto-sprint, and redundant symlink in gemini-cli
+  # WHEN testing Screen 2 with \nq (cancel), \ns (skip), and \nr (replace & adopt) in PTY
+  # THEN \nq exits 130 with 0 writes; \ns skips collision (exit 0, 0 .bak); \nr replaces, prunes redundant, preserves .git/graphify, status=0
+  # WHY Screen 2 must give safe control over collisions without losing user data
+  mkdir -p "$CASE_HOME/.agents/skills/.git" "$CASE_HOME/.agents/skills/graphify" "$CASE_HOME/.agents/skills/arquitecto-sprint" "$CASE_HOME/.gemini/skills"
+  printf 'head\n' > "$CASE_HOME/.agents/skills/.git/HEAD"
+  printf 'third\n' > "$CASE_HOME/.agents/skills/graphify/SKILL.md"
+  printf 'keep\n' > "$CASE_HOME/.agents/skills/arquitecto-sprint/keep.txt"
+  ln -s "$CASE_HOME/.agents/skills/arquitecto-revisor" "$CASE_HOME/.gemini/skills/arquitecto-revisor"
+
+  local rc=0
+  run_in_pty "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "xterm-256color" '\nq' >/dev/null 2>&1 || rc=$?
+  assert_eq "130" "$rc" "Screen 2 quit exits 130"
+  [[ -f "$CASE_HOME/.agents/skills/arquitecto-sprint/keep.txt" ]] || return 1
+
+  rc=0
+  run_in_pty "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "xterm-256color" '\ns' >/dev/null 2>&1 || rc=$?
+  assert_eq "0" "$rc" "Screen 2 skip exits 0"
+  [[ -f "$CASE_HOME/.agents/skills/arquitecto-sprint/keep.txt" ]] || return 1
+  [[ -L "$CASE_HOME/.gemini/skills/arquitecto-revisor" ]] || return 1
+  [[ -z "$(find "$CASE_HOME" -name '*.bak')" ]] || return 1
+
+  rc=0
+  run_in_pty "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "xterm-256color" '\nr' >/dev/null 2>&1 || rc=$?
+  assert_eq "0" "$rc" "Screen 2 replace exits 0"
+  [[ ! -e "$CASE_HOME/.agents/skills/arquitecto-sprint/keep.txt" ]] || return 1
+  [[ ! -L "$CASE_HOME/.gemini/skills/arquitecto-revisor" ]] || return 1
+  assert_eq "head" "$(cat "$CASE_HOME/.agents/skills/.git/HEAD")" ".git preserved"
+  assert_eq "third" "$(cat "$CASE_HOME/.agents/skills/graphify/SKILL.md")" "graphify preserved"
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status >/dev/null || return 1
+}
+
+test_tui_cancel_keys_esc_eof_and_sigint_exit_130() {
+  # GIVEN an interactive TUI in PTY
+  # WHEN cancelling via 'q', isolated ESC (\033), Ctrl-D/EOF (\x04), and SIGINT
+  # THEN all 4 exit 130, restore cursor (\033[?25h), and leave HOME completely untouched
+  # WHY cancelling or interrupting TUI must restore terminal state and never write to disk
+  local key out rc
+  for key in 'q' '\033' '\x04'; do
+    rc=0
+    out="$(run_in_pty "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "xterm-256color" "$key" 2>&1)" || rc=$?
+    assert_eq "130" "$rc" "cancel key ($key) exits 130"
+    grep -Fq $'\033[?25h' <<< "$out" || return 1
+    assert_eq "" "$(find "$CASE_HOME" -mindepth 1)" "zero writes on cancel ($key)"
+  done
+
+  # SIGINT on waiting TUI inside PTY
+  local fifo="$TMP_BASE/pty_fifo.$$"
+  local pty_out="$TMP_BASE/pty_sigint.out"
+  mkfifo "$fifo"
+  env -i HOME="$CASE_HOME" PATH="$MOCK_BIN:/usr/bin:/bin" TERM="xterm-256color" LC_ALL=C \
+    script -qefc "$INSTALLER" /dev/null <"$fifo" >"$pty_out" 2>&1 &
+  local spid=$!
+  exec 3>"$fifo"
+  sleep 0.3
+  pkill -INT -P "$spid" 2>/dev/null || kill -INT "$spid" 2>/dev/null || true
+  exec 3>&-
+  rc=0
+  wait "$spid" || rc=$?
+  rm -f "$fifo"
+  assert_eq "130" "$rc" "SIGINT in PTY exits 130"
+  grep -Fq $'\033[?25h' "$pty_out" || return 1
+  assert_eq "" "$(find "$CASE_HOME" -mindepth 1)" "zero writes on SIGINT"
+}
+
 run_test test_help_prioritized_before_home_validation
 run_test test_no_targets_vs_dry_run_default_all
 run_test test_invalid_cli_flags_tools_and_subcommand_guards
@@ -786,6 +998,14 @@ run_test test_uninstall_dry_run_and_non_symlink_protection
 run_test test_inference_status_and_uninstall_when_manifest_deleted
 run_test test_inference_uninstall_protects_diverged_copy_until_force
 run_test test_corrupt_manifest_blocks_uninstall_until_force
+run_test test_status_inferred_count_and_condition_5a_precision
+run_test test_tui_guards_non_tty_empty_term_and_dumb_term
+run_test test_tui_autodetect_enter_fast_path_and_hub_native_info
+run_test test_tui_navigation_mode_switch_reinstall_memory_and_zero_symlinks
+run_test test_tui_custom_dir_prompt_validation_and_persistence
+run_test test_tui_dry_run_toggle_skips_writes_and_collision_screen
+run_test test_tui_collision_screen_quit_skip_and_replace
+run_test test_tui_cancel_keys_esc_eof_and_sigint_exit_130
 
 if [[ "$TESTS_FAILED" -eq 0 ]]; then
   printf 'OK: all %d installer test(s) passed.\n' "$TESTS_RUN"
