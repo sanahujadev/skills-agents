@@ -104,9 +104,9 @@ Install and manage skills-agents packages under ~/.agents/skills.
 
 Subcommands:
   install            Install and reconcile skills (default)
-  status             Show installation status (scheduled for Sprint 004 MS2)
-  doctor             Diagnose installation health (scheduled for Sprint 004 MS2)
-  uninstall          Remove managed skills and links (scheduled for Sprint 004 MS2)
+  status             Show installation status (read-only)
+  doctor             Alias for status (read-only diagnostics)
+  uninstall          Remove managed skills, links, and empty created dirs
 
 Options:
   --all              Select all autodetected tools
@@ -131,9 +131,9 @@ Supported tools:
   windsurf           Windsurf (symlink)
 
 Exit codes:
-  0  Success
-  1  Runtime, environment, or corrupt-manifest error
-  2  Invalid CLI usage, boundary violation, or unimplemented subcommand
+  0  Success / healthy status / clean uninstall
+  1  Runtime, environment, corrupt-manifest, or degraded/not-installed status
+  2  Invalid CLI usage or boundary violation
 EOF
 }
 
@@ -182,9 +182,36 @@ parse_cli_args() {
     esac
   fi
 
-  if [[ "$CMD" == "status" || "$CMD" == "doctor" || "$CMD" == "uninstall" ]]; then
-    printf '[ERROR] Subcommand '\''%s'\'' is scheduled for Sprint 004 MS2.\n' "$CMD" >&2
-    exit 2
+  if [[ "$CMD" == "status" || "$CMD" == "doctor" ]]; then
+    if [[ $# -gt 0 ]]; then
+      printf '[ERROR] Subcommand '\''%s'\'' takes no options or extra arguments: %s\n' "$CMD" "$1" >&2
+      exit 2
+    fi
+    return 0
+  fi
+
+  if [[ "$CMD" == "uninstall" ]]; then
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --dry-run)
+          OPT_DRY_RUN=1
+          shift
+          ;;
+        --force)
+          OPT_FORCE=1
+          shift
+          ;;
+        --yes|-y)
+          OPT_YES=1
+          shift
+          ;;
+        *)
+          printf '[ERROR] Unknown option or unexpected argument for uninstall: %s\n' "$1" >&2
+          exit 2
+          ;;
+      esac
+    done
+    return 0
   fi
 
   while [[ $# -gt 0 ]]; do
@@ -347,6 +374,16 @@ resolve_symlink_target() {
   else
     realpath -m -- "$(dirname -- "$link_path")/$raw"
   fi
+}
+
+is_hub_skill_symlink() {
+  local link_path="$1"
+  local slug="$2"
+  [[ -L "$link_path" ]] || return 1
+  local resolved_link resolved_hub
+  resolved_link="$(resolve_symlink_target "$link_path")"
+  resolved_hub="$(realpath -m -- "$HUB_DIR/$slug")"
+  [[ "$resolved_link" == "$HUB_DIR/$slug" || "$resolved_link" == "$resolved_hub" ]]
 }
 
 ensure_dir_tracked() {
@@ -988,6 +1025,447 @@ cmd_install() {
   write_manifest "$desired_mode"
 }
 
+cmd_status() {
+  local issues=0
+  local manifest_loaded=0
+  local hub_exists=0
+  [[ -d "$HUB_DIR" ]] && hub_exists=1
+
+  # Condition 1: Hub and manifest presence/integrity (strictly read-only)
+  if [[ "$hub_exists" -eq 0 ]]; then
+    local -a inferred_orphan_links=()
+    local tslug idir slug link_p
+    for tslug in "${ALL_CATALOG_SLUGS[@]}"; do
+      [[ "${TOOL_STRATEGY[$tslug]}" == "symlink" ]] || continue
+      idir="$HOME_CANON/${TOOL_REL_PATH[$tslug]}"
+      [[ -d "$idir" ]] || continue
+      for slug in "${REPO_SKILLS[@]}"; do
+        link_p="$idir/$slug"
+        if is_hub_skill_symlink "$link_p" "$slug"; then
+          inferred_orphan_links+=("$link_p")
+        fi
+      done
+    done
+
+    if [[ "${#inferred_orphan_links[@]}" -eq 0 ]]; then
+      printf '[ISSUE] Status: not installed (Hub directory %s does not exist)\n' "$HUB_DIR"
+      return 1
+    fi
+
+    printf '[ISSUE] manifest missing (inferred entries found; run ./install.sh to rebuild manifest)\n'
+    issues=$((issues + 1))
+    for link_p in "${inferred_orphan_links[@]}"; do
+      printf '[ISSUE] Inferred dangling tool symlink: %s\n' "$link_p"
+      issues=$((issues + 1))
+    done
+  elif [[ ! -e "$MANIFEST_PATH" && ! -L "$MANIFEST_PATH" ]]; then
+    local -a inferred_traces=()
+    local slug cand tslug idir link_p
+    for slug in "${REPO_SKILLS[@]}"; do
+      cand="$HUB_DIR/$slug"
+      if [[ -e "$cand" || -L "$cand" ]]; then
+        inferred_traces+=("$cand")
+      fi
+    done
+    for tslug in "${ALL_CATALOG_SLUGS[@]}"; do
+      [[ "${TOOL_STRATEGY[$tslug]}" == "symlink" ]] || continue
+      idir="$HOME_CANON/${TOOL_REL_PATH[$tslug]}"
+      [[ -d "$idir" ]] || continue
+      for slug in "${REPO_SKILLS[@]}"; do
+        link_p="$idir/$slug"
+        if is_hub_skill_symlink "$link_p" "$slug"; then
+          inferred_traces+=("$link_p")
+        fi
+      done
+    done
+
+    if [[ "${#inferred_traces[@]}" -eq 0 ]]; then
+      printf '[ISSUE] Status: not installed (no manifest or managed skills in %s)\n' "$HUB_DIR"
+      if [[ -e "$HUB_DIR/.git" || -L "$HUB_DIR/.git" ]]; then
+        printf '[INFO] Hub Git repository preserved: %s/.git\n' "$HUB_DIR"
+      fi
+      local entry ename
+      while IFS= read -r entry; do
+        [[ -z "$entry" ]] && continue
+        ename="$(basename -- "$entry")"
+        if ! in_array "$ename" "${REPO_SKILLS[@]}"; then
+          printf '[INFO] Third-party Hub entry preserved: %s/%s\n' "$HUB_DIR" "$ename"
+        fi
+      done < <(find "$HUB_DIR" -mindepth 1 -maxdepth 1 ! -name '.*' | LC_ALL=C sort)
+      return 1
+    fi
+
+    printf '[ISSUE] manifest missing (inferred entries found; run ./install.sh to rebuild manifest)\n'
+    issues=$((issues + 1))
+    for cand in "${inferred_traces[@]}"; do
+      printf '[ISSUE] Inferred managed entry without manifest: %s\n' "$cand"
+    done
+  else
+    if ! read_manifest "$MANIFEST_PATH"; then
+      printf '[ISSUE] Corrupt or invalid manifest at %s (re-run install with --force to rebuild)\n' "$MANIFEST_PATH"
+      return 1
+    fi
+    manifest_loaded=1
+  fi
+
+  # Condition 2: Orphan ephemeral artifacts in Hub
+  if [[ "$hub_exists" -eq 1 ]]; then
+    local stale
+    while IFS= read -r stale; do
+      [[ -z "$stale" ]] && continue
+      printf '[ISSUE] Orphan ephemeral artifact in Hub: %s\n' "$stale"
+      issues=$((issues + 1))
+    done < <(find "$HUB_DIR" -mindepth 1 -maxdepth 1 \( -name '.staging-*' -o -name '.skills-agents.json.tmp.*' \) | LC_ALL=C sort)
+  fi
+
+  # Conditions 3 & 4: Only evaluated when manifest is valid (I1)
+  local -a ACTIVE_MANAGED_DIRS=()
+  if [[ "$manifest_loaded" -eq 1 ]]; then
+    # Condition 3: Health of REPO_SKILLS in Hub
+    local slug hub_entry repo_entry
+    for slug in "${REPO_SKILLS[@]}"; do
+      hub_entry="$HUB_DIR/$slug"
+      repo_entry="$REPO_ROOT/skills/$slug"
+      if ! in_array "$slug" "${PREV_HUB_SKILLS[@]+"${PREV_HUB_SKILLS[@]}"}"; then
+        if [[ -e "$hub_entry" || -L "$hub_entry" ]]; then
+          printf '[ISSUE] Unmanaged collision in Hub: %s\n' "$hub_entry"
+        else
+          printf '[ISSUE] Missing skill in Hub: %s\n' "$hub_entry"
+        fi
+        issues=$((issues + 1))
+      else
+        if [[ "$PREV_HUB_MODE" == "dev-link" ]]; then
+          if [[ -L "$hub_entry" && -e "$hub_entry" && "$(realpath -- "$hub_entry")" == "$repo_entry" ]]; then
+            printf '[OK] Hub skill (dev-link): %s\n' "$slug"
+          else
+            printf '[ISSUE] Broken or mismatched dev-link in Hub: %s\n' "$hub_entry"
+            issues=$((issues + 1))
+          fi
+        else
+          if [[ -d "$hub_entry" && ! -L "$hub_entry" && -f "$hub_entry/SKILL.md" ]] && diff -rq -- "$repo_entry" "$hub_entry" >/dev/null 2>&1; then
+            printf '[OK] Hub skill (copy): %s\n' "$slug"
+          else
+            printf '[ISSUE] Missing, mismatched, or stale copy in Hub: %s\n' "$hub_entry"
+            issues=$((issues + 1))
+          fi
+        fi
+      fi
+    done
+
+    # Condition 4: Orphans in manifest (hub_skills & tool_links)
+    local mslug
+    for mslug in "${PREV_HUB_SKILLS[@]+"${PREV_HUB_SKILLS[@]}"}"; do
+      [[ -z "$mslug" ]] && continue
+      if ! in_array "$mslug" "${REPO_SKILLS[@]}"; then
+        printf '[ISSUE] Orphan skill in manifest (removed from repo): %s\n' "$mslug"
+        issues=$((issues + 1))
+      fi
+    done
+
+    local mlink mbase
+    local -A seen_active_dirs=()
+    for mlink in "${PREV_TOOL_LINKS[@]+"${PREV_TOOL_LINKS[@]}"}"; do
+      [[ -z "$mlink" ]] && continue
+      local mdir
+      mdir="$(dirname -- "$mlink")"
+      if [[ -z "${seen_active_dirs[$mdir]:-}" ]]; then
+        seen_active_dirs["$mdir"]=1
+        ACTIVE_MANAGED_DIRS+=("$mdir")
+      fi
+      mbase="$(basename -- "$mlink")"
+      if in_array "$mbase" "${REPO_SKILLS[@]}" && in_array "$mbase" "${PREV_HUB_SKILLS[@]+"${PREV_HUB_SKILLS[@]}"}" && [[ -L "$mlink" && -e "$mlink" ]] && is_hub_skill_symlink "$mlink" "$mbase"; then
+        printf '[OK] Managed link: %s\n' "$mlink"
+      else
+        printf '[ISSUE] Unhealthy managed link: %s\n' "$mlink"
+        issues=$((issues + 1))
+      fi
+    done
+
+    # Condition 5a: Partial collisions/missing links in active symlink dirs
+    if [[ "${#ACTIVE_MANAGED_DIRS[@]}" -gt 0 ]]; then
+      mapfile -t ACTIVE_MANAGED_DIRS < <(printf '%s\n' "${ACTIVE_MANAGED_DIRS[@]}" | LC_ALL=C sort)
+    fi
+    local adir
+    for adir in "${ACTIVE_MANAGED_DIRS[@]+"${ACTIVE_MANAGED_DIRS[@]}"}"; do
+      [[ -z "$adir" ]] && continue
+      for slug in "${REPO_SKILLS[@]}"; do
+        if ! in_array "$adir/$slug" "${PREV_TOOL_LINKS[@]+"${PREV_TOOL_LINKS[@]}"}"; then
+          if [[ -e "$adir/$slug" || -L "$adir/$slug" ]]; then
+            printf '[ISSUE] Unmanaged collision in target dir: %s\n' "$adir/$slug"
+          else
+            printf '[ISSUE] Missing link in active target dir: %s\n' "$adir/$slug"
+          fi
+          issues=$((issues + 1))
+        fi
+      done
+    done
+  fi
+
+  # Condition 5b: Duplicates in hub-native tools
+  local tslug tool_dir s_slug cand cand_real
+  for tslug in "${ALL_CATALOG_SLUGS[@]}"; do
+    [[ "${TOOL_STRATEGY[$tslug]}" == "hub-native" ]] || continue
+    tool_dir="$HOME_CANON/${TOOL_REL_PATH[$tslug]}"
+    if is_tool_detected "$tslug" || [[ -d "$tool_dir" ]]; then
+      local hn_issues=0
+      if [[ -d "$tool_dir" ]]; then
+        for s_slug in "${REPO_SKILLS[@]}"; do
+          cand="$tool_dir/$s_slug"
+          if [[ -L "$cand" ]]; then
+            local is_red=0
+            if [[ ! -e "$cand" ]]; then
+              is_red=1
+            else
+              cand_real="$(realpath -- "$cand")"
+              if [[ "$cand_real" == "$HUB_DIR/$s_slug" || "$cand_real" == "$REPO_ROOT/skills/$s_slug" ]]; then
+                is_red=1
+              fi
+            fi
+            if [[ "$is_red" -eq 1 ]]; then
+              printf '[ISSUE] Redundant symlink in hub-native tool %s: %s (run ./install.sh --all --force)\n' "$tslug" "$cand"
+            else
+              printf '[ISSUE] Unmanaged duplicate in hub-native tool %s: %s (inspect/remove: rm -rf -- '\''%s'\'')\n' "$tslug" "$cand" "$cand"
+            fi
+            issues=$((issues + 1))
+            hn_issues=$((hn_issues + 1))
+          elif [[ -e "$cand" ]]; then
+            printf '[ISSUE] Unmanaged duplicate in hub-native tool %s: %s (inspect/remove: rm -rf -- '\''%s'\'')\n' "$tslug" "$cand" "$cand"
+            issues=$((issues + 1))
+            hn_issues=$((hn_issues + 1))
+          fi
+        done
+      fi
+      if [[ "$hn_issues" -eq 0 ]]; then
+        printf '[OK] Hub-native tool healthy: %s\n' "$tslug"
+      fi
+    fi
+  done
+
+  # Condition 6: Detected symlink tools not currently linked ([INFO], exit 0)
+  for tslug in "${ALL_CATALOG_SLUGS[@]}"; do
+    [[ "${TOOL_STRATEGY[$tslug]}" == "symlink" ]] || continue
+    local tdir="$HOME_CANON/${TOOL_REL_PATH[$tslug]}"
+    if is_tool_detected "$tslug" && ! in_array "$tdir" "${ACTIVE_MANAGED_DIRS[@]+"${ACTIVE_MANAGED_DIRS[@]}"}"; then
+      printf '[INFO] detected (not linked): %s (%s)\n' "$tslug" "$tdir"
+    fi
+  done
+
+  # Condition 7: Preservation of .git and third-party entries in Hub ([INFO], exit 0)
+  if [[ "$hub_exists" -eq 1 ]]; then
+    if [[ -e "$HUB_DIR/.git" || -L "$HUB_DIR/.git" ]]; then
+      printf '[INFO] Hub Git repository preserved: %s/.git\n' "$HUB_DIR"
+    fi
+    local entry ename
+    while IFS= read -r entry; do
+      [[ -z "$entry" ]] && continue
+      ename="$(basename -- "$entry")"
+      if ! in_array "$ename" "${REPO_SKILLS[@]}" && ! in_array "$ename" "${PREV_HUB_SKILLS[@]+"${PREV_HUB_SKILLS[@]}"}"; then
+        printf '[INFO] Third-party Hub entry preserved: %s/%s\n' "$HUB_DIR" "$ename"
+      fi
+    done < <(find "$HUB_DIR" -mindepth 1 -maxdepth 1 ! -name '.*' | LC_ALL=C sort)
+  fi
+
+  if [[ "$issues" -eq 0 ]]; then
+    printf 'OK: status healthy.\n'
+    return 0
+  fi
+  printf 'STATUS DEGRADED: %d issue(s) detected.\n' "$issues"
+  return 1
+}
+
+cmd_uninstall() {
+  local manifest_loaded=0
+  local -a UNINSTALL_LINKS=()
+  local -a UNINSTALL_HUB_SKILLS=()
+  local -a UNINSTALL_CREATED_DIRS=()
+  local -a UNINSTALL_CREATED_FILES=()
+
+  if [[ -e "$MANIFEST_PATH" || -L "$MANIFEST_PATH" ]]; then
+    if read_manifest "$MANIFEST_PATH"; then
+      manifest_loaded=1
+      [[ "${#PREV_TOOL_LINKS[@]}" -gt 0 ]] && UNINSTALL_LINKS=("${PREV_TOOL_LINKS[@]}")
+      [[ "${#PREV_HUB_SKILLS[@]}" -gt 0 ]] && UNINSTALL_HUB_SKILLS=("${PREV_HUB_SKILLS[@]}")
+      [[ "${#PREV_CREATED_DIRS[@]}" -gt 0 ]] && UNINSTALL_CREATED_DIRS=("${PREV_CREATED_DIRS[@]}")
+      [[ "${#PREV_CREATED_FILES[@]}" -gt 0 ]] && UNINSTALL_CREATED_FILES=("${PREV_CREATED_FILES[@]}")
+    else
+      if [[ "$OPT_FORCE" -eq 0 ]]; then
+        printf '[ERROR] Corrupt or invalid manifest at %s (re-run '\''uninstall --force'\'' to force cleanup).\n' "$MANIFEST_PATH" >&2
+        exit 1
+      fi
+      printf '[WARN] Corrupt manifest at %s; proceeding with inferred cleanup (--force).\n' "$MANIFEST_PATH" >&2
+      manifest_loaded=0
+    fi
+  fi
+
+  # Best-effort inference when manifest is absent or corrupt+forced (G2: does not cover --custom-dir or created_*/.atl)
+  if [[ "$manifest_loaded" -eq 0 ]]; then
+    local tslug idir slug link_p
+    for tslug in "${ALL_CATALOG_SLUGS[@]}"; do
+      [[ "${TOOL_STRATEGY[$tslug]}" == "symlink" ]] || continue
+      idir="$HOME_CANON/${TOOL_REL_PATH[$tslug]}"
+      [[ -d "$idir" ]] || continue
+      for slug in "${REPO_SKILLS[@]}"; do
+        link_p="$idir/$slug"
+        if is_hub_skill_symlink "$link_p" "$slug"; then
+          UNINSTALL_LINKS+=("$link_p")
+        fi
+      done
+    done
+
+    if [[ -d "$HUB_DIR" ]]; then
+      local cand
+      for slug in "${REPO_SKILLS[@]}"; do
+        cand="$HUB_DIR/$slug"
+        if [[ -L "$cand" ]]; then
+          if { [[ -e "$cand" && "$(realpath -- "$cand")" == "$REPO_ROOT/skills/$slug" ]]; } || \
+             { [[ ! -e "$cand" && "$(resolve_symlink_target "$cand")" == "$REPO_ROOT/skills/$slug" ]]; } || \
+             [[ "$OPT_FORCE" -eq 1 ]]; then
+            UNINSTALL_HUB_SKILLS+=("$slug")
+          else
+            printf '[WARN] Unmanaged Hub symlink %s without manifest; skipping (pass --force to remove)\n' "$cand" >&2
+          fi
+        elif [[ -d "$cand" && ! -L "$cand" ]]; then
+          if diff -rq -- "$REPO_ROOT/skills/$slug" "$cand" >/dev/null 2>&1 || [[ "$OPT_FORCE" -eq 1 ]]; then
+            UNINSTALL_HUB_SKILLS+=("$slug")
+          else
+            printf '[WARN] Diverged Hub directory %s without manifest; skipping (pass --force to remove)\n' "$cand" >&2
+          fi
+        elif [[ -e "$cand" ]]; then
+          if [[ "$OPT_FORCE" -eq 1 ]]; then
+            UNINSTALL_HUB_SKILLS+=("$slug")
+          else
+            printf '[WARN] Unmanaged entry %s without manifest; skipping (pass --force to remove)\n' "$cand" >&2
+          fi
+        fi
+      done
+    fi
+  fi
+
+  local -a orphan_temps=()
+  if [[ -d "$HUB_DIR" ]]; then
+    local stale
+    while IFS= read -r stale; do
+      [[ -z "$stale" ]] && continue
+      orphan_temps+=("$stale")
+    done < <(find "$HUB_DIR" -mindepth 1 -maxdepth 1 \( -name '.staging-*' -o -name '.skills-agents.json.tmp.*' \) | LC_ALL=C sort)
+  fi
+
+  if [[ "${#UNINSTALL_LINKS[@]}" -eq 0 && "${#UNINSTALL_HUB_SKILLS[@]}" -eq 0 && ! -e "$MANIFEST_PATH" && ! -L "$MANIFEST_PATH" && "${#orphan_temps[@]}" -eq 0 ]]; then
+    printf '[INFO] Nothing to uninstall (already clean).\n'
+    return 0
+  fi
+
+  local stale
+  for stale in "${orphan_temps[@]+"${orphan_temps[@]}"}"; do
+    [[ -z "$stale" ]] && continue
+    if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+      printf '[DRY-RUN] REMOVE %s\n' "$stale"
+    else
+      rm -rf -- "$stale"
+      printf '[REMOVE] %s\n' "$stale"
+    fi
+  done
+
+  local link
+  for link in "${UNINSTALL_LINKS[@]+"${UNINSTALL_LINKS[@]}"}"; do
+    [[ -z "$link" ]] && continue
+    if [[ -L "$link" ]]; then
+      if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+        printf '[DRY-RUN] REMOVE %s\n' "$link"
+      else
+        rm -f -- "$link"
+        printf '[REMOVE] %s\n' "$link"
+      fi
+    elif [[ -e "$link" ]]; then
+      printf '[WARN] Skipping %s (replaced by non-symlink; preserving user data)\n' "$link" >&2
+    fi
+  done
+
+  local slug hub_entry
+  for slug in "${UNINSTALL_HUB_SKILLS[@]+"${UNINSTALL_HUB_SKILLS[@]}"}"; do
+    [[ -z "$slug" ]] && continue
+    [[ "$slug" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || continue
+    hub_entry="$HUB_DIR/$slug"
+    if [[ -e "$hub_entry" || -L "$hub_entry" ]]; then
+      if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+        printf '[DRY-RUN] REMOVE %s\n' "$hub_entry"
+      else
+        rm -rf -- "$hub_entry"
+        printf '[REMOVE] %s\n' "$hub_entry"
+      fi
+    fi
+  done
+
+  if [[ -e "$MANIFEST_PATH" || -L "$MANIFEST_PATH" ]]; then
+    if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+      printf '[DRY-RUN] REMOVE %s\n' "$MANIFEST_PATH"
+    else
+      rm -f -- "$MANIFEST_PATH"
+      printf '[REMOVE] %s\n' "$MANIFEST_PATH"
+    fi
+  fi
+
+  local cfile
+  for cfile in "${UNINSTALL_CREATED_FILES[@]+"${UNINSTALL_CREATED_FILES[@]}"}"; do
+    [[ -z "$cfile" ]] && continue
+    if [[ -f "$cfile" || -L "$cfile" ]]; then
+      if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+        printf '[DRY-RUN] REMOVE %s\n' "$cfile"
+      else
+        rm -f -- "$cfile"
+        printf '[REMOVE] %s\n' "$cfile"
+      fi
+    fi
+  done
+
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    return 0
+  fi
+
+  local atl_was_created=0
+  if in_array "$AGENTS_DIR/.atl" "${UNINSTALL_CREATED_DIRS[@]+"${UNINSTALL_CREATED_DIRS[@]}"}"; then
+    atl_was_created=1
+  fi
+
+  if [[ "${#UNINSTALL_CREATED_DIRS[@]}" -gt 0 ]]; then
+    local cdir
+    while IFS= read -r cdir; do
+      [[ -z "$cdir" ]] && continue
+      [[ -d "$cdir" && ! -L "$cdir" ]] && rmdir -- "$cdir" 2>/dev/null || true
+    done < <(printf '%s\n' "${UNINSTALL_CREATED_DIRS[@]}" | LC_ALL=C awk '{ print length($0) "\t" $0 }' | LC_ALL=C sort -rn | cut -f2-)
+  fi
+
+  if [[ "$manifest_loaded" -eq 0 ]]; then
+    local -a inferred_dirs=()
+    for link in "${UNINSTALL_LINKS[@]+"${UNINSTALL_LINKS[@]}"}"; do
+      [[ -z "$link" ]] && continue
+      local pdir
+      pdir="$(dirname -- "$link")"
+      while [[ -n "$pdir" && "$pdir" != "/" && "$pdir" != "$HOME_CANON" ]]; do
+        inferred_dirs+=("$pdir")
+        pdir="$(dirname -- "$pdir")"
+      done
+    done
+    if [[ "${#inferred_dirs[@]}" -gt 0 ]]; then
+      local rdir
+      while IFS= read -r rdir; do
+        [[ -z "$rdir" ]] && continue
+        [[ -d "$rdir" && ! -L "$rdir" ]] && rmdir -- "$rdir" 2>/dev/null || true
+      done < <(printf '%s\n' "${inferred_dirs[@]}" | LC_ALL=C sort -u | LC_ALL=C awk '{ print length($0) "\t" $0 }' | LC_ALL=C sort -rn | cut -f2-)
+    fi
+    [[ -d "$HUB_DIR" && ! -L "$HUB_DIR" ]] && rmdir -- "$HUB_DIR" 2>/dev/null || true
+    [[ -d "$AGENTS_DIR" && ! -L "$AGENTS_DIR" ]] && rmdir -- "$AGENTS_DIR" 2>/dev/null || true
+  fi
+
+  if [[ "$atl_was_created" -eq 0 && -d "$AGENTS_DIR/.atl" && -d "$AGENTS_DIR" ]] && command -v gentle-ai >/dev/null 2>&1; then
+    local gai_rc=0
+    (cd "$AGENTS_DIR" && gentle-ai skill-registry refresh --force >/dev/null 2>&1) || gai_rc=$?
+    if [[ "$gai_rc" -ne 0 ]]; then
+      printf '[WARN] gentle-ai skill-registry refresh failed (non-fatal)\n' >&2
+    fi
+  fi
+}
+
 main() {
   parse_help_first "$@"
   parse_cli_args "$@"
@@ -996,6 +1474,12 @@ main() {
   case "$CMD" in
     install)
       cmd_install
+      ;;
+    status|doctor)
+      cmd_status
+      ;;
+    uninstall)
+      cmd_uninstall
       ;;
   esac
 }

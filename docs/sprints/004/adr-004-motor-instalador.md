@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-004 |
 | **Título** | Motor del Instalador Multi-Herramienta (`install.sh`), Manifiesto Mínimo y Diagnóstico |
-| **Estado** | `en implementación — MS1 registrado; pendiente de MS2` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-11-27 |
 | **PDR de origen** | [`pdr-004-motor-instalador.md`](pdr-004-motor-instalador.md), aprobado tras revisión v1 (`Aprobado limpio`) |
 | **Decisiones relacionadas** | [`../001/adr-001-cimientos-portabilidad.md`](../001/adr-001-cimientos-portabilidad.md), sin cambios (`validate_skills.sh` y `43` tests intactos); [`../003/adr-003-gobernanza-flujo-triada.md`](../003/adr-003-gobernanza-flujo-triada.md), sin cambios (`14` archivos de tríada y `38` tests intactos); guiado por [`../pdr-profesionalizacion-repo.md`](../pdr-profesionalizacion-repo.md) (`v3.3`) |
@@ -65,7 +65,26 @@ Se adopta íntegramente la arquitectura aprobada en [`pdr-004-motor-instalador.m
 
 **Estado tras MS1:** `install.sh` y `tests/test_install.sh` implementados para el alcance MS1; `status`/`doctor`/`uninstall` permanecen como stubs `exit 2` hasta MS2.
 
-<!-- ## 3.2 reservado para certificación incremental por @Revisor Técnico tras aprobar MS2 -->
+### 3.2. MS2 — Diagnóstico `status`/`doctor`, `uninstall` cero-rastros, inferencia completa y cierre de suite (2026-11-27)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el `git diff --cached` de MS2 (`install.sh` + `tests/test_install.sh`, `2` archivos modificados `0755`). Evidencia determinista del reporte de `@Ingeniero`, validada estáticamente.
+
+**Construido:**
+
+- `install.sh` (`1487` líneas): `usage()` sin leyendas provisionales y con exit codes definitivos; validación estricta por subcomando (`status`/`doctor` rechazan toda bandera/argumento; `uninstall` acepta solo `--dry-run`/`--force`/`--yes`); helper `is_hub_skill_symlink()` con canonicalización simétrica; `cmd_status()` 100 % read-only sobre las 7 condiciones (Hub/manifiesto, temporales huérfanos, salud de skills en copy/dev-link, huérfanos del manifiesto, colisiones/duplicados `hub-native`, herramientas `symlink` sin enlace y preservación de `.git`/terceros) con salida `[OK]`/`[INFO]`/`[ISSUE]` y `exit 0/1`; `cmd_uninstall()` no interactivo con cero rastros (retiro de `tool_links`, `hub_skills`, manifiesto, `created_files` y `rmdir` inverso por longitud de `created_dirs`), preservación de `.git`/terceros y protección de entradas reemplazadas por no-symlink; inferencia completa sin manifiesto con protección de copias divergentes hasta `--force`; *hook* de `gentle-ai` no fatal; enrutamiento `status|doctor -> cmd_status` y `uninstall -> cmd_uninstall` en `main()`.
+- `tests/test_install.sh` (`796` líneas): test `#3` renombrado a `test_invalid_cli_flags_tools_and_subcommand_guards`; aislamiento por `mktemp -d` en `setup_case_env`/`clone_repo_fixture` y ejecución de cada caso en subshell con `set -e`; `10` tests nuevos `#17..#26` (status/doctor idénticos y sanos, read-only estricto, stale/broken/orphan/colisión, duplicados `hub-native` y remediación `--force`, cero rastros con/sin `gentle-ai`, preservación de `.git`/terceros y refresco `.atl`, `--dry-run`/protección no-symlink, inferencia status/uninstall, copia divergente hasta `--force`, manifiesto corrupto hasta `--force`).
+
+**Ajustes incorporados durante la revisión:**
+
+- `I1`/`G5`: condiciones 3/4 solo con manifiesto válido; sin manifiesto no se emiten falsos "Unmanaged collision in Hub".
+- `G1`–`G4`/`G6`: expansión segura de arreglos, inferencia best-effort documentada, `--custom-dir` bajo `$CASE_HOME`, `windsurf` determinístico y total de `26` tests.
+
+**Verificación determinista:**
+
+- `bash -n` `5/5` scripts OK; `./tests/validate_skills.sh` `3` paquetes; `./tests/test_validate_skills.sh` `43/43`; `./tests/test_triad_skills.sh` `38/38`; `./tests/test_install.sh` `26/26`; corridas desde la raíz y desde `/tmp` con `exit 0`.
+- Índice: `2` archivos modificados exactos, `worktree == index`, `0` untracked no ignorados, `.minisprints/` ignorado.
+
+**Estado tras MS2:** superficie CLI no interactiva 100 % operativa; `ADR-004` sellado en `implementado`.
 
 ---
 
@@ -97,17 +116,17 @@ Se adopta íntegramente la arquitectura aprobada en [`pdr-004-motor-instalador.m
 | Módulo | Tipo de cambio |
 |---|---|
 | `docs/sprints/004/pdr-004-motor-instalador.md` | Aprobado y sellado (`v1`) en preparación del sprint |
-| `docs/sprints/004/adr-004-motor-instalador.md` | Actualizado incrementalmente: `## 3.1` certificado en **MS1**; `## 3.2` pendiente de **MS2** |
-| `install.sh` | Implementado **MS1** (motor, manifiesto estricto, poda, colisiones, inferencia, `--dry-run`, *hook* `gentle-ai`); **MS2** pendiente (`status`/`doctor`, `uninstall`) |
-| `tests/test_install.sh` | Bloque **MS1** implementado (`16` tests); cierre integral pendiente en **MS2** |
+| `docs/sprints/004/adr-004-motor-instalador.md` | Actualizado incrementalmente: `## 3.1` (MS1) y `## 3.2` (MS2) certificados; `Estado: implementado` |
+| `install.sh` | Implementado completo: **MS1** (motor, manifiesto, poda, colisiones, inferencia, `--dry-run`, *hook*) y **MS2** (`status`/`doctor`, `uninstall`, inferencia completa) |
+| `tests/test_install.sh` | Implementado completo: `16` tests de **MS1** + `10` de **MS2** (`26/26`) |
 
 ---
 
 ## 7. Criterio de implementación completa
 
 - [x] **MS1**: `./install.sh` (preflight, `--help` prioritario, fronteras de `$HOME`/`--custom-dir`, `--dry-run` por defecto sobre `--all`, manifiesto JSON estricto en Bash/`awk`, materialización atómica `copy`/`--dev-link` con `.staging-*` + `trap`, matriz `symlink` vs `hub-native` con poda `--force` de symlinks redundantes, poda declarativa, `skip + warn`/`--force` protegiendo `.git` y terceros, inferencia en `install` y *hook* de `gentle-ai`) y bloque inicial de `./tests/test_install.sh` implementados y auditados con `APROBADO para merge`.
-- [ ] **MS2**: `status`/`doctor` (`0` escrituras, 7 condiciones de salud), `uninstall` no interactivo con cero rastros del instalador e inferencia completa en `status`/`uninstall` implementados junto al cierre de `./tests/test_install.sh` y auditados con `APROBADO para merge`.
-- [ ] Verificación en verde de `./tests/validate_skills.sh`, `./tests/test_validate_skills.sh` (`43/43`), `./tests/test_triad_skills.sh` (`38/38`) y `./tests/test_install.sh` (desde la raíz y desde `/tmp`, más `bash -n install.sh tests/test_install.sh`) para sellar `ADR-004` en `implementado`.
+- [x] **MS2**: `status`/`doctor` (`0` escrituras, 7 condiciones de salud), `uninstall` no interactivo con cero rastros del instalador e inferencia completa en `status`/`uninstall` implementados junto al cierre de `./tests/test_install.sh` y auditados con `APROBADO para merge`.
+- [x] Verificación en verde de `./tests/validate_skills.sh`, `./tests/test_validate_skills.sh` (`43/43`), `./tests/test_triad_skills.sh` (`38/38`) y `./tests/test_install.sh` (`26/26`, desde la raíz y desde `/tmp`, más `bash -n install.sh tests/test_install.sh`) para sellar `ADR-004` en `implementado`.
 
 ---
 
@@ -116,7 +135,7 @@ Se adopta íntegramente la arquitectura aprobada en [`pdr-004-motor-instalador.m
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
 | **MS1** | Motor de instalación en `./install.sh` (`copy`/`--dev-link`, manifiesto estricto, matriz `symlink`/`hub-native`, poda, colisiones GNU Stow, `--dry-run`, *hook* `gentle-ai`) + bloque inicial de `./tests/test_install.sh` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
-| **MS2** | Diagnóstico `status`/`doctor` *read-only*, `uninstall` cero-rastros, inferencia completa ante manifiesto ausente y cierre integral de `./tests/test_install.sh` | Pendiente de implementación y registro |
+| **MS2** | Diagnóstico `status`/`doctor` *read-only*, `uninstall` cero-rastros, inferencia completa ante manifiesto ausente y cierre integral de `./tests/test_install.sh` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.2`; `ADR-004` sellado `implementado` |
 
 ---
 
@@ -129,11 +148,16 @@ Se adopta íntegramente la arquitectura aprobada en [`pdr-004-motor-instalador.m
 - Materialización `copy`/`--dev-link` atómica sin enlaces anidados, poda declarativa por renombre/baja y colisiones GNU Stow `skip + warn`/`--force` sin `.bak`, preservando `.git`/terceros y podando symlinks redundantes `hub-native` bajo `--force`.
 - *Hook* no fatal de `gentle-ai`, gobierno de temporales propios y suite aislada `tests/test_install.sh` (`16` tests sociables `PATH` hermético).
 
+**MS2 (registrado):**
+
+- `status`/`doctor` como alias idéntico, 100 % read-only sobre las 7 condiciones de salud con salida `[OK]`/`[INFO]`/`[ISSUE]` y `exit 0/1`.
+- `uninstall` no interactivo con cero rastros (links, Hub skills, manifiesto, `created_files` y `rmdir` inverso por longitud), preservación de `.git`/terceros/.atl preexistente y protección de entradas no-symlink.
+- Inferencia completa en `status`/`uninstall` sin manifiesto, con protección de copias divergentes hasta `--force`, y suite final `26/26` con aislamiento por subshell.
+
 ---
 
 ## 10. Fuera del incremento actual
 
-- `status`/`doctor`, `uninstall` e inferencia completa en `./install.sh`, junto al cierre integral de `./tests/test_install.sh` (**MS2** de este mismo sprint).
 - Interfaz TUI interactiva sobre `./install.sh`, validación integral `< 2 min` en Fedora y actualización final en inglés de `README.md` (reservados para el Sprint `005`).
 
 ---
@@ -142,6 +166,7 @@ Se adopta íntegramente la arquitectura aprobada en [`pdr-004-motor-instalador.m
 
 - [2026-11-27] `Arquitecto`: inicialización de `ADR-004` en estado `en implementación — borrador incremental; pendiente de MS1` tras obtener dictamen `Aprobado limpio` sobre `PDR-004` (`v1`, sellado en `aprobado` incorporando precisiones no bloqueantes `M-a`–`M-d` y `M-f`).
 - [2026-11-27] `Revisor Técnico`: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`install.sh` + `tests/test_install.sh`, `2` archivos nuevos `0755`, `43/43`, `38/38`, `16/16` desde raíz y `/tmp`). `C1` corregido (canonicalización simétrica de symlinks en inferencia y *fast-path* de `--dev-link`) y `M-a`–`M-d` registrados. `Estado` actualizado a `en implementación — MS1 registrado; pendiente de MS2`.
+- [2026-11-27] `Revisor Técnico`: certificación `## 3.2` de **MS2** y sellado de `ADR-004` en `implementado` tras `APROBADO para merge` del `git diff --cached` (`install.sh` + `tests/test_install.sh`, `2` archivos modificados, `43/43`, `38/38`, `26/26` desde raíz y `/tmp`). `I1` y `G1`–`G6` registrados; observaciones menores `M1`–`M4` anotadas como no bloqueantes en el diff review local.
 
 ---
 

@@ -28,16 +28,16 @@ CASE_HOME=""
 MOCK_BIN=""
 
 setup_case_env() {
-  CASE_SEQ=$((CASE_SEQ + 1))
-  local base="$TMP_BASE/case_$CASE_SEQ"
+  local base
+  base="$(mktemp -d "$TMP_BASE/case.XXXXXX")"
   CASE_HOME="$base/home"
   MOCK_BIN="$base/mock_bin"
   mkdir -p "$CASE_HOME" "$MOCK_BIN"
 }
 
 clone_repo_fixture() {
-  local dest="$TMP_BASE/repo_fixture_$CASE_SEQ"
-  mkdir -p "$dest"
+  local dest
+  dest="$(mktemp -d "$TMP_BASE/repo_fixture.XXXXXX")"
   cp "$INSTALLER" "$dest/install.sh"
   chmod 0755 "$dest/install.sh"
   cp -r "$REPO_ROOT/skills" "$dest/skills"
@@ -67,7 +67,10 @@ run_test() {
   TESTS_RUN=$((TESTS_RUN + 1))
   setup_case_env
   local rc=0
-  ( "$fn" ) || rc=$?
+  set +e
+  ( set -e; "$fn" )
+  rc=$?
+  set -e
   if [[ "$rc" -ne 0 ]]; then
     printf 'FAIL [%s] (rc=%d)\n' "$fn" "$rc" >&2
     TESTS_FAILED=$((TESTS_FAILED + 1))
@@ -111,11 +114,11 @@ test_no_targets_vs_dry_run_default_all() {
   [[ ! -e "$CASE_HOME/.agents" ]] || return 1
 }
 
-test_invalid_cli_flags_tools_and_ms1_stubs() {
-  # GIVEN invalid flags, malformed --tools CSVs, and MS2 subcommands
+test_invalid_cli_flags_tools_and_subcommand_guards() {
+  # GIVEN invalid flags, malformed --tools CSVs, and disallowed options on status/doctor/uninstall
   # WHEN invoking install.sh with each invalid input
   # THEN every invocation exits 2 with diagnostic output on stderr
-  # WHY strict CLI parsing prevents silent misconfiguration and guards MS2 stubs
+  # WHY strict CLI parsing prevents silent misconfiguration across all subcommands
   local arg rc err="$TMP_BASE/t3_err"
   for arg in "--bogus" "--tools" "--custom-dir"; do
     rc=0
@@ -132,12 +135,21 @@ test_invalid_cli_flags_tools_and_ms1_stubs() {
     [[ -s "$err" ]] || return 1
   done
 
-  local sub
-  for sub in status doctor uninstall; do
+  local -a bad_sub_calls=(
+    "status --force"
+    "status --all"
+    "doctor --dry-run"
+    "uninstall --all"
+    "uninstall --dev-link"
+    "uninstall extra"
+  )
+  local call
+  for call in "${bad_sub_calls[@]}"; do
     rc=0
-    run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "$sub" >/dev/null 2>"$err" || rc=$?
-    assert_eq "2" "$rc" "stub $sub"
-    grep -Fq "Sprint 004 MS2" "$err" || return 1
+    # shellcheck disable=SC2086
+    run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" $call >/dev/null 2>"$err" || rc=$?
+    assert_eq "2" "$rc" "subcommand guard ($call)"
+    [[ -s "$err" ]] || return 1
   done
 }
 
@@ -480,9 +492,277 @@ EOF
   grep -Fq "gentle-ai skill-registry refresh failed (non-fatal)" "$err" || return 1
 }
 
+test_status_and_doctor_healthy_copy_and_dev_link() {
+  # GIVEN --tools agy installed with windsurf marker present, .git/HEAD, and third-party graphify in Hub
+  # WHEN running status and doctor in copy mode then after switching to --dev-link
+  # THEN both commands produce identical exit 0 output reporting detected windsurf, .git, and graphify
+  # WHY status and its doctor alias must be identical and inform preserved/unlinked state without failing
+  mkdir -p "$CASE_HOME/.codeium/windsurf" "$CASE_HOME/.agents/skills/.git" "$CASE_HOME/.agents/skills/graphify"
+  printf 'ref: refs/heads/main\n' > "$CASE_HOME/.agents/skills/.git/HEAD"
+  printf 'third\n' > "$CASE_HOME/.agents/skills/graphify/SKILL.md"
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null
+
+  local s_out d_out rc=0
+  s_out="$(run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
+  assert_eq "0" "$rc" "status copy exits 0"
+  d_out="$(run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" doctor)"
+  assert_eq "$s_out" "$d_out" "doctor matches status (copy)"
+  grep -Fq "[INFO] detected (not linked): windsurf" <<< "$s_out" || return 1
+  grep -Fq "[INFO] Hub Git repository preserved:" <<< "$s_out" || return 1
+  grep -Fq "[INFO] Third-party Hub entry preserved: $CASE_HOME/.agents/skills/graphify" <<< "$s_out" || return 1
+
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy --dev-link >/dev/null
+  s_out="$(run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)"
+  d_out="$(run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" doctor)"
+  assert_eq "$s_out" "$d_out" "doctor matches status (dev-link)"
+  grep -Fq "[OK] Hub skill (dev-link): arquitecto-sprint" <<< "$s_out" || return 1
+}
+
+test_status_strictly_read_only_on_uninstalled_corrupt_and_orphans() {
+  # GIVEN empty HOME, corrupt manifest, and Hub with .staging-x/.skills-agents.json.tmp.x orphans
+  # WHEN running status and doctor on each state
+  # THEN every run exits 1 and the filesystem snapshot before and after is 100% identical
+  # WHY status/doctor must never mutate the filesystem or sweep orphans
+  local snap_before snap_after rc=0
+  snap_before="$(find "$CASE_HOME" | LC_ALL=C sort)"
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status >/dev/null || rc=$?
+  assert_eq "1" "$rc" "status on empty HOME exits 1"
+  snap_after="$(find "$CASE_HOME" | LC_ALL=C sort)"
+  assert_eq "$snap_before" "$snap_after" "empty HOME untouched"
+
+  mkdir -p "$CASE_HOME/.agents/skills/.staging-x"
+  printf '{ "schema": 9 }\n' > "$CASE_HOME/.agents/skills/.skills-agents.json"
+  printf 'tmp\n' > "$CASE_HOME/.agents/skills/.skills-agents.json.tmp.x"
+  snap_before="$(find "$CASE_HOME" | LC_ALL=C sort)"
+  rc=0
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" doctor >/dev/null || rc=$?
+  assert_eq "1" "$rc" "doctor on corrupt manifest exits 1"
+  snap_after="$(find "$CASE_HOME" | LC_ALL=C sort)"
+  assert_eq "$snap_before" "$snap_after" "corrupt Hub untouched"
+}
+
+test_status_detects_stale_copy_broken_links_orphans_and_collisions() {
+  # GIVEN a cloned repo fixture installed in copy and --dev-link across 5 degradation scenarios
+  # WHEN mutating (a) stale copy, (b) broken dev-link, (c) removed repo skill, (d) broken tool link, (e) collision
+  # THEN status exits 1 in all 5 scenarios with the corresponding [ISSUE] diagnostic
+  # WHY status must catch every structural drift without mutating state
+  local fx rc out
+  fx="$(clone_repo_fixture)"
+  run_installer_in_env "$fx/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null
+
+  # (a) stale copy
+  printf '\n<!-- stale -->\n' >> "$CASE_HOME/.agents/skills/arquitecto-sprint/SKILL.md"
+  rc=0; out="$(run_installer_in_env "$fx/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
+  assert_eq "1" "$rc" "stale copy exits 1"
+  grep -Fq "stale copy in Hub: $CASE_HOME/.agents/skills/arquitecto-sprint" <<< "$out" || return 1
+
+  # (b) broken dev-link
+  run_installer_in_env "$fx/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy --dev-link >/dev/null
+  rm -f -- "$CASE_HOME/.agents/skills/arquitecto-revisor"
+  ln -s "/nonexistent/target" "$CASE_HOME/.agents/skills/arquitecto-revisor"
+  rc=0; out="$(run_installer_in_env "$fx/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
+  assert_eq "1" "$rc" "broken dev-link exits 1"
+  grep -Fq "Broken or mismatched dev-link" <<< "$out" || return 1
+
+  # (c) orphan skill in manifest removed from repo fixture
+  run_installer_in_env "$fx/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null
+  rm -rf -- "$fx/skills/ingeniero-sprint"
+  rc=0; out="$(run_installer_in_env "$fx/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
+  assert_eq "1" "$rc" "orphan skill exits 1"
+  grep -Fq "Orphan skill in manifest (removed from repo): ingeniero-sprint" <<< "$out" || return 1
+
+  # (d) broken tool_link
+  fx="$(clone_repo_fixture)"
+  setup_case_env
+  run_installer_in_env "$fx/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null
+  rm -f -- "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint"
+  rc=0; out="$(run_installer_in_env "$fx/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
+  assert_eq "1" "$rc" "broken tool_link exits 1"
+  grep -Fq "Unhealthy managed link: $CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" <<< "$out" || return 1
+
+  # (e) partial collision in active target dir
+  mkdir -p "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint"
+  rc=0; out="$(run_installer_in_env "$fx/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
+  assert_eq "1" "$rc" "target dir collision exits 1"
+}
+
+test_status_detects_hub_native_duplicates_and_force_remediation() {
+  # GIVEN redundant symlink in gemini-cli and real directory duplicate in opencode
+  # WHEN running status, remediating symlink via install --all --force, then checking real dir in opencode
+  # THEN redundant symlink fails status until --all --force cleans it; real opencode dir fails status with rm -rf hint
+  # WHY hub-native tools must flag duplicates and never auto-delete real unmanaged directories
+  mkdir -p "$CASE_HOME/.gemini/skills" "$CASE_HOME/.config/opencode"
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --all >/dev/null
+  ln -s "$CASE_HOME/.agents/skills/arquitecto-revisor" "$CASE_HOME/.gemini/skills/arquitecto-revisor"
+
+  local rc=0 out
+  out="$(run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
+  assert_eq "1" "$rc" "redundant hub-native symlink exits 1"
+  grep -Fq "Redundant symlink in hub-native tool gemini-cli" <<< "$out" || return 1
+
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --all --force >/dev/null 2>&1
+  rc=0; out="$(run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
+  assert_eq "0" "$rc" "status healthy after --force prune"
+
+  mkdir -p "$CASE_HOME/.config/opencode/skills/arquitecto-revisor"
+  rc=0; out="$(run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
+  assert_eq "1" "$rc" "real opencode duplicate exits 1"
+  grep -Fq "rm -rf --" <<< "$out" || return 1
+}
+
+test_uninstall_zero_traces_on_clean_home() {
+  # GIVEN a clean HOME installed (a) without gentle-ai using --custom-dir under HOME and (b) with gentle-ai creating .atl
+  # WHEN running uninstall (and a second idempotent uninstall)
+  # THEN find "$CASE_HOME" -mindepth 1 is completely empty (0 traces) and second uninstall exits 0
+  # WHY uninstall must leave zero leftover files or empty directories created by install
+  local custom="$CASE_HOME/custom-tools/skills"
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy,claude-code --custom-dir "$custom" >/dev/null
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall >/dev/null
+  assert_eq "" "$(find "$CASE_HOME" -mindepth 1)" "zero traces without gentle-ai"
+
+  local out rc=0
+  out="$(run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall)" || rc=$?
+  assert_eq "0" "$rc" "idempotent second uninstall exits 0"
+  grep -Fq "Nothing to uninstall" <<< "$out" || return 1
+
+  # (b) with gentle-ai creating .atl/skill-registry.md
+  setup_case_env
+  cat > "$MOCK_BIN/gentle-ai" <<'EOF'
+#!/usr/bin/env bash
+mkdir -p .atl
+printf '# registry\n' > .atl/skill-registry.md
+exit 0
+EOF
+  chmod 0755 "$MOCK_BIN/gentle-ai"
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall >/dev/null
+  assert_eq "" "$(find "$CASE_HOME" -mindepth 1)" "zero traces with gentle-ai .atl"
+}
+
+test_uninstall_preserves_git_third_party_and_refreshes_preexisting_atl() {
+  # GIVEN Hub with .git/HEAD, .gitignore, graphify/SKILL.md, and preexisting .agents/.atl/skill-registry.md
+  # WHEN running uninstall with gentle-ai stub logging calls
+  # THEN managed skills/links/manifest are removed while .git, .gitignore, graphify, and .atl remain and gentle-ai refreshes
+  # WHY uninstall must never destroy user git repos, third-party skills, or preexisting .atl state
+  mkdir -p "$CASE_HOME/.agents/skills/.git" "$CASE_HOME/.agents/skills/graphify" "$CASE_HOME/.agents/.atl"
+  printf 'ref: refs/heads/main\n' > "$CASE_HOME/.agents/skills/.git/HEAD"
+  printf '.atl/\n' > "$CASE_HOME/.agents/skills/.gitignore"
+  printf 'third\n' > "$CASE_HOME/.agents/skills/graphify/SKILL.md"
+  printf 'pre\n' > "$CASE_HOME/.agents/.atl/skill-registry.md"
+
+  local gai_log="$TMP_BASE/t22_gai.log"
+  cat > "$MOCK_BIN/gentle-ai" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$gai_log"
+exit 0
+EOF
+  chmod 0755 "$MOCK_BIN/gentle-ai"
+
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null
+  : > "$gai_log"
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall >/dev/null
+
+  [[ ! -e "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
+  [[ ! -e "$CASE_HOME/.agents/skills/.skills-agents.json" ]] || return 1
+  [[ ! -e "$CASE_HOME/.gemini/antigravity-cli" ]] || return 1
+  [[ -f "$CASE_HOME/.agents/skills/.git/HEAD" ]] || return 1
+  [[ -f "$CASE_HOME/.agents/skills/.gitignore" ]] || return 1
+  [[ -f "$CASE_HOME/.agents/skills/graphify/SKILL.md" ]] || return 1
+  [[ -f "$CASE_HOME/.agents/.atl/skill-registry.md" ]] || return 1
+  grep -Fq "skill-registry refresh --force" "$gai_log" || return 1
+}
+
+test_uninstall_dry_run_and_non_symlink_protection() {
+  # GIVEN an installed setup where agy/arquitecto-sprint is replaced by a real directory with note.txt
+  # WHEN running uninstall --dry-run then real uninstall
+  # THEN --dry-run removes nothing (status still 0 before replacement); real uninstall warns and preserves note.txt
+  # WHY --dry-run must be read-only and uninstall must never delete user-created non-symlink directories
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall --dry-run >/dev/null
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status >/dev/null
+
+  rm -f -- "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint"
+  mkdir -p "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint"
+  printf 'keep me\n' > "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint/note.txt"
+
+  local err="$TMP_BASE/t23_err"
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall >/dev/null 2>"$err"
+  grep -Fq "replaced by non-symlink" "$err" || return 1
+  assert_eq "keep me" "$(cat "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint/note.txt")" "note.txt preserved"
+  [[ ! -e "$CASE_HOME/.agents/skills/arquitecto-revisor" ]] || return 1
+}
+
+test_inference_status_and_uninstall_when_manifest_deleted() {
+  # GIVEN copy and --dev-link installations whose .skills-agents.json was deleted
+  # WHEN running status then uninstall in both modes
+  # THEN status reports manifest missing (exit 1) and uninstall cleans inferred links and Hub skills (exit 0)
+  # WHY deleting the manifest must allow clean diagnostics and full uninstall via inference
+  local mode_flag out rc
+  for mode_flag in "" "--dev-link"; do
+    setup_case_env
+    if [[ -n "$mode_flag" ]]; then
+      run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy "$mode_flag" >/dev/null
+    else
+      run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null
+    fi
+    rm -f -- "$CASE_HOME/.agents/skills/.skills-agents.json"
+
+    rc=0; out="$(run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
+    assert_eq "1" "$rc" "inferred status exits 1 ($mode_flag)"
+    grep -Fq "manifest missing (inferred entries found" <<< "$out" || return 1
+
+    run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall >/dev/null
+    assert_eq "" "$(find "$CASE_HOME" -mindepth 1)" "inferred uninstall leaves zero traces ($mode_flag)"
+  done
+}
+
+test_inference_uninstall_protects_diverged_copy_until_force() {
+  # GIVEN copy install with .git and graphify, deleted manifest, and modified Hub copy of arquitecto-sprint
+  # WHEN running uninstall without --force then uninstall --force
+  # THEN without --force diverged copy is protected ([WARN]); with --force it is removed leaving .git and graphify intact
+  # WHY without manifest a diverged copy may hold user edits and requires --force to remove
+  mkdir -p "$CASE_HOME/.agents/skills/.git" "$CASE_HOME/.agents/skills/graphify"
+  printf 'head\n' > "$CASE_HOME/.agents/skills/.git/HEAD"
+  printf 'third\n' > "$CASE_HOME/.agents/skills/graphify/SKILL.md"
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null
+  rm -f -- "$CASE_HOME/.agents/skills/.skills-agents.json"
+  printf '\n<!-- local edit -->\n' >> "$CASE_HOME/.agents/skills/arquitecto-sprint/SKILL.md"
+
+  local err="$TMP_BASE/t25_err"
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall >/dev/null 2>"$err"
+  grep -Fq "Diverged Hub directory" "$err" || return 1
+  [[ -d "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
+  [[ ! -e "$CASE_HOME/.agents/skills/arquitecto-revisor" ]] || return 1
+  [[ ! -e "$CASE_HOME/.gemini/antigravity-cli" ]] || return 1
+
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall --force >/dev/null 2>"$err"
+  [[ ! -e "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
+  [[ -f "$CASE_HOME/.agents/skills/.git/HEAD" ]] || return 1
+  [[ -f "$CASE_HOME/.agents/skills/graphify/SKILL.md" ]] || return 1
+}
+
+test_corrupt_manifest_blocks_uninstall_until_force() {
+  # GIVEN an installed setup with a corrupted .skills-agents.json
+  # WHEN running uninstall without --force vs uninstall --force
+  # THEN without --force it exits 1 without deleting; with --force it exits 0 cleaning inferred entries and corrupt manifest
+  # WHY corrupt manifest must block destructive uninstall unless explicitly forced
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null
+  printf '{ "schema": 999 }\n' > "$CASE_HOME/.agents/skills/.skills-agents.json"
+
+  local rc=0 err="$TMP_BASE/t26_err"
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall >/dev/null 2>"$err" || rc=$?
+  assert_eq "1" "$rc" "corrupt manifest blocks uninstall"
+  [[ -d "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
+
+  rc=0
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall --force >/dev/null 2>"$err" || rc=$?
+  assert_eq "0" "$rc" "uninstall --force cleans corrupt manifest"
+  assert_eq "" "$(find "$CASE_HOME" -mindepth 1)" "zero traces after uninstall --force"
+}
+
 run_test test_help_prioritized_before_home_validation
 run_test test_no_targets_vs_dry_run_default_all
-run_test test_invalid_cli_flags_tools_and_ms1_stubs
+run_test test_invalid_cli_flags_tools_and_subcommand_guards
 run_test test_custom_dir_boundary_guards
 run_test test_repo_fixture_without_valid_skills_exits_1
 run_test test_default_copy_and_catalog_matrix
@@ -496,6 +776,16 @@ run_test test_json_escaping_and_corrupt_manifest_guard
 run_test test_inference_on_install_when_manifest_deleted
 run_test test_orphan_ephemeral_sweep_and_dry_run_immunity
 run_test test_gentle_ai_hook_three_branches
+run_test test_status_and_doctor_healthy_copy_and_dev_link
+run_test test_status_strictly_read_only_on_uninstalled_corrupt_and_orphans
+run_test test_status_detects_stale_copy_broken_links_orphans_and_collisions
+run_test test_status_detects_hub_native_duplicates_and_force_remediation
+run_test test_uninstall_zero_traces_on_clean_home
+run_test test_uninstall_preserves_git_third_party_and_refreshes_preexisting_atl
+run_test test_uninstall_dry_run_and_non_symlink_protection
+run_test test_inference_status_and_uninstall_when_manifest_deleted
+run_test test_inference_uninstall_protects_diverged_copy_until_force
+run_test test_corrupt_manifest_blocks_uninstall_until_force
 
 if [[ "$TESTS_FAILED" -eq 0 ]]; then
   printf 'OK: all %d installer test(s) passed.\n' "$TESTS_RUN"
