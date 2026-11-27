@@ -12,12 +12,13 @@ Personal dotfiles repository of reusable skills for AI coding agents.
 
 | Skill | Path | Purpose |
 | --- | --- | --- |
-| `arquitecto-sprint` | `skills/arquitecto-sprint/` | Designs technical solutions and leads structured sprints using pseudo-immutable PDRs, screen-emitted mini-sprint orders, and incremental cumulative ADRs. |
-| `arquitecto-revisor` | `skills/arquitecto-revisor/` | Performs critical architectural reviews of PDRs, ADRs, and mini-sprint `git diff` implementations to enforce technical coherence and prevent technical debt. |
+| `arquitecto-sprint` | `skills/arquitecto-sprint/` | Designs functional and technical PDRs under `docs/sprints/`, emits ephemeral `.minisprints/` orders, and maintains incremental cumulative ADRs. |
+| `arquitecto-revisor` | `skills/arquitecto-revisor/` | Audits functional/technical PDRs, ADRs, `.minisprints/` orders, and `git diff --cached` implementations empirically on disk. |
+| `ingeniero-sprint` | `skills/ingeniero-sprint/` | Executes `.minisprints/` orders within strict scope, runs repository checks, and stages clean increments without committing. |
 
 ## Repository Layout
 
-- `skills/` — Self-contained skill packages (`SKILL.md` and `assets/`).
+- `skills/` — Self-contained skill packages (`SKILL.md`, `assets/`, and `references/`).
 - `docs/sprints/` — Sprint PDRs and incremental ADRs documenting repository evolution.
 - `tests/` — Automated validation scripts and test suites.
 
@@ -37,10 +38,16 @@ Run the structural validator against the repository (or a custom directory via `
 ./tests/validate_skills.sh
 ```
 
-Run the isolated test suite (independent of working directory):
+Run the isolated structural test suite (independent of working directory):
 
 ```bash
 ./tests/test_validate_skills.sh
+```
+
+Run the triad contract validator and isolated test suite (`T1`–`T7`, supporting `--root <dir>` and `--help`):
+
+```bash
+./tests/test_triad_skills.sh
 ```
 
 ## License

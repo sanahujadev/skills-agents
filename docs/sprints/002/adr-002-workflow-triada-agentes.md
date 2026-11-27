@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-002 |
 | **Título** | Evolución del Workflow y Tríada de Agentes |
-| **Estado** | `en implementación — borrador incremental; MS1 registrado` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-11-26 |
 | **PDR de origen** | [`pdr-002-workflow-triada-agentes.md`](pdr-002-workflow-triada-agentes.md), aprobado tras revisión v1 (con refinamiento de precisión v1.1) |
 | **Decisiones relacionadas** | [`../001/adr-001-cimientos-portabilidad.md`](../001/adr-001-cimientos-portabilidad.md), sin cambios (`validate_skills.sh` preservado intacto); guiado por [`../pdr-profesionalizacion-repo.md`](../pdr-profesionalizacion-repo.md) (`v3.2`) |
@@ -31,7 +31,7 @@ Se adopta la arquitectura aprobada en `PDR-002` (`v1.1`):
    - Bloques de handoff ```` ```text ```` verificables en geometría ASCII pura (`^[!-~][ -~]{0,99}$`), sin cabeceras de diff incrustadas y con ancla explícita a rutas en disco o `git diff --cached`.
 3. **Separación de validadores (`validate_skills.sh` universal + `test_triad_skills.sh` de dominio)**: `ADR-001` permanece inalterado y `tests/test_triad_skills.sh` verifica determinísticamente `T1`–`T7` (con modo `--root` y *fixtures* negativos aislados, sin acoplar `T1` al conteo global de skills), mientras la naturalidad idiomática en inglés de `README.md` y el estilo general en español neutro operan como gates explícitos de revisión humana.
 
-Estado actual: **MS1** auditado y registrado; **MS2** pendiente de ejecución y registro.
+Con **MS1** y **MS2** auditados y todas las suites automatizadas en verde desde la raíz y desde `/tmp`, esta decisión queda cerrada definitivamente en estado `implementado`.
 
 ---
 
@@ -52,22 +52,34 @@ Estado actual: **MS1** auditado y registrado; **MS2** pendiente de ejecución y 
 Auditoría independiente de `git diff --cached` y verificaciones ejecutadas con veredicto `APROBADO para merge` por `@Revisor Técnico` (confirmadas empíricamente en el árbol):
 - **R1–R6 y suite base**: `./tests/test_validate_skills.sh` (`43/43` pruebas aprobadas) y `./tests/validate_skills.sh` (`OK: validated 2 skill package(s) under skills/.`, `exit 0`, `stderr` vacío).
 - **T2 y T3**: ambos `SKILL.md` en `v3.0`, `0` encabezados H1, las 6 secciones H2 en orden exacto, sin `Keywords`, dentro del rango `[120, 600]` palabras y `<= 4500` bytes (`442`/`3784` y `523`/`4034`).
-- **T4, T5 y T6**: `0` coincidencias (`rc=1` exacto) de `@Inspector`, `docs/(pdr|adr)` y voseo regional; todos los enlaces `../assets/*.md` en `references/*.md` resuelven confinados a su propio paquete; bloques ```` ```text ```` en geometría ASCII pura `^[!-~][ -~]{0,99}$` sin cabeceras de parche y con ancla en disco; presencia confirmada de los `14` literales `T6-c`.
+- **T4, T5 y T6**: `0` coincidencias (`rc=1` exacto) de `@Inspector`, `docs/(pdr|adr)` y voseo regional; todos los enlaces `../assets/*.md` en `references/*.md` resuelven confinados a su propio paquete; bloques ```` ```text ```` en geometría ASCII pura `^[!-~][ -~]{0,99}$` sin cabeceras de diff y con ancla en disco; presencia confirmada de los `14` literales `T6-c`.
 - **Higiene Git**: exactamente los `10` archivos de MS1 en `git diff --cached` (`7` modificados, `3` nuevos), `git diff --name-only` vacío, `0` archivos *untracked* no ignorados y `0` cambios en `tests/`, `docs/sprints/` o `README.md`.
 
 ---
 
-<!-- Bloque incremental pendiente al aprobarse MS2:
 ## 3.2 Registro incremental: Mini-Sprint 2
+
 ### 3.2.1 Detalles técnicos y contratos implementados en MS2
+- **Creación del paquete ejecutor `skills/ingeniero-sprint/` (`v1.0`)**:
+  - `SKILL.md` (`485` palabras, `3614` bytes tras frontmatter), sin `# H1`, con las 6 secciones H2 canónicas exactas, `description` de `186` bytes sin comillas bajo `LC_ALL=C` y `metadata.version: "1.0"`. Formaliza la lectura desde disco de `.minisprints/pdr-<NNN>-ms<X>.md` y `docs/sprints/`, el *preflight* Git obligatorio (`git status --porcelain` vacío en MS nuevo y `.minisprints/` ignorado), la prohibición de editar `docs/sprints/**` o inventar alcance, el staging explícito preventivo (`git add -- <rutas>`) y el veto a `git commit` / `git push` sin orden humana directa.
+  - `references/execution-guide.md` (nuevo): detalla *preflight* Git en arranque limpio frente a iteraciones de *code review*, disciplina de escalamiento temprano a `@Arquitecto`, controles post-staging (`git ls-files --others --exclude-standard` y `git diff --name-only` vacíos), enlace confinado a `../assets/execution-report-template.md` y dos bloques ```` ```text ```` `agy`-safe en ASCII puro hacia `@Revisor Técnico` y `@Arquitecto`.
+  - `assets/execution-report-template.md` (nuevo): plantilla concisa de cierre de mini-sprint (archivos en `git diff --cached --name-status`, matriz de verificación real, higiene Git y notas/escalaciones).
+- **Validador y suite aislada `tests/test_triad_skills.sh` (`661` líneas, ejecutable `+x`)**:
+  - Implementado en Bash 5+ con `set -euo pipefail`, `export LC_ALL=C`, resolución independiente de `cwd` vía `BASH_SOURCE[0]` y limpieza segura con `trap`.
+  - Expone modo validador `--root <dir>` (`0`/`1`/`2`) con acumulador no abortivo `report_failure` evaluando `T1`–`T7` (limpieza completa de *code spans* inline en `T5`, cercas conscientes de longitud/carácter en `T3`/`T5`/`T6`, delimitadores simétricos ASCII + puntuación UTF-8 explícita en `T4`), y modo suite por defecto con estrategia de *baseline* clonado + mutación puntual en `mktemp -d`.
+- **Sincronización de `README.md` en inglés**: catálogo `Available Skills` ampliado a los 3 paquetes de la tríada, mención de `references/` en `Repository Layout` e incorporación de `./tests/test_triad_skills.sh` en `Validation`.
+
 ### 3.2.2 Cobertura revisada en código
--->
+Auditoría independiente de `@Revisor Técnico` (`APROBADO para merge`) complementada con ejecución real de todas las suites en este entorno:
+- **Validador universal (`R1`–`R6`)**: `./tests/validate_skills.sh` retorna `0` con `stderr` vacío (`OK: validated 3 skill package(s) under skills/.`), sin tocar `tests/validate_skills.sh` ni `tests/test_validate_skills.sh` (`ADR-001` intacto).
+- **Suites aisladas desde raíz y desde `/tmp`**: `./tests/test_validate_skills.sh` (`43/43` casos en verde) y `./tests/test_triad_skills.sh` (`34/34` casos en verde: `3` chequeos `bash -n`, `4` casos CLI `0`/`2`, `2` positivos incluyendo `extra-helper` con controles `túabrí`/placeholder, `24` negativos individuales `T1`–`T7` fuera de cercas cuando corresponde y `1` prueba de acumulación multi-fallo `T4+T6+T7`).
+- **Higiene Git**: exactamente los `5` archivos de MS2 en `git diff --cached` (`1` modificado, `4` nuevos), `git diff --name-only` vacío, `0` archivos *untracked* no ignorados y `.minisprints/pdr-002-ms2.md` ignorado.
 
 ---
 
 ## 4. Motivo y alternativas descartadas
 
-- **Suite dedicada `tests/test_triad_skills.sh` (`T1`–`T7`) desacoplada del conteo global frente a extender `validate_skills.sh` (`R7`)**: conserva `validate_skills.sh` como validador estructural universal para cualquier skill futura sin invalidar `ADR-001` ni provocar roturas artificiales si se añade una cuarta skill utilitaria.
+- **Suite dedicada `tests/test_triad_skills.sh` (`T1`–`T7`) desacoplada del conteo global frente a extender `validate_skills.sh` (`R7`)**: conserva `validate_skills.sh` como validador estructural universal para cualquier skill futura sin invalidar `ADR-001` ni provocar roturas artificiales si se añade una cuarta skill utilitaria (demostrado empíricamente por el *fixture* `extra-helper`).
 - **Detector determinista ASCII puro (`^[!-~][ -~]{0,99}$`) para bloques ```` ```text ```` frente a revisión exclusivamente manual**: convierte el objetivo central del sprint (inmunidad al recorte de margen izquierdo y corrupción de puntuación en `agy`) en una aserción automática reproducible con ERE POSIX estándar.
 - **Staging explícito `git add -- <rutas declaradas>` en `@Ingeniero` frente a `git add -A` indiscriminado**: previene que archivos residuales no cubiertos por `.gitignore` entren silenciosamente al índice antes de la auditoría.
 - **Delimitadores explícitos ASCII + puntuación UTF-8 en `T4` frente a `\b` o `[^[:alnum:]_]` bajo `LC_ALL=C`**: evita tanto falsos negativos tras vocales acentuadas multibyte (`\b`) como falsos positivos dentro de palabras con tildes (`[^[:alnum:]_]`).
@@ -77,14 +89,14 @@ Auditoría independiente de `git diff --cached` y verificaciones ejecutadas con 
 ## 5. Consecuencias
 
 **Positivas:**
-- Contratos de ejecución compactos (`<= 600` palabras por `SKILL.md`) sin pérdida de reglas de dominio gracias a `references/` y `assets/` autocontenidos por paquete.
-- Cobertura automatizada completa de `T1`–`T7` en Bash 5+ y utilidades POSIX/GNU coreutils estándar sin herramientas externas adicionales.
-- Consistencia total entre el contrato de producto vivo (`v3.2`), `PDR-002` (`v1.1`) y `ADR-001`.
+- La tríada completa (`arquitecto-sprint` `v3.0`, `arquitecto-revisor` `v3.0`, `ingeniero-sprint` `v1.0`) opera con contratos compactos (`442`, `523` y `485` palabras respectivamente) sin pérdida de reglas de dominio gracias a `references/` y `assets/` autocontenidos por paquete.
+- Cobertura automatizada combinada de `77` pruebas (`43` estructurales + `34` de contratos de la tríada) en Bash 5+ y utilidades POSIX/GNU coreutils estándar sin herramientas externas adicionales.
+- Consistencia total entre el contrato de producto vivo (`v3.2`), `PDR-002` (`v1.1`), `ADR-001` y `README.md`.
 
 **Restricciones y riesgos:**
 - Las convenciones transversales (como el formato de handoff `agy`-safe) se replican de forma autocontenida en el directorio `references/` de cada skill para respetar el confinamiento `R5`/`T5`, mitigando deriva mediante el detector `T6`.
-- `skills/arquitecto-revisor/SKILL.md` se sitúa en `523` palabras (dentro del límite `<= 600`); futuras extensiones de detalle deberán incorporarse en `references/review-criteria.md` para preservar holgura de presupuesto.
-- La materialización en `~/.agents/skills/` y herramientas locales permanece diferida al Sprint `003` (`install.sh`).
+- `skills/arquitecto-revisor/SKILL.md` (`523` palabras) e `skills/ingeniero-sprint/SKILL.md` (`485` palabras) mantienen margen bajo el tope de `600` palabras; futuras extensiones operativas deberán alojarse en sus respectivos archivos `references/`.
+- La materialización en `~/.agents/skills/` y herramientas locales permanece diferida a los sprints de instalador y TUI.
 
 ---
 
@@ -95,17 +107,17 @@ Auditoría independiente de `git diff --cached` y verificaciones ejecutadas con 
 | `docs/sprints/pdr-profesionalizacion-repo.md` | Reconciliado en preparación (`v3.2`, `§3.3` buzón `.minisprints/` en `ingeniero-sprint`) |
 | `skills/arquitecto-sprint/` | Implementado en MS1 (`SKILL.md` `v3.0`, `references/workflow-guide.md`, nueva `functional-pdr-template.md` y 3 plantillas actualizadas) |
 | `skills/arquitecto-revisor/` | Implementado en MS1 (`SKILL.md` `v3.0`, `references/review-criteria.md` y 2 plantillas actualizadas) |
-| `skills/ingeniero-sprint/` | Pendiente en MS2 (`SKILL.md` `v1.0`, `references/execution-guide.md`, `assets/execution-report-template.md`) |
-| `tests/test_triad_skills.sh` | Pendiente en MS2 (validador/suite determinista `T1`–`T7` con *fixtures* aislados) |
-| `README.md` | Pendiente en MS2 (sincronización de catálogo de 3 skills, `references/` y suite `test_triad_skills.sh`) |
+| `skills/ingeniero-sprint/` | Implementado en MS2 (`SKILL.md` `v1.0`, `references/execution-guide.md`, `assets/execution-report-template.md`) |
+| `tests/test_triad_skills.sh` | Implementado en MS2 (validador/suite determinista `T1`–`T7` con `34` casos aislados) |
+| `README.md` | Implementado en MS2 (sincronización de catálogo de 3 skills, `references/` y suite `test_triad_skills.sh`) |
 
 ---
 
 ## 7. Criterio de implementación completa
 
 - [x] **MS1**: `skills/arquitecto-sprint/` (`v3.0`) y `skills/arquitecto-revisor/` (`v3.0`) implementados con sus archivos `SKILL.md`, `references/*.md` y `assets/*.md`, cumpliendo `R1`–`R6` y los invariantes `T2`–`T6` aplicables a ambos paquetes, auditados con `APROBADO para merge`.
-- [ ] **MS2**: `skills/ingeniero-sprint/` (`v1.0`), `tests/test_triad_skills.sh` (`T1`–`T7` + *fixtures* negativos) y `README.md` implementados y auditados con `APROBADO para merge`.
-- [ ] Verificación final en verde de `./tests/validate_skills.sh`, `./tests/test_validate_skills.sh` y `./tests/test_triad_skills.sh` (desde la raíz y desde `/tmp`) antes de cambiar el estado de `ADR-002` a `implementado`.
+- [x] **MS2**: `skills/ingeniero-sprint/` (`v1.0`), `tests/test_triad_skills.sh` (`T1`–`T7` + *fixtures* negativos) y `README.md` implementados y auditados con `APROBADO para merge`.
+- [x] Verificación final en verde de `./tests/validate_skills.sh`, `./tests/test_validate_skills.sh` y `./tests/test_triad_skills.sh` (desde la raíz y desde `/tmp`) antes de cambiar el estado de `ADR-002` a `implementado`.
 
 ---
 
@@ -114,21 +126,22 @@ Auditoría independiente de `git diff --cached` y verificaciones ejecutadas con 
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
 | **MS1** | Evolución de `skills/arquitecto-sprint/` (`v3.0`) y normalización LLM-first de `skills/arquitecto-revisor/` (`v3.0`) con sus `references/` y `assets/` | Código revisado; registrado en ADR |
-| **MS2** | Creación de `skills/ingeniero-sprint/` (`v1.0`), suite `tests/test_triad_skills.sh` (`T1`–`T7`) y sincronización de `README.md` | Pendiente de implementación y registro |
+| **MS2** | Creación de `skills/ingeniero-sprint/` (`v1.0`), suite `tests/test_triad_skills.sh` (`T1`–`T7`) y sincronización de `README.md` | Código revisado; registrado en ADR |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-- `skills/arquitecto-sprint/` evolucionado a `v3.0` con soporte formal para PDR funcional vivo (`pdr-<feature>.md` + `assets/functional-pdr-template.md`), organización cohesiva `docs/sprints/`, buzón efímero `.minisprints/`, numeración simétrica `## 3.1`..`## 3.X` en `assets/adr-template.md`, orden de mini-sprint endurecida, eliminación de `@Inspector` y guía operativa con handoffs `agy`-safe.
-- `skills/arquitecto-revisor/` normalizado a `v3.0` LLM-first en español neutro sin voseo, con 4 superficies auditables explícitas, lectura empírica en disco, plantillas actualizadas y veto explícito a `Co-Authored-By`.
+- Tríada completa (`arquitecto-sprint` `v3.0`, `arquitecto-revisor` `v3.0`, `ingeniero-sprint` `v1.0`) estandarizada bajo contrato LLM-first con partición autocontenida `SKILL.md` + `references/` + `assets/`, español neutro profesional y bloques de traspaso `agy`-safe en ASCII puro.
+- Flujo documental cohesivo en `docs/sprints/` con doble nivel de PDR (`pdr-<feature>.md` funcional vivo + `pdr-<NNN>-<sprint-slug>.md` técnico pseudo-inmutable), buzón efímero no versionado `.minisprints/` y staging explícito preventivo sin commit automático.
+- Red automatizada de contratos `tests/test_triad_skills.sh` (`34` pruebas aisladas `T1`–`T7` complementando las `43` estructurales de `ADR-001`) y `README.md` sincronizado en inglés.
 
 ---
 
 ## 10. Fuera del incremento actual
 
-- Creación del tercer paquete de la tríada `skills/ingeniero-sprint/` (`v1.0`), implementación del validador/suite `tests/test_triad_skills.sh` (`T1`–`T7`) y actualización de `README.md` (alcance de **MS2**).
-- Motor e interfaz TUI del instalador `./install.sh` y materialización sobre `~/.agents/skills/` (reservados para los Sprints `003` y `004`).
+- Rediseño del modelo de *ownership* de artefactos PDR/ADR entre `@Arquitecto` y `@Revisor Técnico` (a abordar en el Sprint `003` como decisión arquitectónica dedicada).
+- Motor e interfaz TUI del instalador `./install.sh` y materialización sobre `~/.agents/skills/` (previstos para los sprints subsiguientes).
 
 ---
 
@@ -136,3 +149,4 @@ Auditoría independiente de `git diff --cached` y verificaciones ejecutadas con 
 
 - [2026-11-26] `Arquitecto`: inicialización del borrador incremental de `ADR-002` en estado `en implementación — borrador incremental; pendiente de MS1` tras sellar `PDR-002` (`v1` / `v1.1` con veredicto `Aprobado limpio`) y reconciliar `pdr-profesionalizacion-repo.md` (`v3.2`).
 - [2026-11-26] `Arquitecto`: registro incremental de **MS1** (`## 3.1`) tras revisión de código de `@Revisor Técnico` con veredicto `APROBADO para merge`; estado actualizado a `en implementación — borrador incremental; MS1 registrado`.
+- [2026-11-27] `Arquitecto`: registro incremental de **MS2** (`## 3.2`) tras revisión de `@Revisor Técnico` (`APROBADO para merge`) y ejecución empírica completa de las suites (`43/43` estructurales y `34/34` contratos de tríada desde raíz y `/tmp`); `ADR-002` sellado en estado `implementado`.
