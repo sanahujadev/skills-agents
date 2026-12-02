@@ -1,9 +1,9 @@
 # PDR Funcional — Profesionalización del Repositorio e Instalador Multi-Herramienta
 
 > **Tipo de documento:** PDR Funcional / Contrato de Producto (No Técnico — Documento Vivo e Iterativo)
-> **Estado:** `implementado — iniciativa completada (Sprints 001–006 cerrados, v3.4)`
+> **Estado:** `implementado — iniciativa completada (Sprints 001–007 cerrados, v3.5)`
 > **Fecha de creación:** 2026-11-26
-> **Última actualización:** 2026-11-27
+> **Última actualización:** 2026-12-02
 > **Cliente / Product Owner:** `zitrojj`
 > **Facilitador:** `Arquitecto` (auditado por `Revisor Técnico`)
 
@@ -196,7 +196,7 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 
 ## 8. Preguntas Abiertas para el Cliente
 
-*(Sin bloqueantes ni pendientes abiertos: los Sprints `001` a `006` han quedado implementados y auditados en `main`.)*
+*(Sin bloqueantes ni pendientes abiertos: los Sprints `001` a `007` han quedado implementados y auditados en `main`.)*
 
 ---
 
@@ -211,3 +211,4 @@ La documentación agrupa cada sprint por cohesión manteniendo nombres de archiv
 - **2026-11-27 — v3.3 (`Arquitecto` + `zitrojj` tras sesión de diseño *grill-me*)**: inserción del Sprint `003` dedicado a gobernanza transversal de proyecto (`AGENTS.md` + `docs/technical-notes.md` con plantilla `assets/technical-notes-template.md`), economía diferenciada de modelos, prohibición de ejecución de tests/builds en `@Revisor Técnico`, certificación y cierre directo de `adr-<NNN>-<sprint-slug>.md` por el Revisor al aprobar diffs (con `Addendum` opcional del Arquitecto) y estándar de tests sociables `GIVEN/WHEN/THEN/WHY` en `@Ingeniero`; renumeración correlativa del motor `install.sh` al Sprint `004` y la TUI interactiva al Sprint `005` para validar el nuevo flujo en caliente.
 - **2026-11-27 — v3.4 (`Arquitecto` + `zitrojj` tras completar Sprints `004` y `005` en combate real, auditado por `Revisor Técnico`)**: tildado de los criterios completados en los Sprints `001`–`005` (`117/117` tests en verde) e inserción aprobada del Sprint `006` para incorporar persistencia sistemática de revisiones en `.minisprints/*-review.md` (mitigando fallos de renderizado Markdown en OpenCode y eliminando copiado manual de dictámenes largos), avance autónomo sin pedir permiso entre mini-sprints y cierre de sprints en `arquitecto-sprint`, y limpieza menor `M1`–`M3` en `install.sh`.
 - **2026-11-27 — Cierre definitivo (`Arquitecto` tras `ADR-006` en `05e7567`)**: los 9 criterios de éxito de §6 quedan cumplidos (`[x]`) con los Sprints `001` a `006` en estado `implementado` y `118/118` pruebas automatizadas en verde (`43` estructurales + `39` de tríada + `36` del instalador CLI/TUI/E2E).
+- **2026-12-02 — v3.5 (`Arquitecto` tras `ADR-007` en `0bfbc9e`)**: cierre de `ISSUE-001`; `install.sh` migra `antigravity-app` y `agy` al *customization root* global `~/.gemini/config/skills` (destino compartido deduplicado) y difiere `antigravity-ide` hasta validar su ruta. Sprint `007` implementado; evidencia `38/38` instalador + `43/43` estructurales + `39/39` tríada en verde.

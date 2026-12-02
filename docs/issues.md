@@ -2,9 +2,10 @@
 
 ## ISSUE-001: Antigravity App no descubre skills globales instaladas en `~/.gemini/antigravity/skills/`
 
-- **Estado**: Abierto
+- **Estado**: Resuelto
 - **Fecha**: 2026-11-27
-- **Componente afectado**: `install.sh` (`antigravity-app`), `README.md`, `tests/test_install.sh`, `docs/sprints/004/pdr-004-motor-instalador.md`
+- **Resuelto**: 2026-12-02 — Sprint `007` / `ADR-007` (`0bfbc9e`)
+- **Componente afectado**: `install.sh` (`antigravity-app`, `agy`), `README.md`, `tests/test_install.sh`, `docs/sprints/007/adr-007-rutas-globales-antigravity.md`
 
 ### Síntoma
 
@@ -34,3 +35,11 @@ ln -s "$HOME/.agents/skills/<slug>" "$HOME/.gemini/config/skills/<slug>"
 
 1. Validar si `antigravity-app` debe migrar su `tool_skills_dir` a `.gemini/config/skills` (y verificar si `antigravity-ide` o `agy` también comparten `~/.gemini/config/skills` o mantienen sus rutas dedicadas).
 2. Actualizar `install.sh`, `tests/test_install.sh`, `README.md` y la matriz de herramientas correspondiente si se cambia la ruta objetivo.
+
+### Resolución (2026-12-02)
+
+- `install.sh` migra `antigravity-app` y `agy` a `~/.gemini/config/skills` (destino global compartido, deduplicado en `infer_dirs`, `status` y `uninstall`).
+- `antigravity-ide` queda fuera de alcance hasta confirmar su ruta global contra documentación *builtin*.
+- Migración de instalaciones previas: `./install.sh --all --force` una vez para adoptar los slugs gestionados que colisionen en `~/.gemini/config/skills`.
+- Verificación: `tests/test_install.sh` 38/38, `tests/test_validate_skills.sh` 43/43 y `tests/test_triad_skills.sh` 39/39 en verde.
+- Detalle técnico y evidencias: `docs/sprints/007/adr-007-rutas-globales-antigravity.md`.
