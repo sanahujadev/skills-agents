@@ -49,9 +49,9 @@ On an interactive terminal (`TTY`), `./install.sh` launches the inline TUI, auto
 
 | Slug | Tool | Path (`~/...`) | Strategy |
 | --- | --- | --- | --- |
-| `antigravity-app` | Antigravity App | `.gemini/antigravity/skills` | `symlink` |
+| `antigravity-app` | Antigravity App | `.gemini/config/skills` | `symlink` |
 | `antigravity-ide` | Antigravity IDE | `.gemini/antigravity-ide/skills` | `symlink` |
-| `agy` | Antigravity CLI | `.gemini/antigravity-cli/skills` | `symlink` |
+| `agy` | Antigravity CLI | `.gemini/config/skills` | `symlink` |
 | `gemini-cli` | Gemini CLI | `.gemini/skills` | `hub-native` |
 | `opencode` | OpenCode | `.config/opencode/skills` | `hub-native` |
 | `pi` | Pi | `.pi/agent/skills` | `hub-native` |

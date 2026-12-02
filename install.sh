@@ -57,9 +57,9 @@ declare -A TOOL_STRATEGY=(
 )
 
 declare -A TOOL_REL_PATH=(
-  ["antigravity-app"]=".gemini/antigravity/skills"
+  ["antigravity-app"]=".gemini/config/skills"
   ["antigravity-ide"]=".gemini/antigravity-ide/skills"
-  ["agy"]=".gemini/antigravity-cli/skills"
+  ["agy"]=".gemini/config/skills"
   ["gemini-cli"]=".gemini/skills"
   ["opencode"]=".config/opencode/skills"
   ["pi"]=".pi/agent/skills"
@@ -729,15 +729,24 @@ infer_previous_state() {
   done
 
   local -a infer_dirs=()
-  local tslug
+  local -A seen_infer_dirs=()
+  local tslug idir_candidate
   for tslug in "${ALL_CATALOG_SLUGS[@]}"; do
     if [[ "${TOOL_STRATEGY[$tslug]}" == "symlink" ]]; then
-      infer_dirs+=("$HOME_CANON/${TOOL_REL_PATH[$tslug]}")
+      idir_candidate="$HOME_CANON/${TOOL_REL_PATH[$tslug]}"
+      if [[ -z "${seen_infer_dirs[$idir_candidate]:-}" ]]; then
+        seen_infer_dirs["$idir_candidate"]=1
+        infer_dirs+=("$idir_candidate")
+      fi
     fi
   done
   local cdir
   for cdir in "${CUSTOM_DIRS[@]+"${CUSTOM_DIRS[@]}"}"; do
-    [[ -n "$cdir" ]] && infer_dirs+=("$cdir")
+    [[ -z "$cdir" ]] && continue
+    if [[ -z "${seen_infer_dirs[$cdir]:-}" ]]; then
+      seen_infer_dirs["$cdir"]=1
+      infer_dirs+=("$cdir")
+    fi
   done
 
   local idir link_p
@@ -1091,6 +1100,7 @@ cmd_status() {
   # Condition 1: Hub and manifest presence/integrity (strictly read-only)
   if [[ "$hub_exists" -eq 0 ]]; then
     local -a inferred_orphan_links=()
+    local -A seen_orphan_links=()
     local tslug idir slug link_p
     for tslug in "${ALL_CATALOG_SLUGS[@]}"; do
       [[ "${TOOL_STRATEGY[$tslug]}" == "symlink" ]] || continue
@@ -1098,7 +1108,8 @@ cmd_status() {
       [[ -d "$idir" ]] || continue
       for slug in "${REPO_SKILLS[@]}"; do
         link_p="$idir/$slug"
-        if is_hub_skill_symlink "$link_p" "$slug"; then
+        if is_hub_skill_symlink "$link_p" "$slug" && [[ -z "${seen_orphan_links[$link_p]:-}" ]]; then
+          seen_orphan_links["$link_p"]=1
           inferred_orphan_links+=("$link_p")
         fi
       done
@@ -1117,10 +1128,12 @@ cmd_status() {
     done
   elif [[ ! -e "$MANIFEST_PATH" && ! -L "$MANIFEST_PATH" ]]; then
     local -a inferred_traces=()
+    local -A seen_inferred_traces=()
     local slug cand tslug idir link_p
     for slug in "${REPO_SKILLS[@]}"; do
       cand="$HUB_DIR/$slug"
-      if [[ -e "$cand" || -L "$cand" ]]; then
+      if [[ -e "$cand" || -L "$cand" ]] && [[ -z "${seen_inferred_traces[$cand]:-}" ]]; then
+        seen_inferred_traces["$cand"]=1
         inferred_traces+=("$cand")
       fi
     done
@@ -1130,7 +1143,8 @@ cmd_status() {
       [[ -d "$idir" ]] || continue
       for slug in "${REPO_SKILLS[@]}"; do
         link_p="$idir/$slug"
-        if is_hub_skill_symlink "$link_p" "$slug"; then
+        if is_hub_skill_symlink "$link_p" "$slug" && [[ -z "${seen_inferred_traces[$link_p]:-}" ]]; then
+          seen_inferred_traces["$link_p"]=1
           inferred_traces+=("$link_p")
         fi
       done
@@ -1359,13 +1373,15 @@ cmd_uninstall() {
   # Best-effort inference when manifest is absent or corrupt+forced (G2: does not cover --custom-dir or created_*/.atl)
   if [[ "$manifest_loaded" -eq 0 ]]; then
     local tslug idir slug link_p
+    local -A seen_uninstall_links=()
     for tslug in "${ALL_CATALOG_SLUGS[@]}"; do
       [[ "${TOOL_STRATEGY[$tslug]}" == "symlink" ]] || continue
       idir="$HOME_CANON/${TOOL_REL_PATH[$tslug]}"
       [[ -d "$idir" ]] || continue
       for slug in "${REPO_SKILLS[@]}"; do
         link_p="$idir/$slug"
-        if is_hub_skill_symlink "$link_p" "$slug"; then
+        if is_hub_skill_symlink "$link_p" "$slug" && [[ -z "${seen_uninstall_links[$link_p]:-}" ]]; then
+          seen_uninstall_links["$link_p"]=1
           UNINSTALL_LINKS+=("$link_p")
         fi
       done

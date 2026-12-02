@@ -218,8 +218,8 @@ test_repo_fixture_without_valid_skills_exits_1() {
 test_default_copy_and_catalog_matrix() {
   # GIVEN markers for symlink (agy, antigravity-app, windsurf) and hub-native (opencode, pi, gemini-cli) tools
   # WHEN running install.sh --all
-  # THEN 3 real copies are created in Hub, 9 symlinks in symlink tools, 0 in hub-native tools, and valid manifest
-  # WHY catalog strategy must separate symlink tools from hub-native tools
+  # THEN 3 real copies are created in Hub, 6 symlinks (shared antigravity destination + windsurf), 0 in hub-native tools, and valid manifest
+  # WHY catalog strategy must separate symlink tools from hub-native tools and merge the shared antigravity destination
   mkdir -p \
     "$CASE_HOME/.gemini/antigravity-cli" \
     "$CASE_HOME/.gemini/antigravity" \
@@ -235,12 +235,14 @@ test_default_copy_and_catalog_matrix() {
   local slug
   for slug in arquitecto-sprint arquitecto-revisor ingeniero-sprint; do
     [[ -d "$CASE_HOME/.agents/skills/$slug" && ! -L "$CASE_HOME/.agents/skills/$slug" ]] || return 1
-    [[ -L "$CASE_HOME/.gemini/antigravity-cli/skills/$slug" ]] || return 1
-    [[ -L "$CASE_HOME/.gemini/antigravity/skills/$slug" ]] || return 1
+    [[ -L "$CASE_HOME/.gemini/config/skills/$slug" ]] || return 1
+    [[ ! -e "$CASE_HOME/.gemini/antigravity/skills/$slug" && ! -L "$CASE_HOME/.gemini/antigravity/skills/$slug" ]] || return 1
+    [[ ! -e "$CASE_HOME/.gemini/antigravity-cli/skills/$slug" && ! -L "$CASE_HOME/.gemini/antigravity-cli/skills/$slug" ]] || return 1
     [[ -L "$CASE_HOME/.codeium/windsurf/skills/$slug" ]] || return 1
     [[ ! -e "$CASE_HOME/.config/opencode/skills" ]] || return 1
     [[ ! -e "$CASE_HOME/.pi/agent/skills" ]] || return 1
     [[ ! -e "$CASE_HOME/.gemini/skills/$slug" ]] || return 1
+    [[ "$(grep -Fc "$CASE_HOME/.gemini/config/skills/$slug" "$CASE_HOME/.agents/skills/.skills-agents.json")" -eq 1 ]] || return 1
   done
 
   grep -Fq "[INFO] opencode: hub-native" "$out" || return 1
@@ -302,10 +304,10 @@ test_declarative_pruning_on_skill_rename_and_tool_change() {
   run_installer_in_env "$fx/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null
 
   [[ ! -e "$CASE_HOME/.agents/skills/ingeniero-sprint" ]] || return 1
-  [[ ! -L "$CASE_HOME/.gemini/antigravity-cli/skills/ingeniero-sprint" ]] || return 1
+  [[ ! -L "$CASE_HOME/.gemini/config/skills/ingeniero-sprint" ]] || return 1
   [[ ! -L "$CASE_HOME/.claude/skills/arquitecto-sprint" ]] || return 1
   [[ -d "$CASE_HOME/.agents/skills/builder-sprint" ]] || return 1
-  [[ -L "$CASE_HOME/.gemini/antigravity-cli/skills/builder-sprint" ]] || return 1
+  [[ -L "$CASE_HOME/.gemini/config/skills/builder-sprint" ]] || return 1
   grep -Fq '"builder-sprint"' "$CASE_HOME/.agents/skills/.skills-agents.json" || return 1
   ! grep -Fq '"ingeniero-sprint"' "$CASE_HOME/.agents/skills/.skills-agents.json" || return 1
 }
@@ -315,19 +317,19 @@ test_collision_skip_warn_and_hub_link_invariant() {
   # WHEN running install --tools agy without --force
   # THEN collisions are skipped with [WARN], zero .bak created, agy/arquitecto-sprint is omitted, and arquitecto-revisor is linked
   # WHY tool_links must never point to unmanaged Hub entries and unmanaged files must never be overwritten without --force
-  mkdir -p "$CASE_HOME/.agents/skills/arquitecto-sprint" "$CASE_HOME/.gemini/antigravity-cli/skills/ingeniero-sprint"
+  mkdir -p "$CASE_HOME/.agents/skills/arquitecto-sprint" "$CASE_HOME/.gemini/config/skills/ingeniero-sprint"
   printf 'custom-hub' > "$CASE_HOME/.agents/skills/arquitecto-sprint/custom.txt"
-  printf 'custom-tool' > "$CASE_HOME/.gemini/antigravity-cli/skills/ingeniero-sprint/custom.txt"
+  printf 'custom-tool' > "$CASE_HOME/.gemini/config/skills/ingeniero-sprint/custom.txt"
 
   local err="$TMP_BASE/t10_err" rc=0
   run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null 2>"$err" || rc=$?
   assert_eq "0" "$rc" "collision without --force exits 0"
   grep -Fq "[WARN] Collision at $CASE_HOME/.agents/skills/arquitecto-sprint" "$err" || return 1
-  grep -Fq "[WARN] Collision at $CASE_HOME/.gemini/antigravity-cli/skills/ingeniero-sprint" "$err" || return 1
+  grep -Fq "[WARN] Collision at $CASE_HOME/.gemini/config/skills/ingeniero-sprint" "$err" || return 1
   [[ -f "$CASE_HOME/.agents/skills/arquitecto-sprint/custom.txt" ]] || return 1
-  [[ -f "$CASE_HOME/.gemini/antigravity-cli/skills/ingeniero-sprint/custom.txt" ]] || return 1
-  [[ ! -e "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" ]] || return 1
-  [[ -L "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-revisor" ]] || return 1
+  [[ -f "$CASE_HOME/.gemini/config/skills/ingeniero-sprint/custom.txt" ]] || return 1
+  [[ ! -e "$CASE_HOME/.gemini/config/skills/arquitecto-sprint" ]] || return 1
+  [[ -L "$CASE_HOME/.gemini/config/skills/arquitecto-revisor" ]] || return 1
   [[ -z "$(find "$CASE_HOME" -name '*.bak')" ]] || return 1
 }
 
@@ -427,7 +429,7 @@ test_inference_on_install_when_manifest_deleted() {
   grep -Fq '"arquitecto-sprint"' "$m" || return 1
   grep -Fq '"arquitecto-revisor"' "$m" || return 1
   grep -Fq '"ingeniero-sprint"' "$m" || return 1
-  grep -Fq "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" "$m" || return 1
+  grep -Fq "$CASE_HOME/.gemini/config/skills/arquitecto-sprint" "$m" || return 1
 
   # Also verify --dev-link inference when manifest is deleted (C1 regression guard)
   run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy --dev-link >/dev/null
@@ -438,7 +440,7 @@ test_inference_on_install_when_manifest_deleted() {
   ! grep -Fq "Collision" "$err" || return 1
   [[ -f "$m" ]] || return 1
   grep -Fq '"hub_mode": "dev-link"' "$m" || return 1
-  grep -Fq "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" "$m" || return 1
+  grep -Fq "$CASE_HOME/.gemini/config/skills/arquitecto-sprint" "$m" || return 1
 }
 
 test_orphan_ephemeral_sweep_and_dry_run_immunity() {
@@ -591,13 +593,13 @@ test_status_detects_stale_copy_broken_links_orphans_and_collisions() {
   fx="$(clone_repo_fixture)"
   setup_case_env
   run_installer_in_env "$fx/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools agy >/dev/null
-  rm -f -- "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint"
+  rm -f -- "$CASE_HOME/.gemini/config/skills/arquitecto-sprint"
   rc=0; out="$(run_installer_in_env "$fx/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
   assert_eq "1" "$rc" "broken tool_link exits 1"
-  grep -Fq "Unhealthy managed link: $CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" <<< "$out" || return 1
+  grep -Fq "Unhealthy managed link: $CASE_HOME/.gemini/config/skills/arquitecto-sprint" <<< "$out" || return 1
 
   # (e) partial collision in active target dir
-  mkdir -p "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint"
+  mkdir -p "$CASE_HOME/.gemini/config/skills/arquitecto-sprint"
   rc=0; out="$(run_installer_in_env "$fx/install.sh" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
   assert_eq "1" "$rc" "target dir collision exits 1"
 }
@@ -680,7 +682,7 @@ EOF
 
   [[ ! -e "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
   [[ ! -e "$CASE_HOME/.agents/skills/.skills-agents.json" ]] || return 1
-  [[ ! -e "$CASE_HOME/.gemini/antigravity-cli" ]] || return 1
+  [[ ! -e "$CASE_HOME/.gemini/config" ]] || return 1
   [[ -f "$CASE_HOME/.agents/skills/.git/HEAD" ]] || return 1
   [[ -f "$CASE_HOME/.agents/skills/.gitignore" ]] || return 1
   [[ -f "$CASE_HOME/.agents/skills/graphify/SKILL.md" ]] || return 1
@@ -697,14 +699,14 @@ test_uninstall_dry_run_and_non_symlink_protection() {
   run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall --dry-run >/dev/null
   run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status >/dev/null
 
-  rm -f -- "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint"
-  mkdir -p "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint"
-  printf 'keep me\n' > "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint/note.txt"
+  rm -f -- "$CASE_HOME/.gemini/config/skills/arquitecto-sprint"
+  mkdir -p "$CASE_HOME/.gemini/config/skills/arquitecto-sprint"
+  printf 'keep me\n' > "$CASE_HOME/.gemini/config/skills/arquitecto-sprint/note.txt"
 
   local err="$TMP_BASE/t23_err"
   run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall >/dev/null 2>"$err"
   grep -Fq "replaced by non-symlink" "$err" || return 1
-  assert_eq "keep me" "$(cat "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint/note.txt")" "note.txt preserved"
+  assert_eq "keep me" "$(cat "$CASE_HOME/.gemini/config/skills/arquitecto-sprint/note.txt")" "note.txt preserved"
   [[ ! -e "$CASE_HOME/.agents/skills/arquitecto-revisor" ]] || return 1
 }
 
@@ -749,7 +751,7 @@ test_inference_uninstall_protects_diverged_copy_until_force() {
   grep -Fq "Diverged Hub directory" "$err" || return 1
   [[ -d "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
   [[ ! -e "$CASE_HOME/.agents/skills/arquitecto-revisor" ]] || return 1
-  [[ ! -e "$CASE_HOME/.gemini/antigravity-cli" ]] || return 1
+  [[ ! -e "$CASE_HOME/.gemini/config" ]] || return 1
 
   run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall --force >/dev/null 2>"$err"
   [[ ! -e "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
@@ -794,7 +796,7 @@ test_status_inferred_count_and_condition_5a_precision() {
   rc=0; out="$(run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status)" || rc=$?
   assert_eq "1" "$rc" "hub collision status exits 1"
   grep -Fq "Unmanaged collision in Hub: $CASE_HOME/.agents/skills/arquitecto-sprint" <<< "$out" || return 1
-  ! grep -Fq "Missing link in active target dir: $CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" <<< "$out" || return 1
+  ! grep -Fq "Missing link in active target dir: $CASE_HOME/.gemini/config/skills/arquitecto-sprint" <<< "$out" || return 1
 }
 
 test_tui_guards_non_tty_empty_term_and_dumb_term() {
@@ -833,8 +835,9 @@ test_tui_autodetect_enter_fast_path_and_hub_native_info() {
   grep -Fq "[auto: hub-native]" <<< "$out" || return 1
   grep -Fq "[INFO] opencode: hub-native" <<< "$out" || return 1
   grep -Fq "[INFO] pi: hub-native" <<< "$out" || return 1
-  [[ -L "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" ]] || return 1
-  [[ -L "$CASE_HOME/.gemini/antigravity/skills/arquitecto-sprint" ]] || return 1
+  [[ -L "$CASE_HOME/.gemini/config/skills/arquitecto-sprint" ]] || return 1
+  [[ ! -e "$CASE_HOME/.gemini/antigravity/skills/arquitecto-sprint" ]] || return 1
+  [[ ! -e "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" ]] || return 1
   run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status >/dev/null || return 1
 }
 
@@ -849,7 +852,7 @@ test_tui_navigation_mode_switch_reinstall_memory_and_zero_symlinks() {
   out="$(run_in_pty "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "xterm-256color" '\033[B\033[Bjk 4m\n')" || rc=$?
   assert_eq "0" "$rc" "PTY run 1 exits 0"
   [[ -L "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
-  [[ -L "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" ]] || return 1
+  [[ -L "$CASE_HOME/.gemini/config/skills/arquitecto-sprint" ]] || return 1
   [[ -L "$CASE_HOME/.claude/skills/arquitecto-sprint" ]] || return 1
   grep -Fq '"hub_mode": "dev-link"' "$CASE_HOME/.agents/skills/.skills-agents.json" || return 1
 
@@ -857,7 +860,7 @@ test_tui_navigation_mode_switch_reinstall_memory_and_zero_symlinks() {
   rc=0
   run_in_pty "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "xterm-256color" 'aa\n' >/dev/null || rc=$?
   assert_eq "0" "$rc" "PTY run 2 exits 0"
-  [[ ! -e "$CASE_HOME/.gemini/antigravity-cli/skills/arquitecto-sprint" ]] || return 1
+  [[ ! -e "$CASE_HOME/.gemini/config/skills/arquitecto-sprint" ]] || return 1
   [[ ! -e "$CASE_HOME/.claude/skills/arquitecto-sprint" ]] || return 1
   [[ -L "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
   grep -Fq '"hub_mode": "dev-link"' "$CASE_HOME/.agents/skills/.skills-agents.json" || return 1
@@ -1019,7 +1022,7 @@ test_e2e_git_clone_interactive_install_under_two_minutes() {
   local slug
   for slug in arquitecto-sprint arquitecto-revisor ingeniero-sprint; do
     [[ -d "$CASE_HOME/.agents/skills/$slug" ]] || return 1
-    [[ -L "$CASE_HOME/.gemini/antigravity-cli/skills/$slug" ]] || return 1
+    [[ -L "$CASE_HOME/.gemini/config/skills/$slug" ]] || return 1
   done
 }
 
@@ -1051,12 +1054,79 @@ test_readme_synchronized_with_installer_cli_and_no_interim_notes() {
   ! grep -Eq 'Manual Installation \(Interim\)|Until the interactive|cp -r skills/\*' "$readme" || return 1
 }
 
+test_shared_destination_selection_and_idempotency() {
+  # GIVEN App and CLI markers and the three supported selection forms
+  # WHEN installing with --tools antigravity-app, --tools agy, and --tools antigravity-app,agy twice each
+  # THEN every form links the same slugs once in ~/.gemini/config/skills without runtime dirs or duplicates
+  # WHY App and CLI share one global destination and selection order must not duplicate it
+  local sel slug rc
+  for sel in "antigravity-app" "agy" "antigravity-app,agy"; do
+    setup_case_env
+    mkdir -p "$CASE_HOME/.gemini/antigravity" "$CASE_HOME/.gemini/antigravity-cli"
+    run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools "$sel" >/dev/null
+    for slug in arquitecto-sprint arquitecto-revisor ingeniero-sprint; do
+      [[ -L "$CASE_HOME/.gemini/config/skills/$slug" ]] || return 1
+      [[ ! -e "$CASE_HOME/.gemini/antigravity/skills" ]] || return 1
+      [[ ! -e "$CASE_HOME/.gemini/antigravity-cli/skills" ]] || return 1
+      [[ "$(grep -Fc "$CASE_HOME/.gemini/config/skills/$slug" "$CASE_HOME/.agents/skills/.skills-agents.json")" -eq 1 ]] || return 1
+    done
+
+    rc=0
+    run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools "$sel" >/dev/null || rc=$?
+    assert_eq "0" "$rc" "idempotent reinstall ($sel)"
+    for slug in arquitecto-sprint arquitecto-revisor ingeniero-sprint; do
+      [[ "$(grep -Fc "$CASE_HOME/.gemini/config/skills/$slug" "$CASE_HOME/.agents/skills/.skills-agents.json")" -eq 1 ]] || return 1
+    done
+  done
+}
+
+test_preserves_third_party_and_config_in_global_destination() {
+  # GIVEN a preexisting third-party skill and config.json in ~/.gemini/config plus App/CLI markers
+  # WHEN installing with --all, reinstalling with --all --force, then uninstalling
+  # THEN the third-party skill and config.json survive while managed links are created and removed
+  # WHY the shared global destination may hold user data and must never be deleted or overwritten
+  mkdir -p \
+    "$CASE_HOME/.gemini/antigravity" \
+    "$CASE_HOME/.gemini/antigravity-cli" \
+    "$CASE_HOME/.gemini/config/skills/third-party-skill"
+  printf 'third-party\n' > "$CASE_HOME/.gemini/config/skills/third-party-skill/SKILL.md"
+  printf '{"theme":"dark"}\n' > "$CASE_HOME/.gemini/config/config.json"
+
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --all >/dev/null
+  local slug
+  for slug in arquitecto-sprint arquitecto-revisor ingeniero-sprint; do
+    [[ -L "$CASE_HOME/.gemini/config/skills/$slug" ]] || return 1
+  done
+  assert_eq "third-party" "$(cat "$CASE_HOME/.gemini/config/skills/third-party-skill/SKILL.md")" "third-party preserved on install"
+  assert_eq '{"theme":"dark"}' "$(cat "$CASE_HOME/.gemini/config/config.json")" "config.json preserved on install"
+
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --all --force >/dev/null 2>&1
+  assert_eq "third-party" "$(cat "$CASE_HOME/.gemini/config/skills/third-party-skill/SKILL.md")" "third-party preserved under --force"
+  assert_eq '{"theme":"dark"}' "$(cat "$CASE_HOME/.gemini/config/config.json")" "config.json preserved under --force"
+
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall >/dev/null
+  for slug in arquitecto-sprint arquitecto-revisor ingeniero-sprint; do
+    [[ ! -e "$CASE_HOME/.gemini/config/skills/$slug" ]] || return 1
+  done
+  assert_eq "third-party" "$(cat "$CASE_HOME/.gemini/config/skills/third-party-skill/SKILL.md")" "third-party preserved on uninstall"
+  assert_eq '{"theme":"dark"}' "$(cat "$CASE_HOME/.gemini/config/config.json")" "config.json preserved on uninstall"
+  [[ -d "$CASE_HOME/.gemini/config/skills" ]] || return 1
+
+  # An installer-created destination with no user files is fully removed on uninstall
+  setup_case_env
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --tools antigravity-app >/dev/null
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" uninstall >/dev/null
+  [[ ! -e "$CASE_HOME/.gemini/config" ]] || return 1
+}
+
 run_test test_help_prioritized_before_home_validation
 run_test test_no_targets_vs_dry_run_default_all
 run_test test_invalid_cli_flags_tools_and_subcommand_guards
 run_test test_custom_dir_boundary_guards
 run_test test_repo_fixture_without_valid_skills_exits_1
 run_test test_default_copy_and_catalog_matrix
+run_test test_shared_destination_selection_and_idempotency
+run_test test_preserves_third_party_and_config_in_global_destination
 run_test test_dev_link_and_mode_transitions_no_nested_links
 run_test test_owned_copy_updates_on_repo_change
 run_test test_declarative_pruning_on_skill_rename_and_tool_change
