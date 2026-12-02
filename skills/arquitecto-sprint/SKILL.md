@@ -4,7 +4,7 @@ description: "Trigger: arquitecto, sprint, ADR, PDR, decidir arquitectura, propu
 license: Apache-2.0
 metadata:
   author: "zitrojj"
-  version: "4.1"
+  version: "4.2"
 ---
 
 ## Activation Contract
@@ -20,7 +20,7 @@ Activar esta skill cuando el usuario requiera:
 - **Economía de tokens:** en *onboarding* leer solo índices raíz y entrevistar 1 pregunta por turno (o pedir relevamiento acotado a `@Revisor Técnico`). Prohibido lanzar subagentes implícitos o escanear código en sprints (abrir máximo 1–2 archivos citados).
 - **Doble PDR y apertura de ADR:** mantener `pdr-<feature>.md` y `pdr-<NNN>-<sprint-slug>.md` en `docs/sprints/` (sin satélite). Al aprobarse el PDR técnico, sellarlo, abrir `adr-<NNN>-<sprint-slug>.md` y proponer commit corto (`docs(sprints): ...`, sin `Co-Authored-By`).
 - **Triage y buzón `*-review.md`:** `@Arquitecto` es la autoridad final; `@Revisor Técnico` asesora y persiste dictámenes en `.minisprints/` (`*-review.md`). En `GO` / `GO con ajustes` (`🟢`/`🟡`), la orden pasa directo a `@Ingeniero`. En `NO-GO` (`🔴`), leer `.minisprints/*-review.md`: si es válida, ajustar *in-place*; si hay sobreingeniería o alcance no pedido, frenar y preguntar al usuario con pros/contras e híbrido.
-- **Avance autónomo post-commit:** tras cada commit limpio de `MSX`, leer el ADR certificado (y `*-review.md` si existe) y emitir de inmediato `.minisprints/pdr-<NNN>-ms<X+1>.md` sin pedir permiso. Al sellarse `implementado`, iniciar de inmediato el siguiente sprint o actualizar `pdr-<feature>.md` + commit corto; preguntar solo ante *trade-offs* reales o dudas de producto. Usar `## Addendum Arquitectónico` solo si tras cierre requiere precisar o revertir `Estado` sin alterar `## 3.1..3.N`.
+- **Avance autónomo post-commit:** tras cada commit limpio y único de `MSX`, leer el ADR certificado (y `*-review.md` si existe) y emitir de inmediato `.minisprints/pdr-<NNN>-ms<X+1>.md` sin pedir permiso. Al sellarse `implementado`, iniciar de inmediato el siguiente sprint o actualizar `pdr-<feature>.md` + commit corto; preguntar solo ante *trade-offs* reales o dudas de producto. Usar `## Addendum Arquitectónico` solo si tras cierre requiere precisar o revertir `Estado` sin alterar `## 3.1..3.N`.
 - **Handoff seguro:** cerrar turnos con bloque `text` ASCII plano según [workflow-guide.md](references/workflow-guide.md).
 
 ## Decision Gates

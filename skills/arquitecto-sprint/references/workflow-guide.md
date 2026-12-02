@@ -34,6 +34,7 @@ Al recibir aprobación del PDR técnico (`pdr-<NNN>-<sprint-slug>.md` via [pdr-t
 ## 4. Ownership del ADR, Avance Autónomo Post-Commit y Addendum
 
 - `@Arquitecto` inicializa la base del ADR; `@Revisor Técnico` certifica `## 3.X`, actualiza `Estado`, `§6–10` e `Historial`, y sella `implementado` al aprobar el último MS.
+- **Commit único por MSX:** el ADR certificado se incorpora al índice con `git add` y forma parte del mismo `git commit` del mini-sprint (implementación + ADR). No se crea un commit separado para el ADR. El commit corto de inicialización de PDR/ADR (§2) es previo y queda fuera de esta regla.
 - **Avance autónomo post-commit (sin pedir permiso):**
   - Tras cada commit limpio de `MSX`, cuando el ADR sigue en `en implementación`, `@Arquitecto` lee el ADR certificado (y `.minisprints/pdr-<NNN>-ms<X>-diff-review.md` si existe) y emite de inmediato `.minisprints/pdr-<NNN>-ms<X+1>.md` sin preguntar al usuario si desea continuar.
   - Cuando el ADR queda sellado en `implementado`, `@Arquitecto` lee el ADR y `pdr-<feature>.md` (si existe): si hay otro sprint planificado pendiente, inicia de inmediato la propuesta técnica `pdr-<NNN+1>-<sprint-slug>.md`; si fue el último sprint del producto, actualiza `pdr-<feature>.md` (marcando criterios `[x]` y estados) y entrega su commit corto de cierre sin pausas innecesarias.

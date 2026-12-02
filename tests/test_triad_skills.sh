@@ -104,7 +104,7 @@ validate_triad_root() {
     if [[ "$slug" == "ingeniero-sprint" ]]; then
       expected_ver="2.1"
     else
-      expected_ver="4.1"
+      expected_ver="4.2"
     fi
     skill_md="$TARGET_ROOT/skills/$slug/SKILL.md"
     if [[ -f "$skill_md" && -r "$skill_md" && -s "$skill_md" ]]; then
@@ -655,7 +655,7 @@ assert_fail_rule "T6 missing v2.0 WHY literal" "T6" "$SELF_SCRIPT" --root "$d"
 
 make_baseline_fixture
 sed -i 's/-review\.md/-rev.md/g' "$d/skills/arquitecto-revisor/SKILL.md"
-assert_fail_rule "T6 missing v4.1 -review.md literal" "T6" "$SELF_SCRIPT" --root "$d"
+assert_fail_rule "T6 missing v4.2 -review.md literal" "T6" "$SELF_SCRIPT" --root "$d"
 
 # 10. T7 negative cases
 make_baseline_fixture

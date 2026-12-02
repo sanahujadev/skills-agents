@@ -71,13 +71,13 @@
 - **ADR actualizado en disco:** `docs/sprints/<NNN>/adr-<NNN>-<sprint-slug>.md`
 - **Incremento registrado:** `## 3.X Registro incremental: Mini-Sprint X`
 - **Nuevo estado del ADR:** `[en implementación — borrador incremental; MSX registrado | implementado]`
-- **Acción previa al commit:** ejecutar `git add docs/sprints/<NNN>/adr-<NNN>-<sprint-slug>.md` antes de `git commit`.
+- **Acción previa al commit único del MSX:** ejecutar `git add docs/sprints/<NNN>/adr-<NNN>-<sprint-slug>.md` para incorporar el ADR al índice ya *staged* y ejecutar un solo `git commit` (implementación + ADR). Prohibido crear un segundo commit separado para el ADR.
 
 ---
 
 ## 🎯 Commit message propuesto (Únicamente si el veredicto es APROBADO para merge)
 
-> *Nota: Si el veredicto es `REQUIERE AJUSTES`, omitir esta sección por completo. Prohibido incluir `Co-Authored-By` o cualquier atribución de IA.*
+> *Nota: Si el veredicto es `REQUIERE AJUSTES`, omitir esta sección por completo. El commit debe ser único: agrupa la implementación del MSX y el ADR certificado. Prohibido incluir `Co-Authored-By` o cualquier atribución de IA.*
 
 ```text
 [type]([scope]): [Summary description in conventional commits format]
@@ -97,6 +97,7 @@ Tests:
 - [Formatting / linting applied].
 
 Implements: PDR-<NNN> / ADR-<NNN> Mini-Sprint <X>
+ADR: certificación `## 3.X` incluida en este commit.
 Notas: [Opcional: referencia a hallazgos o adaptaciones registradas en ADR]
 ```
 
