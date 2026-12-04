@@ -19,7 +19,7 @@
 
 ## 1. Resumen Ejecutivo
 
-El flujo local actual funciona muy bien cuando el autor está frente a su máquina: los agentes leen y escriben en el repositorio local y se retroalimentan a través de un buzón efímero (`.minisprints/`). El punto de quiebre es simple y contundente: **cuando la PC está apagada, el buzón y la sesión de agente desaparecen**. Ni el autor ni Jules pueden continuar, porque el estado de coordinación vive en un disco que no está disponible.
+El flujo local actual funciona muy bien cuando el autor está frente a su máquina: los agentes leen y escriben en el repositorio local y se retroalimentan a través de un buzón efímero (`.minisprints/`). El punto de quiebre es simple y contundente: **cuando el Human In The Loop no está frente al ordenador**. No existe un flujo para poder seguir trabajando.
 
 Esta iniciativa propone una variante que **no reemplaza** el flujo local, sino que lo extiende: el **estado de coordinación** (órdenes, revisiones, veredictos y gates del flujo) se persiste en GitHub; el **humano sigue siendo el único que habilita cada paso**; y **quien ejecuta** cada paso es un detalle reemplazable (el agente local cuando la PC está encendida, Jules cuando no, o un runner para tareas deterministas).
 
