@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-008 |
 | **Título** | Contrato Remoto GitHub-first y Spike Headless Mínimo |
-| **Estado** | `en implementación — MS1–MS2 registrados; pendiente MS3` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-12-04 |
 | **PDR de origen** | [`pdr-008-contrato-remoto-y-spike-headless.md`](pdr-008-contrato-remoto-y-spike-headless.md), aprobado tras revisión `v1` |
 | **Decisiones relacionadas** | [`../pdr-workflow-remoto.md`](../pdr-workflow-remoto.md) (`v3`, `aprobado limpio`); [`../../001-profesionalizacion/007/adr-007-rutas-globales-antigravity.md`](../../001-profesionalizacion/007/adr-007-rutas-globales-antigravity.md), sin cambios |
@@ -69,6 +69,37 @@ El incremento se construye en 3 mini-sprints:
 
 **Estado tras MS2:** runner y librería listos y certificados; pendiente `MS3` (spike headless real + cuota Jules) y el cierre manual/local del sprint. `ADR-008` permanece `en implementación`.
 
+### 3.3. MS3 — Spike headless real, idempotencia y medición de cuota (2026-12-06)
+
+> Evidencia del spike real validada **estáticamente** por `@Revisor Técnico` (no re-ejecutada por red). Gate de spike, idempotencia y `M4` (cuota Google AI Pro / Jules) registrados; `ADR-008` se sella en `implementado`.
+
+**3.3.1 Spike ejecutado (repo descartable `sanahujadev/sanahuja-dev-web`, PR #1 cerrado):**
+
+- Validación de `opencode` en entorno restringido (`env -u GH_TOKEN -u GITHUB_TOKEN -u GH_HOST`, `GH_CONFIG_DIR=<tmp>`, prompt por `stdin`): `rc=0`, stdout `VERDICT: APPROVED`.
+- `--once --dry-run --config "$CONF"`: `rc=0`, `[DRY-RUN] AUDIT …#1`, sin `DATA_DIR` ni clones.
+- `--once --strict` corrida 1: `rc=3`, `state:blocked` por veredicto inválido (**fallo transitorio del modelo**; el fail-closed funcionó como se diseñó), 36 s.
+- `--once --strict` corrida 2 (head nuevo `3194343…`): `rc=0`, comentario con encabezado + `head_sha` + marcador `<!-- remote-triad:pr=1:sha=3194343… -->`, `state:approved`, 35 s.
+- Idempotencia (re-`run:revisor`, mismo `head_sha`): `rc=0`, 4 s, sin segundo comentario, `run:revisor` retirado.
+- Aislamiento: checkout interactivo con `git status --porcelain` vacío; clon solo bajo `…/skills-agents-remote/repos/`; `.minisprints/` intacto.
+- PR final: labels `["state:approved"]`, `run:revisor`/`state:running` retirados; PR cerrado tras capturar la evidencia.
+
+**3.3.2 No regresión (auditada estáticamente):**
+
+- `230/230` (poller), `3` paquetes, `43/43`, `39/39`, `38/38`, desde raíz y `/tmp`; `0` fallos.
+- `0` cambios de código; árbol limpio sobre `af9e68a`; `worktree == index`; `0` untracked; `docs/sprints/**`/`skills/**`/`install.sh` intactos.
+
+**3.3.3 Hallazgos y `M4` (cuota Google AI Pro / Jules y decisión Plan A/B):**
+
+- **Hallazgo de robustez:** el reviewer headless devolvió una vez un veredicto inválido (fail-closed → `state:blocked`). Comportamiento correcto de seguridad, pero señal para `Sprint 009` (reintento acotado o endurecimiento del prompt, dentro del presupuesto de 2 corridas).
+- **`M4` — datos aportados por el autor (operación, 2026-12-06):**
+  - Límite **diario** de **100 tareas** (plan gratuito 15; Ultra 300); **sin techo mensual separado** y **no acumulable** entre días.
+  - **Concurrencia máxima: 15 tareas simultáneas** (gratuito 3; Ultra 60); en planes familiares las cuotas son individuales y no se comparten.
+  - **Renovación:** ventana móvil de **24 h** (cada cupo se libera 24 h después de la ejecución); al llegar a 15 activas, la tarea 16 **queda en cola**; al tope diario aplica un **hard cap** (sin degradación ni pago extra).
+  - **Contexto externo (reportado por el autor):** Google habría anunciado el **cierre de Jules** — modo **solo lectura desde 2026-11-11** (sin nuevas tareas) y **apagado total el 2026-12-31**, unificando funciones en **Google Antigravity**. *(Dato externo no verificado por `@Revisor Técnico`; se registra como aporte del autor.)*
+- **Decisión para `Sprint 009`:** **Plan B (`run:ingeniero` local / Antigravity) asciende a ejecutor primario**; Plan A (Jules) queda **deprecado** para ejecución activa. Antes de fin de año conviene exportar scripts/configs de Jules hacia el pipeline `run:ingeniero`/Antigravity.
+
+**Estado tras MS3:** spike real, idempotencia y `M4` certificados; `§7` completo; `ADR-008` sellado en `implementado`.
+
 ---
 
 ## 4. Motivo y alternativas descartadas
@@ -108,8 +139,8 @@ El incremento se construye en 3 mini-sprints:
 
 - [x] `MS1`: `remote/lib.sh` y suite sociable inicial en `tests/test_remote_poller.sh` verificados en verde.
 - [x] `MS2`: `remote/poller.sh`, pruebas con dobles de frontera + test de inyección y `README.md` verificados en verde.
-- [ ] `MS3`: spike real `--once` completado sobre PR de prueba con `opencode` headless y cuota real Google AI Pro / Jules medida y documentada en `§3.3`.
-- [ ] Las 4 suites previas del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`) permanecen en verde sin regresiones.
+- [x] `MS3`: spike real `--once` completado sobre PR de prueba con `opencode` headless y cuota real Google AI Pro / Jules medida y documentada en `§3.3` (`M4`: límites/concurrencia y decisión Plan B primario).
+- [x] Las 4 suites previas del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`) permanecen en verde sin regresiones.
 
 ---
 
@@ -119,7 +150,7 @@ El incremento se construye en 3 mini-sprints:
 |---|---|---|
 | MS1 | Librería pura `remote/lib.sh` + suite sociable inicial `tests/test_remote_poller.sh` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
 | MS2 | Motor `remote/poller.sh` + tests de frontera/inyección + `README.md` | Implementado; auditado `APROBADO para merge` (re-auditoría); registrado en `## 3.2` |
-| MS3 | Spike real `--once` (`opencode` headless) + medición empírica cuota Jules | Pendiente de implementación y registro |
+| MS3 | Spike real `--once` (`opencode` headless) + medición empírica cuota Jules | Implementado; `M4` registrado (Plan B primario); `ADR-008` sellado `implementado`; registrado en `## 3.3` |
 
 ---
 
@@ -133,6 +164,10 @@ El incremento se construye en 3 mini-sprints:
 
 - Motor `remote/poller.sh` GitHub-first con aislamiento, `flock`, `gh --jq`, mínimo privilegio, assert `FETCH_HEAD`, fail-closed de diff, idempotencia y transiciones de labels; parseo robusto (US + `@base64`) de metadata con campos vacíos; `230` tests sociables; `README.md` actualizado.
 
+**MS3 (registrado):**
+
+- Spike real sobre repo descartable: `opencode` headless en entorno restringido, `--dry-run` sin efectos, `--once --strict` con comentario + `state:approved` y re-ejecución idempotente sin duplicado; aislamiento del checkout y `0` cambios de código. `M4` registrado (100 tareas/día, 15 concurrentes, ventana móvil 24 h) con decisión **Plan B (`run:ingeniero`) primario** y Plan A (Jules) deprecado; `ADR-008` sellado `implementado`.
+
 ---
 
 ## 10. Fuera del incremento actual
@@ -141,6 +176,7 @@ El incremento se construye en 3 mini-sprints:
 - Loop de Issues `MSx`, bloque `Prompt Copy/Paste para Jules` y Plan B `run:ingeniero` (`Sprint 009`).
 - Iteración remota de PDR/ADR vía `run:arquitecto` y cierre remoto `O5` (`Sprint 010`).
 - `systemd --user` timers, integración con `install.sh`, notificaciones push ligeras e identidad bot separada (`Sprint 009`/`011`).
+- **Cambio de producto (`Sprint 009`):** con Jules en solo lectura (2026-11-11) y apagado (2026-12-31), el **PDR funcional `pdr-workflow-remoto.md` debe actualizarse** (Plan A deprecado, Plan B primario). Acción de `@Arquitecto`, fuera de `ADR-008`.
 
 ---
 
@@ -149,3 +185,5 @@ El incremento se construye en 3 mini-sprints:
 - **2026-12-04 — `Arquitecto`**: inicialización de `ADR-008` tras aprobar `PDR-008` `v1` (con `I1`–`I8` y `M1`–`M5` integrados); estado `en implementación`.
 - **2026-12-06 — `Revisor Técnico`**: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`2` archivos nuevos; `133/133` lib, `43/43`, `39/39`, `38/38`; `worktree == index`; `0` untracked). Recomendaciones no bloqueantes para `MS2`/`MS3`: parseo de config atómico y directiva `comment-only` en el prompt. `ADR-008` permanece `en implementación` (pendientes MS2–MS3).
 - **2026-12-06 — `Revisor Técnico`**: primer dictamen de **MS2** en `REQUIERE AJUSTES` (C1: parseo TSV con `IFS=$'\t'` colapsaba campos vacíos; C2: fail-open de `git diff`). Tras corrección, re-auditoría `APROBADO para merge` (`230/230`, `43/43`, `39/39`, `38/38`; `worktree == index`; `0` untracked) y certificación `## 3.2`: parseo US (`0x1f`) + `@base64`, diff fail-closed, últimos `N` comentarios por registro, directiva `comment-only`. `ADR-008` permanece `en implementación` (pendiente MS3).
+- **2026-12-06 — `Revisor Técnico`**: certificación **parcial** de `## 3.3` (**MS3**) sobre evidencia estática del spike real: `opencode` headless restringido, `--dry-run` sin efectos, `--once --strict` con `state:approved` (corrida 2; corrida 1 falló cerrada por veredicto inválido transitorio) e idempotencia sin duplicado; `230/43/39/38` en verde; `0` cambios de código. **Certificación parcial:** `M4` (cuota y decisión Plan A/B) aún pendiente en ese momento.
+- **2026-12-06 — `Revisor Técnico`**: registro de **`M4`** con datos aportados por el autor (100 tareas/día, 15 concurrentes, ventana móvil 24 h) y contexto de cierre de Jules (solo lectura 2026-11-11, apagado 2026-12-31, unificación en Antigravity). **Decisión: Plan B (`run:ingeniero`) primario**, Plan A (Jules) deprecado. `§7` completo (`MS3 [x]`, 4 suites `[x]`) y **`ADR-008` sellado en `implementado`**. `git rm` de `pdr-008-ms1.md` queda a cargo del humano en el commit de cierre.
