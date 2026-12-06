@@ -73,6 +73,7 @@ Additional symlink targets outside the catalog can be added with `--custom-dir <
 
 - `install.sh` — Dependency-free Bash `5+` installer, TUI, status diagnostics, and uninstaller.
 - `skills/` — Self-contained skill packages (`SKILL.md`, `assets/`, and `references/`).
+- `remote/` — GitHub-first remote runner for the triad: `lib.sh` (pure contract library) and `poller.sh` (one-shot engine).
 - `docs/sprints/` — Sprint PDRs and incremental ADRs documenting repository evolution.
 - `tests/` — Automated validation scripts and isolated sociable test suites.
 - `LICENSE` — Apache License 2.0 text.
@@ -80,6 +81,7 @@ Additional symlink targets outside the catalog can be added with `--custom-dir <
 ## Validation
 
 ```bash
+./tests/test_remote_poller.sh
 ./tests/validate_skills.sh
 ./tests/test_validate_skills.sh
 ./tests/test_triad_skills.sh

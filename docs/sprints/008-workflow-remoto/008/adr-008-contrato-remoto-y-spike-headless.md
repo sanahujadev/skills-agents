@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-008 |
 | **Título** | Contrato Remoto GitHub-first y Spike Headless Mínimo |
-| **Estado** | `en implementación — MS1 registrado; pendiente MS2–MS3` |
+| **Estado** | `en implementación — MS1–MS2 registrados; pendiente MS3` |
 | **Fecha** | 2026-12-04 |
 | **PDR de origen** | [`pdr-008-contrato-remoto-y-spike-headless.md`](pdr-008-contrato-remoto-y-spike-headless.md), aprobado tras revisión `v1` |
 | **Decisiones relacionadas** | [`../pdr-workflow-remoto.md`](../pdr-workflow-remoto.md) (`v3`, `aprobado limpio`); [`../../001-profesionalizacion/007/adr-007-rutas-globales-antigravity.md`](../../001-profesionalizacion/007/adr-007-rutas-globales-antigravity.md), sin cambios |
@@ -50,6 +50,25 @@ El incremento se construye en 3 mini-sprints:
 
 **Estado tras MS1:** librería de contrato lista y certificada; pendientes `MS2` (motor `remote/poller.sh` + `README.md`) y `MS3` (spike headless + cuota Jules). `ADR-008` permanece `en implementación`.
 
+### 3.2. MS2 — Motor `remote/poller.sh`, tests de frontera/inyección y `README.md` (2026-12-06)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` en re-auditoría del `git diff --cached` de MS2 (`4` archivos: `README.md`, `remote/lib.sh`, `remote/poller.sh` y `tests/test_remote_poller.sh`). Evidencia determinista del reporte de `@Ingeniero`, validada estáticamente (sin ejecutar suites ni builds).
+
+**3.2.1 Construido:**
+
+- `remote/poller.sh` (`467` líneas, `100755`): runner `--once`/`--dry-run`/`--strict`/`--config`/`--help`; preflight de entorno (`gh`/`git`/`flock`/`timeout`/`base64`, config atómica, `REVIEWER_CMD`, resolución de skill, `gh auth`); `flock -n`; `gh --jq --limit`; clon aislado con assert `FETCH_HEAD == HEAD_BEFORE`; fail-closed en clone/fetch/base/diff; revalidación `HEAD_AFTER`; ejecución headless con `env -u GH_TOKEN -u GITHUB_TOKEN -u GH_HOST`, `GH_CONFIG_DIR` vacío, `timeout` y prompt por `stdin` (sin `eval`/`bash -c`); parseo de metadata con separador US (`0x1f`) + `@base64` (campos vacíos y tabs/newlines preservados); últimos `N` comentarios por registro US; idempotencia y transición única de labels; `--strict` → `3`.
+- `remote/lib.sh`: config atómica (`locals → globals`), trim previo a comillas, `remote_extract_verdict_file` y directiva `comment-only`/no-write en `remote_build_pr_prompt`.
+- `tests/test_remote_poller.sh` (`1365` líneas, `100755`): `230` tests `GIVEN/WHEN/THEN/WHY` con dobles de frontera `gh`/`REVIEWER_CMD`, bare repo offline, inyección/mínimo privilegio, dry-run sin efectos, body/título vacíos, tabs en body, últimos `N` comentarios, fail-closed de diff (`C2`), clone/fetch/base, concurrencia, idempotencia, conflictos, timeout, `--strict` y lock.
+- `README.md`: `remote/` en *Repository Layout* y `./tests/test_remote_poller.sh` en *Validation*.
+
+**3.2.2 Cobertura y evidencia (auditada estáticamente):**
+
+- Reporte de `@Ingeniero`: `bash -n` OK; `./tests/test_remote_poller.sh` `230/230`; `validate_skills.sh` `3` paquetes; `test_validate_skills.sh` `43/43`; `test_triad_skills.sh` `39/39`; `test_install.sh` `38/38`; suite desde `/tmp` verde; `0` fallos.
+- Verificación cruzada estática: `226` invocaciones `assert_*` + `4` incrementos manuales = `230` tests; `worktree == index`; `0` *untracked*; `.minisprints/` ignorado; `remote/poller.sh` y test `100755`; `docs/sprints/**`/`skills/**`/`install.sh` intactos. Re-auditoría: `C1` (parseo US + `@base64`) y `C2` (fail-closed de `git diff`) corregidos y cubiertos; `I1`–`I5`/`M1`–`M7` del review de orden integrados.
+- Observación no bloqueante para `MS3`: el carácter US (`0x1f`) inyectable en un body de comentario podría alterar el slice de últimos `N` comentarios (solo contexto); blindaje opcional con base64 por body.
+
+**Estado tras MS2:** runner y librería listos y certificados; pendiente `MS3` (spike headless real + cuota Jules) y el cierre manual/local del sprint. `ADR-008` permanece `en implementación`.
+
 ---
 
 ## 4. Motivo y alternativas descartadas
@@ -79,16 +98,16 @@ El incremento se construye en 3 mini-sprints:
 | Módulo | Tipo de cambio |
 |---|---|
 | `remote/lib.sh` | Implementado (`MS1`) — librería pura de contrato y seguridad |
-| `remote/poller.sh` | Pendiente (`MS2`) — runner `--once`/`--dry-run`/`--strict` |
-| `tests/test_remote_poller.sh` | Implementado (`MS1`, `133` tests) — suite sociable `GIVEN/WHEN/THEN/WHY`; ampliación en `MS2` |
-| `README.md` | Pendiente (`MS2`) — `Repository Layout` y `Validation` |
+| `remote/poller.sh` | Implementado (`MS2`) — runner `--once`/`--dry-run`/`--strict` |
+| `tests/test_remote_poller.sh` | Implementado (`MS1`–`MS2`, `230` tests) — suite sociable `GIVEN/WHEN/THEN/WHY` |
+| `README.md` | Implementado (`MS2`) — `Repository Layout` y `Validation` |
 
 ---
 
 ## 7. Criterio de implementación completa
 
 - [x] `MS1`: `remote/lib.sh` y suite sociable inicial en `tests/test_remote_poller.sh` verificados en verde.
-- [ ] `MS2`: `remote/poller.sh`, pruebas con dobles de frontera + test de inyección y `README.md` verificados en verde.
+- [x] `MS2`: `remote/poller.sh`, pruebas con dobles de frontera + test de inyección y `README.md` verificados en verde.
 - [ ] `MS3`: spike real `--once` completado sobre PR de prueba con `opencode` headless y cuota real Google AI Pro / Jules medida y documentada en `§3.3`.
 - [ ] Las 4 suites previas del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`) permanecen en verde sin regresiones.
 
@@ -99,7 +118,7 @@ El incremento se construye en 3 mini-sprints:
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
 | MS1 | Librería pura `remote/lib.sh` + suite sociable inicial `tests/test_remote_poller.sh` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
-| MS2 | Motor `remote/poller.sh` + tests de frontera/inyección + `README.md` | Pendiente de implementación y registro |
+| MS2 | Motor `remote/poller.sh` + tests de frontera/inyección + `README.md` | Implementado; auditado `APROBADO para merge` (re-auditoría); registrado en `## 3.2` |
 | MS3 | Spike real `--once` (`opencode` headless) + medición empírica cuota Jules | Pendiente de implementación y registro |
 
 ---
@@ -109,6 +128,10 @@ El incremento se construye en 3 mini-sprints:
 **MS1 (registrado):**
 
 - Librería pura `remote/lib.sh` con contrato de configuración segura, validación de labels, extracción determinista de `VERDICT:`, idempotencia, truncado UTF-8-safe, resolución de la skill `arquitecto-revisor` y ensamblado de prompt con frontera de confianza; suite sociable `tests/test_remote_poller.sh` (`133` tests `GIVEN/WHEN/THEN/WHY`).
+
+**MS2 (registrado):**
+
+- Motor `remote/poller.sh` GitHub-first con aislamiento, `flock`, `gh --jq`, mínimo privilegio, assert `FETCH_HEAD`, fail-closed de diff, idempotencia y transiciones de labels; parseo robusto (US + `@base64`) de metadata con campos vacíos; `230` tests sociables; `README.md` actualizado.
 
 ---
 
@@ -125,3 +148,4 @@ El incremento se construye en 3 mini-sprints:
 
 - **2026-12-04 — `Arquitecto`**: inicialización de `ADR-008` tras aprobar `PDR-008` `v1` (con `I1`–`I8` y `M1`–`M5` integrados); estado `en implementación`.
 - **2026-12-06 — `Revisor Técnico`**: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`2` archivos nuevos; `133/133` lib, `43/43`, `39/39`, `38/38`; `worktree == index`; `0` untracked). Recomendaciones no bloqueantes para `MS2`/`MS3`: parseo de config atómico y directiva `comment-only` en el prompt. `ADR-008` permanece `en implementación` (pendientes MS2–MS3).
+- **2026-12-06 — `Revisor Técnico`**: primer dictamen de **MS2** en `REQUIERE AJUSTES` (C1: parseo TSV con `IFS=$'\t'` colapsaba campos vacíos; C2: fail-open de `git diff`). Tras corrección, re-auditoría `APROBADO para merge` (`230/230`, `43/43`, `39/39`, `38/38`; `worktree == index`; `0` untracked) y certificación `## 3.2`: parseo US (`0x1f`) + `@base64`, diff fail-closed, últimos `N` comentarios por registro, directiva `comment-only`. `ADR-008` permanece `en implementación` (pendiente MS3).
