@@ -1,9 +1,9 @@
 # PDR Funcional — Flujo de Trabajo Remoto Asíncrono (GitHub-first)
 
 > **Tipo de documento:** PDR Funcional / Producto (vivo, iterativo, no técnico)
-> **Estado:** `borrador v4` — actualizado tras cierre de `ADR-008` (`implementado`, `bdbeb09`); pendiente auditoría de `@Revisor Técnico` junto a `PDR-009`
+> **Estado:** `aprobado limpio` — auditado por `@Revisor Técnico` (`.minisprints/pdr-009-review.md`, Re-auditoría `v4.1`, `M-a` aplicado)
 > **Fecha de creación:** 2026-12-04
-> **Última actualización:** 2026-12-06
+> **Última actualización:** 2026-12-07
 > **Cliente / Product Owner:** `zitrojj` (`sanahujadev` en GitHub)
 > **Facilitador:** `Arquitecto`
 
@@ -62,7 +62,7 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
   - `@Arquitecto` (`arquitecto-sprint`), `@Revisor Técnico` (`arquitecto-revisor`) y `@Ingeniero` (`ingeniero-sprint`) se ejecutan en modo desatendido de un solo turno en la PC personal del autor, mediante ejecutores configurables e intercambiables (sin acoplar el contrato funcional a un CLI o modelo específico).
   - **Human-in-the-Loop (`sanahujadev`):** único operador que decide arquitectura/producto, coloca labels `run:*` y realiza el merge de PRs desde GitHub.
 - **[RF-02] Ejecutor intercambiable para `@Ingeniero` sobre contrato único `Issue MSx → PR`:**
-  - **Plan B (primario tras `ADR-008` `M4` — `run:ingeniero` local):** `@Ingeniero` se ejecuta de forma desatendida en la PC personal al activarse el label `run:ingeniero`, operando sobre un clon aislado para crear/actualizar la rama del `MSx`, ejecutar las suites y publicar el PR con tabla de evidencia determinista, 100% operable desde GitHub web.
+  - **Plan B (primario tras `ADR-008` `M4` — `run:ingeniero` local):** `@Ingeniero` se ejecuta de forma desatendida en la PC personal al activarse el label `run:ingeniero`, operando sobre un clon aislado para implementar y probar el `MSx`; el sistema (`poller.sh`) valida la frontera y publica la rama y el PR con tabla de evidencia determinista en nombre de `@Ingeniero`, 100% operable desde GitHub web.
   - **Plan A (deprecado — Jules):** descartado para ejecución activa tras `ADR-008` `M4` (cierre anunciado: solo lectura `2026-11-11`, apagado `2026-12-31`, reportado por el autor). El contrato `Issue MSx → PR` se mantiene agnóstico al ejecutor para admitir futuros ejecutores cloud o locales sin rediseñar el flujo.
 - **[RF-03] Honestidad de disponibilidad:** si la PC personal está apagada o sin conexión, las activaciones `run:*` permanecen pendientes en GitHub sin pérdida ni corrupción de estado hasta que la PC vuelva a estar en línea.
 
@@ -83,7 +83,7 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
   - **Evidencia determinista en PR:** todo PR abierto o actualizado por `@Ingeniero` debe incluir una tabla de evidencia verificable (comando exacto, exit code, resumen cuantitativo de pruebas/checks y fecha/turno) para que `@Revisor Técnico` audite estáticamente sin ejecutar suites. Todo PR sin tests sociables o sin evidencia determinista es rechazado (`REQUIERE AJUSTES`).
 - **[RF-08] Handover de vuelta en `REQUIERE AJUSTES`:** ante `REQUIERE AJUSTES`, `@Revisor Técnico` comenta el PR con el dictamen y un bloque corto autocontenido de correcciones que `run:ingeniero` consume al reactivarse sobre la misma rama del PR.
 - **[RF-09] Extensión remota de `@Revisor Técnico` y certificación de `ADR-<NNN>` en `APROBADO para merge`:**
-  - Como extensión explícita del contrato remoto de `arquitecto-revisor` (sin alterar su versión local sobre `git diff --cached`), al dictaminar `APROBADO para merge` sobre un PR de mini-sprint, `@Revisor Técnico` certifica `## 3.X` (y actualiza `Estado` / cierre si corresponde) en `adr-<NNN>.md` y publica ese commit en **la misma rama del PR**, dejando el comentario de aprobación y el `head_sha` certificado.
+  - Como extensión explícita del contrato remoto de `arquitecto-revisor` (sin alterar su versión local sobre `git diff --cached`), al dictaminar `APROBADO para merge` sobre un PR de mini-sprint, `@Revisor Técnico` certifica `## 3.X` (y actualiza `Estado` / cierre si corresponde) en `adr-<NNN>.md` dentro del clon aislado; **el sistema (`poller.sh`) valida la frontera de escritura y publica ese commit en la misma rama del PR en nombre de `@Revisor Técnico`** (el agente revisor nunca recibe credenciales GitHub ni ejecuta `git push`), dejando el comentario de aprobación y el `head_sha` certificado.
   - Esa publicación del ADR es la **última escritura permitida** sobre la rama; antes del `Squash & Merge` humano debe verificarse que el `head_sha` de la rama no haya sido modificado por pushes posteriores.
 
 ### 3.5 Activación, STOP y Frontera de Confianza
@@ -131,7 +131,7 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
 - [x] Desde **GitHub web**, el autor activa un turno con un label `run:*`, verifica el resultado publicado y confirma que el label fue retirado sin disparar pasos posteriores (`ADR-008`, spike `MS3`).
 - [ ] Un mini-sprint `MSx` se coordina en un Issue independiente con orden ejecutable autocontenida (contrato `ingeniero-sprint` explícito) tanto en `GO` limpio como en `GO con ajustes`.
 - [ ] Bajo **Plan B (`run:ingeniero` primario)**, el `MSx` se completa en **≤ 2 corridas por `MSx`** y el PR entrega tabla de evidencia determinista completa sobre una rama aislada.
-- [ ] Tras `APROBADO para merge`, `@Revisor Técnico` publica `ADR-<NNN>` (`## 3.X`) en la misma rama del PR con `head_sha` verificado y el `Squash & Merge` humano deja exactamente 1 commit MSX limpio en `main`.
+- [ ] Tras `APROBADO para merge`, el sistema publica en nombre de `@Revisor Técnico` la certificación `ADR-<NNN>` (`## 3.X`) en la misma rama del PR con `head_sha` verificado y el `Squash & Merge` humano deja exactamente 1 commit MSX limpio en `main`.
 - [ ] Un PDR/ADR puede iterarse remotamente mediante Issue + PR en `docs/sprints/` sin `push` directo a `main`.
 - [ ] La operación remota nunca altera ni interfiere con el directorio de trabajo local interactivo ni con `.minisprints/`, y el flujo local conserva el 100% de su comportamiento actual.
 
@@ -156,7 +156,7 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
 
 - [x] **Validación empírica de cuota Google AI Pro / Jules (`M4`):** resuelta en `ADR-008` `§3.3.3` (100 tareas/día, 15 concurrentes, ventana móvil 24 h; cierre anunciado de Jules solo lectura `2026-11-11` / apagado `2026-12-31` reportado por el autor). Decisión: **Plan B (`run:ingeniero`) primario**, Plan A (Jules) deprecado.
 - [x] **Ejecución desatendida y política de errores/timeouts:** resuelta en `ADR-008` (`opencode` headless restringido con `env -u`, `timeout`, `stdin`, fail-closed a `state:blocked`). Queda como mejora para `Sprint 009` endurecer la tasa de `VERDICT:` válido tras el fallo transitorio de la corrida 1.
-- [x] **Presupuesto de contexto al leer hilos de GitHub:** resuelto en `ADR-008` (`REMOTE_MAX_COMMENTS=10`, `REMOTE_MAX_DIFF_LINES=400`, truncado UTF-8-safe por líneas).
+- [x] **Presupuesto de contexto al leer hilos de GitHub:** resuelto en `ADR-008` mediante ventana acotada de últimos comentarios relevantes y truncado seguro de diffs por líneas (detalles de parámetros en los PDR técnicos).
 - [ ] **Aviso ligero al móvil en v1:** definir si conviene incorporar un aviso mínimo sin estado desde `Sprint 009` o mantenerlo en `Sprint 011`.
 
 ---
@@ -168,3 +168,5 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
 - **2026-12-04 — v3 (`Arquitecto`)**: integración completa de condiciones `I1`–`I7` y observaciones menores `M1`–`M5` del dictamen `.minisprints/pdr-workflow-remoto-review.md`: se añade ejecutor intercambiable de `@Ingeniero` (Plan A Jules / Plan B `run:ingeniero` local) y criterios de conmutación; se separan superficies y métrica norte (GitHub web vs móvil); se fija presupuesto máximo de 2 corridas Jules por `MSx`, contrato `ingeniero-sprint` inlinado y evidencia determinista obligatoria en PR; se eleva `Squash & Merge` + `head_sha` verificado a invariante duro; se declara la frontera de confianza (comentarios = datos no confiables) y extensión remota de `arquitecto-revisor`; se purgan detalles técnicos hacia el PDR Técnico del Sprint `008`; y se incorporan umbrales medibles al kill criterion.
 - **2026-12-04 — v3 (`Revisor Técnico`)**: `Aprobado limpio` (`.minisprints/pdr-workflow-remoto-review.md`, sección *Re-auditoría v3*). Luz verde para abrir el PDR Técnico del Sprint `008`.
 - **2026-12-06 — v4 (`Arquitecto`)**: actualización tras cierre de `ADR-008` (`implementado`, `bdbeb09`): Sprint `008` marcado `implementado`, criterios `§6`/`§8` actualizados, **Plan B (`run:ingeniero` local)** promovido a ejecutor primario y **Plan A (Jules)** deprecado (conforme a `M4` en `ADR-008` `§3.3.3`), superficie unificada en GitHub web/App y alcance de `Sprint 009` realineado al loop completo con `run:ingeniero` + certificación de `ADR-<NNN>`.
+- **2026-12-07 — v4.1 (`Arquitecto`)**: integración de observaciones `I1`, `I2` y `M1` de `.minisprints/pdr-009-review.md`: reformulación de `RF-09` (el sistema `poller.sh` valida y publica el commit del ADR en nombre de `@Revisor Técnico`, sin dar `push` al agente), alineación del techo máximo de 2 corridas (`RF-07`) con `PDR-009` `v1` (`1..2`), y purga de nombres de claves técnicas en `§8`.
+- **2026-12-07 — v4.1 (`Revisor Técnico` + `Arquitecto`)**: `Aprobado limpio` (`.minisprints/pdr-009-review.md`, Re-auditoría); ajuste editorial `M-a` aplicado en `§6` y `RF-02`.
