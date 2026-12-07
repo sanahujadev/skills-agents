@@ -438,6 +438,166 @@ run_reviewer_with_retry() {
   return 1
 }
 
+# git_safe <repo_dir> <args...>
+# Post-agent local git commands with hooks/fsmonitor/autocrlf neutralized. No
+# protocol.file.allow ban here (C1/I2): clone/fetch and the trusted push keep working
+# against local bare repos used by offline tests.
+git_safe() {
+  local repo_dir="$1"
+  shift
+  git -C "$repo_dir" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.autocrlf=false "$@"
+}
+
+# git_snapshot_integrity <repo_dir> <snapshot_file>
+git_snapshot_integrity() {
+  local repo_dir="$1"
+  local snapshot_file="$2"
+  {
+    if [[ -f "$repo_dir/.git/config" ]]; then
+      printf 'config %s\n' "$(sha256sum -- "$repo_dir/.git/config" | awk '{ print $1 }')"
+    else
+      printf 'config ABSENT\n'
+    fi
+    if [[ -f "$repo_dir/.gitattributes" ]]; then
+      printf 'gitattributes %s\n' "$(sha256sum -- "$repo_dir/.gitattributes" | awk '{ print $1 }')"
+    else
+      printf 'gitattributes ABSENT\n'
+    fi
+    if [[ -d "$repo_dir/.git/hooks" ]]; then
+      local f rel
+      while IFS= read -r f; do
+        rel="${f#"$repo_dir/.git/hooks/"}"
+        if [[ -L "$f" ]]; then
+          printf 'hook %s LINK:%s\n' "$rel" "$(readlink -- "$f")"
+        elif [[ -f "$f" ]]; then
+          printf 'hook %s %s\n' "$rel" "$(sha256sum -- "$f" | awk '{ print $1 }')"
+        fi
+      done < <(find "$repo_dir/.git/hooks" -mindepth 1 -maxdepth 1 | LC_ALL=C sort)
+    fi
+  } >"$snapshot_file"
+}
+
+# git_verify_integrity <repo_dir> <snapshot_file>
+git_verify_integrity() {
+  local repo_dir="$1"
+  local snapshot_file="$2"
+  if [[ ! -f "$snapshot_file" ]]; then
+    return 1
+  fi
+  local tmp=""
+  tmp="$(mktemp "$TMP_WORK/integrity.XXXXXX")" || return 1
+  if ! git_snapshot_integrity "$repo_dir" "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if cmp -s -- "$snapshot_file" "$tmp"; then
+    rm -f "$tmp"
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# ensure_clean_clone <repo_slug> <clone_dir> <baseline_file>
+# Verifies the persistent .git baseline BEFORE any fetch/checkout of the PR head. On
+# tamper/missing baseline it discards and re-clones, so the subsequent fetch/checkout
+# always starts from a trusted default-branch clone (residual ordering condition).
+ensure_clean_clone() {
+  local repo_slug="$1"
+  local clone_dir="$2"
+  local baseline_file="$3"
+
+  if [[ -d "$clone_dir" ]]; then
+    if [[ ! -f "$baseline_file" ]] || ! git_verify_integrity "$clone_dir" "$baseline_file"; then
+      rm -rf "$clone_dir" "$baseline_file"
+    fi
+  fi
+
+  if [[ ! -d "$clone_dir" ]]; then
+    if ! gh repo clone "$repo_slug" "$clone_dir" >/dev/null 2>&1; then
+      return 1
+    fi
+    if ! git_snapshot_integrity "$clone_dir" "$baseline_file"; then
+      rm -rf "$clone_dir" "$baseline_file"
+      return 1
+    fi
+  fi
+
+  return 0
+}
+
+# capture_trusted_remote_url <repo_dir>
+capture_trusted_remote_url() {
+  local repo_dir="$1"
+  local url=""
+  url="$(git_safe "$repo_dir" config --get remote.origin.url 2>/dev/null)" || url=""
+  if [[ -z "$url" ]]; then
+    return 1
+  fi
+  printf '%s\n' "$url"
+}
+
+# git_push_trusted <repo_dir> <trusted_url> <refspec>
+# Conditional protocol.file.allow ban by scheme (C1/M-b): ban for network remotes, allow
+# local/file:// remotes used by offline tests. gh credential helper only for https.
+git_push_trusted() {
+  local repo_dir="$1"
+  local trusted_url="$2"
+  local refspec="$3"
+  local lower="${trusted_url,,}"
+  local -a extra=()
+  case "$lower" in
+    https://*)
+      extra+=(-c "protocol.file.allow=never" -c "credential.helper=!gh auth git-credential")
+      ;;
+    http://*|ssh://*|git@*)
+      extra+=(-c "protocol.file.allow=never")
+      ;;
+    *)
+      :
+      ;;
+  esac
+  git -C "$repo_dir" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.autocrlf=false \
+    "${extra[@]}" push --no-verify "$trusted_url" "$refspec"
+}
+
+# strip_adr_block <text>
+strip_adr_block() {
+  local text="$1"
+  printf '%s\n' "$text" | awk '
+    /^<<<ADR_CONTENT_START>>>$/ { skip = 1; next }
+    /^<<<ADR_CONTENT_END>>>$/ { skip = 0; next }
+    skip != 1 { print }
+  '
+}
+
+# only_adr_modified <repo_dir> <adr_path>
+# True only if the worktree/index has exactly one modified entry for adr_path and no
+# other changes, untracked files or renames (M2).
+only_adr_modified() {
+  local repo_dir="$1"
+  local adr_path="$2"
+  local -a entries=()
+  mapfile -d '' -t entries < <(git_safe "$repo_dir" status --porcelain -z 2>/dev/null)
+  local i=0 count=0 ok=1
+  while (( i < ${#entries[@]} )); do
+    local rec="${entries[$i]}"
+    local xy="${rec:0:2}"
+    local path="${rec:3}"
+    if [[ "$xy" == *R* || "$xy" == *C* ]]; then
+      i=$((i + 1))
+      ok=0
+    fi
+    if [[ "$path" == "$adr_path" && "$xy" == *M* ]]; then
+      count=$((count + 1))
+    else
+      ok=0
+    fi
+    i=$((i + 1))
+  done
+  [[ "$ok" -eq 1 && "$count" -eq 1 ]]
+}
+
 process_pr() {
   local repo_slug="$1"
   local pr_number="$2"
@@ -491,11 +651,16 @@ process_pr() {
   fi
 
   local clone_dir="$DATA_DIR/repos/${repo_slug//\//__}"
-  if [[ ! -d "$clone_dir" ]]; then
-    if ! gh repo clone "$repo_slug" "$clone_dir" >/dev/null 2>&1; then
-      publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo clonar el repositorio" "gh repo clone fallo" "run:revisor,state:running"
-      return 0
-    fi
+  local baseline_file="$DATA_DIR/repos/${repo_slug//\//__}.integrity.sha256"
+  if ! ensure_clean_clone "$repo_slug" "$clone_dir" "$baseline_file"; then
+    publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo clonar/verificar el repositorio" "ensure_clean_clone fallo" "run:revisor,state:running"
+    return 0
+  fi
+
+  local trusted_url=""
+  if ! trusted_url="$(capture_trusted_remote_url "$clone_dir")"; then
+    publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo capturar TRUSTED_REMOTE_URL" "remote.origin.url vacio" "run:revisor,state:running"
+    return 0
   fi
 
   if ! git -C "$clone_dir" fetch --force origin "pull/${pr_number}/head" >/dev/null 2>&1; then
@@ -518,14 +683,14 @@ process_pr() {
 
   local pr_meta=""
   local meta_rc=0
-  pr_meta="$(gh pr view "$pr_number" --repo "$repo_slug" --json title,body,baseRefName --jq '[.title, .body, .baseRefName] | map(@base64) | join("\u001f")' 2>/dev/null)" || meta_rc=$?
+  pr_meta="$(gh pr view "$pr_number" --repo "$repo_slug" --json title,body,baseRefName,headRefName,isCrossRepository --jq '[((.title // "") | @base64), ((.body // "") | @base64), ((.baseRefName // "") | @base64), ((.headRefName // "") | @base64), (if .isCrossRepository then "true" else "false" end)] | join("\u001f")' 2>/dev/null)" || meta_rc=$?
   if [[ "$meta_rc" -ne 0 ]]; then
     publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo leer metadata del PR" "gh pr view fallo" "run:revisor,state:running"
     return 0
   fi
-  local t64="" b64="" base64_field=""
-  IFS=$'\x1f' read -r t64 b64 base64_field <<<"$pr_meta" || true
-  local pr_title="" pr_body="" base_ref=""
+  local t64="" b64="" base64_field="" head64="" cross_flag=""
+  IFS=$'\x1f' read -r t64 b64 base64_field head64 cross_flag <<<"$pr_meta" || true
+  local pr_title="" pr_body="" base_ref="" pr_head_ref="" is_cross=""
   pr_title="$(printf '%s' "$t64" | base64 -d 2>/dev/null)" || {
     publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo decodificar el titulo" "base64 fallo" "run:revisor,state:running"
     return 0
@@ -538,6 +703,42 @@ process_pr() {
     publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo decodificar la base" "base64 fallo" "run:revisor,state:running"
     return 0
   }
+  pr_head_ref="$(printf '%s' "$head64" | base64 -d 2>/dev/null)" || {
+    publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo decodificar headRefName" "base64 fallo" "run:revisor,state:running"
+    return 0
+  }
+  is_cross="$cross_flag"
+
+  local adr_count=0 adr_raw="" adr_path="" adrline
+  while IFS= read -r adrline; do
+    if [[ "$adrline" =~ ^[[:space:]]*ADR:[[:space:]]*(.+)[[:space:]]*$ ]]; then
+      adr_count=$((adr_count + 1))
+      adr_raw="${BASH_REMATCH[1]}"
+      adr_raw="${adr_raw#"${adr_raw%%[![:space:]]*}"}"
+      adr_raw="${adr_raw%"${adr_raw##*[![:space:]]}"}"
+    fi
+  done <<<"$pr_body"
+
+  if [[ "$adr_count" -gt 1 ]]; then
+    publish_blocked "$repo_slug" "$pr_number" "$head_before" "Declaracion ADR ambigua" "el body contiene mas de una linea ADR:" "run:revisor,state:running"
+    return 0
+  fi
+  if [[ "$adr_count" -eq 1 ]]; then
+    # M-c: PRs from forks (isCrossRepository=true) are out of scope for ADR certification;
+    # the poller only pushes to the same-repo origin, never to a fork.
+    if [[ "$is_cross" == "true" ]]; then
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "PR cross-repository no soportado para certificacion ADR" "isCrossRepository=true" "run:revisor,state:running"
+      return 0
+    fi
+    if ! adr_path="$(remote_validate_adr_path "$clone_dir" "$adr_raw")"; then
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "Ruta ADR invalida" "remote_validate_adr_path fallo" "run:revisor,state:running"
+      return 0
+    fi
+    if [[ -z "$pr_head_ref" ]]; then
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "headRefName vacio" "no se puede pushear la certificacion" "run:revisor,state:running"
+      return 0
+    fi
+  fi
 
   if ! git -C "$clone_dir" fetch --force origin "$base_ref" >/dev/null 2>&1; then
     publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo obtener la base $base_ref" "git fetch base fallo" "run:revisor,state:running"
@@ -563,14 +764,42 @@ process_pr() {
   local comments_text=""
   comments_text="$(cat -- "$context_comments_file")"
 
-  if ! remote_build_pr_prompt "$REVISOR_SKILL_MD" "$repo_slug" "$pr_number" "$head_before" "$pr_title" "$pr_body" "$comments_text" "$diff_stat" "$diff_text" "$MAX_DIFF_LINES" >"$prompt_file"; then
+  local adr_current=""
+  if [[ -n "$adr_path" ]]; then
+    adr_current="$(cat -- "$clone_dir/$adr_path")" || {
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo leer el ADR actual" "cat fallo" "run:revisor,state:running"
+      return 0
+    }
+  fi
+
+  if ! remote_build_pr_prompt "$REVISOR_SKILL_MD" "$repo_slug" "$pr_number" "$head_before" "$pr_title" "$pr_body" "$comments_text" "$diff_stat" "$diff_text" "$MAX_DIFF_LINES" "$adr_path" "$adr_current" >"$prompt_file"; then
     publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo ensamblar el prompt" "remote_build_pr_prompt fallo" "run:revisor,state:running"
+    return 0
+  fi
+
+  local snap_file="$TMP_WORK/integrity.snapshot"
+  if ! git_snapshot_integrity "$clone_dir" "$snap_file"; then
+    publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo tomar snapshot de integridad" "git_snapshot_integrity fallo" "run:revisor,state:running"
     return 0
   fi
 
   local review_rc=0
   run_reviewer_with_retry pr "$clone_dir" "$prompt_file" "$out_file" "$err_file" || review_rc=$?
-  git -C "$clone_dir" clean -fdx >/dev/null 2>&1 || true
+
+  if ! git_verify_integrity "$clone_dir" "$snap_file"; then
+    rm -rf "$clone_dir" "$baseline_file"
+    publish_blocked "$repo_slug" "$pr_number" "$head_before" "Integridad .git alterada" "git_verify_integrity fallo" "run:revisor,state:running"
+    return 0
+  fi
+
+  local status_out=""
+  status_out="$(git_safe "$clone_dir" status --porcelain 2>/dev/null)" || status_out="?"
+  if [[ -n "$status_out" ]]; then
+    git_safe "$clone_dir" reset --hard "$head_before" >/dev/null 2>&1 || true
+    git_safe "$clone_dir" clean -fd >/dev/null 2>&1 || true
+    publish_blocked "$repo_slug" "$pr_number" "$head_before" "El revisor modifico el clon (read-only violado)" "git status no vacio" "run:revisor,state:running"
+    return 0
+  fi
 
   local head_after=""
   head_after="$(gh pr view "$pr_number" --repo "$repo_slug" --json headRefOid --jq '.headRefOid' 2>/dev/null)" || head_after=""
@@ -592,28 +821,138 @@ process_pr() {
 
   local verdict_state="$REVIEWER_VERDICT_STATE"
 
-  {
-    printf '### [Revisor Técnico] — Auditoría Remota\n\n'
-    printf 'PR #%s\n' "$pr_number"
-    printf 'head_sha: %s\n\n' "$head_before"
-    remote_sanitize_output "$(cat -- "$out_file")"
-    printf '\n\n'
-    remote_idempotency_marker "$pr_number" "$head_before" || true
-  } >"$comment_file"
+  if [[ "$verdict_state" == "state:approved" && -n "$adr_path" ]]; then
+    local adr_new_file="$TMP_WORK/adr_new"
+    if ! remote_extract_adr_content_file "$out_file" >"$adr_new_file"; then
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "Bloque ADR ausente, duplicado o vacio" "remote_extract_adr_content_file fallo" "run:revisor,state:running"
+      return 0
+    fi
+    if cmp -s -- "$adr_new_file" "$clone_dir/$adr_path"; then
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "El bloque ADR no introduce cambios" "certificacion vacia" "run:revisor,state:running"
+      return 0
+    fi
+    if ! cp -- "$adr_new_file" "$clone_dir/$adr_path"; then
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo escribir el ADR" "cp fallo" "run:revisor,state:running"
+      return 0
+    fi
+    if ! only_adr_modified "$clone_dir" "$adr_path"; then
+      git_safe "$clone_dir" checkout -- "$adr_path" >/dev/null 2>&1 || true
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "Cambios fuera del ADR en el clon" "status con entradas inesperadas" "run:revisor,state:running"
+      return 0
+    fi
+    local adr_diff_file="$TMP_WORK/adr_diff"
+    if ! git_safe "$clone_dir" diff -- "$adr_path" >"$adr_diff_file" 2>/dev/null; then
+      git_safe "$clone_dir" checkout -- "$adr_path" >/dev/null 2>&1 || true
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo calcular el diff del ADR" "git diff fallo" "run:revisor,state:running"
+      return 0
+    fi
+    if ! remote_scan_diff_secrets_file "$adr_diff_file"; then
+      git_safe "$clone_dir" checkout -- "$adr_path" >/dev/null 2>&1 || true
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "Secreto detectado en el ADR" "remote_scan_diff_secrets_file fallo" "run:revisor,state:running"
+      return 0
+    fi
+    if ! git_safe "$clone_dir" add -- "$adr_path"; then
+      git_safe "$clone_dir" checkout -- "$adr_path" >/dev/null 2>&1 || true
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo preparar el commit del ADR" "git add fallo" "run:revisor,state:running"
+      return 0
+    fi
+    local -a commit_extra=()
+    if [[ -z "$(git_safe "$clone_dir" config user.email 2>/dev/null)" || -z "$(git_safe "$clone_dir" config user.name 2>/dev/null)" ]]; then
+      commit_extra=(-c user.name=skills-agents-poller -c user.email=poller@localhost)
+    fi
+    if ! git_safe "$clone_dir" "${commit_extra[@]}" commit --no-verify -m "docs(adr): certify PR #$pr_number in $(basename -- "$adr_path")" >/dev/null 2>&1; then
+      git_safe "$clone_dir" reset --hard "$head_before" >/dev/null 2>&1 || true
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo commitear el ADR" "git commit fallo" "run:revisor,state:running"
+      return 0
+    fi
+    if ! git_push_trusted "$clone_dir" "$trusted_url" "HEAD:refs/heads/$pr_head_ref" >/dev/null 2>&1; then
+      git_safe "$clone_dir" reset --hard "$head_before" >/dev/null 2>&1 || true
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "Push rechazado (non-fast-forward o remoto)" "git_push_trusted fallo" "run:revisor,state:running"
+      return 0
+    fi
+    local certified_sha=""
+    certified_sha="$(git_safe "$clone_dir" rev-parse HEAD)" || certified_sha=""
+    if [[ -z "$certified_sha" ]]; then
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo obtener CERTIFIED_SHA" "git rev-parse fallo" "run:revisor,state:running"
+      return 0
+    fi
+    local stripped=""
+    stripped="$(strip_adr_block "$(remote_sanitize_output "$(cat -- "$out_file")")")"
+    {
+      printf '### [Revisor Técnico] — Auditoría Remota\n\n'
+      printf 'PR #%s\n' "$pr_number"
+      printf 'ADR certificado: %s\n' "$adr_path"
+      printf 'head_sha_before: %s\n' "$head_before"
+      printf 'certified_sha: %s\n\n' "$certified_sha"
+      printf 'Squash & Merge: verificar head_sha == %s antes de mergear.\n\n' "$certified_sha"
+      printf '%s\n\n' "$stripped"
+      remote_idempotency_marker "$pr_number" "$head_before" || true
+      remote_idempotency_marker "$pr_number" "$certified_sha" || true
+    } >"$comment_file"
 
-  if ! post_surface_comment pr "$repo_slug" "$pr_number" "$comment_file"; then
-    log "no se pudo publicar el dictamen en $repo_slug#$pr_number"
-    apply_surface_state pr "$repo_slug" "$pr_number" "state:blocked" "run:revisor,state:running" || log "no se pudo aplicar state:blocked en $repo_slug#$pr_number"
-    blocked_count=$((blocked_count + 1))
+    if ! post_surface_comment pr "$repo_slug" "$pr_number" "$comment_file"; then
+      log "no se pudo publicar el dictamen certificado en $repo_slug#$pr_number"
+      apply_surface_state pr "$repo_slug" "$pr_number" "state:blocked" "run:revisor,state:running" || log "no se pudo aplicar state:blocked en $repo_slug#$pr_number"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
+    if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:approved" "run:revisor,state:running,state:needs-changes,state:blocked"; then
+      log "dictamen publicado pero la transicion de labels fallo; $repo_slug#$pr_number queda en state:running"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
     return 0
   fi
 
-  if ! apply_surface_state pr "$repo_slug" "$pr_number" "$verdict_state" "run:revisor,state:running"; then
-    log "dictamen publicado pero la transicion de labels fallo; $repo_slug#$pr_number queda en state:running (recuperable como stale-running)"
-    blocked_count=$((blocked_count + 1))
+  if [[ "$verdict_state" == "state:approved" ]]; then
+    {
+      printf '### [Revisor Técnico] — Auditoría Remota\n\n'
+      printf 'PR #%s\n' "$pr_number"
+      printf 'head_sha: %s\n\n' "$head_before"
+      remote_sanitize_output "$(cat -- "$out_file")"
+      printf '\n\n'
+      remote_idempotency_marker "$pr_number" "$head_before" || true
+    } >"$comment_file"
+    if ! post_surface_comment pr "$repo_slug" "$pr_number" "$comment_file"; then
+      log "no se pudo publicar el dictamen en $repo_slug#$pr_number"
+      apply_surface_state pr "$repo_slug" "$pr_number" "state:blocked" "run:revisor,state:running" || log "no se pudo aplicar state:blocked en $repo_slug#$pr_number"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
+    if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:approved" "run:revisor,state:running,state:needs-changes,state:blocked"; then
+      log "dictamen publicado pero la transicion de labels fallo; $repo_slug#$pr_number queda en state:running"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
     return 0
   fi
 
+  if [[ "$verdict_state" == "state:needs-changes" ]]; then
+    git_safe "$clone_dir" reset --hard "$head_before" >/dev/null 2>&1 || true
+    git_safe "$clone_dir" clean -fd >/dev/null 2>&1 || true
+    {
+      printf '### [Revisor Técnico] — Auditoría Remota\n\n'
+      printf 'PR #%s\n' "$pr_number"
+      printf 'head_sha: %s\n\n' "$head_before"
+      remote_sanitize_output "$(cat -- "$out_file")"
+      printf '\n\n'
+      remote_idempotency_marker "$pr_number" "$head_before" || true
+    } >"$comment_file"
+    if ! post_surface_comment pr "$repo_slug" "$pr_number" "$comment_file"; then
+      log "no se pudo publicar el dictamen en $repo_slug#$pr_number"
+      apply_surface_state pr "$repo_slug" "$pr_number" "state:blocked" "run:revisor,state:running" || log "no se pudo aplicar state:blocked en $repo_slug#$pr_number"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
+    if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:needs-changes" "run:revisor,state:running,state:approved,state:blocked"; then
+      log "dictamen publicado pero la transicion de labels fallo; $repo_slug#$pr_number queda en state:running"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
+    return 0
+  fi
+
+  publish_blocked "$repo_slug" "$pr_number" "$head_before" "Veredicto invalido" "estado no reconocido" "run:revisor,state:running"
   return 0
 }
 

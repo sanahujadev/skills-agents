@@ -796,16 +796,20 @@ case "$group $action" in
       fi
       exit 0
     fi
-    if [[ "$joined" == *"--json title,body,baseRefName"* ]]; then
+    if [[ "$joined" == *"--json title,body,baseRefName,headRefName,isCrossRepository"* ]]; then
       log_call "pr view meta $*"
-      title=""; body=""; base=""
+      title=""; body=""; base=""; head=""; cross="false"
       if [[ -f "$state/title.txt" ]]; then title="$(cat "$state/title.txt")"; fi
       if [[ -f "$state/body.txt" ]]; then body="$(cat "$state/body.txt")"; fi
       if [[ -f "$state/base_ref.txt" ]]; then base="$(cat "$state/base_ref.txt")"; fi
-      printf '%s\x1f%s\x1f%s\n' \
+      if [[ -f "$state/head_ref.txt" ]]; then head="$(cat "$state/head_ref.txt")"; fi
+      if [[ -f "$state/is_cross_repository.txt" ]]; then cross="$(cat "$state/is_cross_repository.txt")"; fi
+      printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
         "$(printf '%s' "$title" | base64 -w0)" \
         "$(printf '%s' "$body" | base64 -w0)" \
-        "$(printf '%s' "$base" | base64 -w0)"
+        "$(printf '%s' "$base" | base64 -w0)" \
+        "$(printf '%s' "$head" | base64 -w0)" \
+        "$cross"
       exit 0
     fi
     log_call "pr view other $*"
@@ -885,6 +889,12 @@ if [[ -f "$count_file" ]]; then n="$(cat "$count_file")"; fi
 n=$((n + 1))
 printf '%s' "$n" >"$count_file"
 printf '%s\n' "$*" >>"$state/reviewer_runs.log"
+if [[ "${MOCK_MUTATE_GITCONFIG:-0}" == "1" ]]; then
+  printf '\n# tamper\n' >>.git/config 2>/dev/null || true
+fi
+if [[ "${MOCK_MUTATE_CLONE:-0}" == "1" ]]; then
+  printf 'mutated by reviewer\n' >mutated_by_reviewer.txt 2>/dev/null || true
+fi
 {
   printf 'GH_TOKEN=%s\n' "${GH_TOKEN-<unset>}"
   printf 'GITHUB_TOKEN=%s\n' "${GITHUB_TOKEN-<unset>}"
@@ -928,8 +938,10 @@ prepare_case() {
   export XDG_DATA_HOME="$CASE_DIR/xdg-data"
   export XDG_CONFIG_HOME="$CASE_DIR/xdg-config"
   export MOCK_GH_DIR="$CASE_DIR/gh"
-  unset MOCK_GH_AUTH_FAIL MOCK_GH_LIST_FAIL MOCK_GH_CLONE_FAIL MOCK_GH_API_USER_FAIL MOCK_GH_ISSUE_LIST_FAIL MOCK_VERDICT MOCK_REVIEWER_RC MOCK_REVIEWER_STDERR MOCK_RETRY_INVALID
+  unset MOCK_GH_AUTH_FAIL MOCK_GH_LIST_FAIL MOCK_GH_CLONE_FAIL MOCK_GH_API_USER_FAIL MOCK_GH_ISSUE_LIST_FAIL MOCK_VERDICT MOCK_REVIEWER_RC MOCK_REVIEWER_STDERR MOCK_RETRY_INVALID MOCK_MUTATE_CLONE MOCK_MUTATE_GITCONFIG
   printf 'main\n' >"$MOCK_GH_DIR/base_ref.txt"
+  printf 'feature\n' >"$MOCK_GH_DIR/head_ref.txt"
+  printf 'false\n' >"$MOCK_GH_DIR/is_cross_repository.txt"
   printf 'Test PR\n' >"$MOCK_GH_DIR/title.txt"
   printf 'PR body\n' >"$MOCK_GH_DIR/body.txt"
   : >"$MOCK_GH_DIR/comments.txt"
@@ -947,7 +959,9 @@ prepare_case() {
   git -C "$work" config user.name test
   git -C "$work" config commit.gpgsign false
   printf 'base\n' >"$work/base.txt"
-  git -C "$work" add base.txt
+  mkdir -p "$work/docs/sprints/008-workflow-remoto/009"
+  printf '# ADR current\n' >"$work/docs/sprints/008-workflow-remoto/009/adr-009-test.md"
+  git -C "$work" add base.txt docs/sprints/008-workflow-remoto/009/adr-009-test.md
   git -C "$work" commit -qm 'base'
   git -C "$work" branch -M main
   BASE_SHA="$(git -C "$work" rev-parse main)"
@@ -995,7 +1009,7 @@ write_conf() {
   {
     printf 'REMOTE_REPOS=owner/repo\n'
     [[ -n "$reviewer_cmd" ]] && printf 'REVIEWER_CMD=%s\n' "$reviewer_cmd"
-    printf 'AGENT_ENV_ALLOWLIST=MOCK_GH_DIR,MOCK_VERDICT,MOCK_REVIEWER_RC,MOCK_REVIEWER_STDERR,MOCK_RETRY_INVALID\n'
+    printf 'AGENT_ENV_ALLOWLIST=MOCK_GH_DIR,MOCK_VERDICT,MOCK_REVIEWER_RC,MOCK_REVIEWER_STDERR,MOCK_RETRY_INVALID,MOCK_MUTATE_CLONE,MOCK_MUTATE_GITCONFIG\n'
     printf 'TURN_TIMEOUT_SEC=30\n'
     printf 'MAX_COMMENTS_CONTEXT=5\n'
     printf 'MAX_DIFF_LINES=50\n'
@@ -2204,6 +2218,284 @@ assert_path_missing "ms2 issue skips pr no comment" "$MOCK_GH_DIR/issue_comment_
 unset MOCK_VERDICT
 
 # __MS2PART2__
+
+# ==========================================================================
+# MS3 (PDR-009) — controlled ADR certification
+# ==========================================================================
+
+ms3_adr_path="docs/sprints/008-workflow-remoto/009/adr-009-test.md"
+
+set_adr_body() {
+  printf 'Closes #1\nADR: %s\n' "$ms3_adr_path" >"$MOCK_GH_DIR/body.txt"
+}
+
+# GIVEN a PR with a valid ADR and a reviewer that emits the ADR block + APPROVED
+# WHEN the poller certifies
+# THEN it writes only the ADR, commits, pushes, and reports both markers
+# WHY N1 keeps the reviewer read-only and makes the poller the only writer
+prepare_case "ms3_certify"
+set_pr "$FEATURE_SHA" "run:revisor"
+set_adr_body
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT=$'Dictamen previo\n<<<ADR_CONTENT_START>>>\n# ADR certified\nnew line\n<<<ADR_CONTENT_END>>>\nVERDICT: APPROVED'
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 certify rc" 0
+certified_sha="$(git -C "$MOCK_GH_DIR/bare.git" rev-parse refs/heads/feature 2>/dev/null || true)"
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ -z "$certified_sha" || "$certified_sha" == "$FEATURE_SHA" ]]; then
+  _fail "ms3 certify pushed commit" "expected a new refs/heads/feature commit, got '$certified_sha'"
+fi
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$(git -C "$MOCK_GH_DIR/bare.git" rev-parse "refs/heads/feature^")" != "$FEATURE_SHA" ]]; then
+  _fail "ms3 certify parent" "certified commit must descend from HEAD_BEFORE"
+fi
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$(git -C "$MOCK_GH_DIR/bare.git" diff --name-only "$FEATURE_SHA" refs/heads/feature)" != "$ms3_adr_path" ]]; then
+  _fail "ms3 certify single file" "certification commit must touch only the ADR"
+fi
+git -C "$MOCK_GH_DIR/bare.git" show "refs/heads/feature:$ms3_adr_path" >"$TMP_DIR/ms3_adr_show" 2>/dev/null || true
+assert_path_contains "ms3 certify adr content" "$TMP_DIR/ms3_adr_show" "# ADR certified"
+assert_path_contains "ms3 certify comment adr" "$MOCK_GH_DIR/last_comment_body" "ADR certificado: $ms3_adr_path"
+assert_path_contains "ms3 certify comment certified" "$MOCK_GH_DIR/last_comment_body" "certified_sha: $certified_sha"
+assert_path_contains "ms3 certify marker before" "$MOCK_GH_DIR/last_comment_body" "<!-- remote-triad:pr=12:sha=$FEATURE_SHA -->"
+assert_path_contains "ms3 certify marker certified" "$MOCK_GH_DIR/last_comment_body" "<!-- remote-triad:pr=12:sha=$certified_sha -->"
+assert_path_not_contains "ms3 certify comment no block" "$MOCK_GH_DIR/last_comment_body" "<<<ADR_CONTENT_START>>>"
+assert_path_contains "ms3 certify keeps dictamen" "$MOCK_GH_DIR/last_comment_body" "Dictamen previo"
+assert_path_contains "ms3 certify label" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:approved"
+assert_path_contains "ms3 certify remove" "$MOCK_GH_DIR/edit_calls.log" "--remove-label run:revisor,state:running,state:needs-changes,state:blocked"
+git -C "$MOCK_GH_DIR/bare.git" log -1 --format=%B refs/heads/feature >"$TMP_DIR/ms3_commit_msg" 2>/dev/null || true
+assert_path_not_contains "ms3 certify no coauthor" "$TMP_DIR/ms3_commit_msg" "Co-Authored-By"
+unset MOCK_VERDICT
+
+# GIVEN a reviewer that mutates the clone
+# WHEN the poller checks read-only status
+# THEN it blocks without pushing
+# WHY N1 forbids the reviewer from writing the clone
+prepare_case "ms3_mutate_clone"
+set_pr "$FEATURE_SHA" "run:revisor"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: APPROVED"
+export MOCK_MUTATE_CLONE=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 mutate clone rc" 0
+assert_path_contains "ms3 mutate clone blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_not_contains "ms3 mutate clone no approval" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:approved"
+unset MOCK_VERDICT MOCK_MUTATE_CLONE
+
+# GIVEN a reviewer that tampers with .git/config
+# WHEN the poller verifies integrity
+# THEN it blocks, discards the clone+baseline, and does not push
+# WHY C2/I1 reject any post-agent .git mutation
+prepare_case "ms3_mutate_gitconfig"
+set_pr "$FEATURE_SHA" "run:revisor"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: APPROVED"
+export MOCK_MUTATE_GITCONFIG=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 mutate gitconfig rc" 0
+assert_path_contains "ms3 mutate gitconfig blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms3 mutate gitconfig discards clone" "$XDG_DATA_HOME/skills-agents-remote/repos/owner__repo"
+unset MOCK_VERDICT MOCK_MUTATE_GITCONFIG
+
+# GIVEN a cross-repository PR declaring ADR:
+# WHEN the poller preflights the ADR
+# THEN it blocks before invoking the reviewer
+# WHY I3/M-c keep fork certification out of scope
+prepare_case "ms3_cross_repo"
+set_pr "$FEATURE_SHA" "run:revisor"
+set_adr_body
+printf 'true\n' >"$MOCK_GH_DIR/is_cross_repository.txt"
+write_conf "$MOCK_BIN/revmock --flag"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 cross repo rc" 0
+assert_path_contains "ms3 cross repo blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms3 cross repo no reviewer" "$MOCK_GH_DIR/reviewer_env.txt"
+
+# GIVEN a PR body with two ADR: declarations
+# WHEN the poller preflights the ADR
+# THEN it blocks without invoking the reviewer
+# WHY ambiguous ADR declarations fail closed (M1)
+prepare_case "ms3_ambiguous_adr"
+set_pr "$FEATURE_SHA" "run:revisor"
+printf 'ADR: docs/sprints/a/adr-001-x.md\nADR: docs/sprints/b/adr-002-y.md\n' >"$MOCK_GH_DIR/body.txt"
+write_conf "$MOCK_BIN/revmock --flag"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 ambiguous adr rc" 0
+assert_path_contains "ms3 ambiguous adr blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms3 ambiguous adr no reviewer" "$MOCK_GH_DIR/reviewer_env.txt"
+
+# GIVEN an ADR path that escapes the repository
+# WHEN the poller validates it
+# THEN it blocks without invoking the reviewer
+# WHY I8 rejects path traversal
+prepare_case "ms3_invalid_adr"
+set_pr "$FEATURE_SHA" "run:revisor"
+printf 'ADR: ../../etc/passwd\n' >"$MOCK_GH_DIR/body.txt"
+write_conf "$MOCK_BIN/revmock --flag"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 invalid adr rc" 0
+assert_path_contains "ms3 invalid adr blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms3 invalid adr no reviewer" "$MOCK_GH_DIR/reviewer_env.txt"
+
+assert_no_remote_branch() {
+  local name="$1"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if git -C "$MOCK_GH_DIR/bare.git" rev-parse refs/heads/feature >/dev/null 2>&1; then
+    _fail "$name" "expected no refs/heads/feature push"
+  fi
+}
+
+# GIVEN an ADR PR whose reviewer omits the ADR block
+# WHEN the poller extracts the block
+# THEN it blocks without commit or push
+# WHY N1 requires a delimited, non-empty ADR block
+prepare_case "ms3_missing_block"
+set_pr "$FEATURE_SHA" "run:revisor"
+set_adr_body
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: APPROVED"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 missing block rc" 0
+assert_path_contains "ms3 missing block blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_no_remote_branch "ms3 missing block no push"
+unset MOCK_VERDICT
+
+# GIVEN an ADR PR whose reviewer emits two ADR blocks
+# WHEN the poller extracts the block
+# THEN it blocks without commit or push
+# WHY duplicated sentinels are ambiguous
+prepare_case "ms3_duplicate_block"
+set_pr "$FEATURE_SHA" "run:revisor"
+set_adr_body
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT=$'<<<ADR_CONTENT_START>>>\nA\n<<<ADR_CONTENT_END>>>\n<<<ADR_CONTENT_START>>>\nB\n<<<ADR_CONTENT_END>>>\nVERDICT: APPROVED'
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 duplicate block rc" 0
+assert_path_contains "ms3 duplicate block blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_no_remote_branch "ms3 duplicate block no push"
+unset MOCK_VERDICT
+
+# GIVEN an ADR block identical to the current ADR
+# WHEN the poller compares content
+# THEN it blocks (empty certification)
+# WHY a certification must introduce a change
+prepare_case "ms3_unchanged_block"
+set_pr "$FEATURE_SHA" "run:revisor"
+set_adr_body
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT=$'<<<ADR_CONTENT_START>>>\n# ADR current\n<<<ADR_CONTENT_END>>>\nVERDICT: APPROVED'
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 unchanged block rc" 0
+assert_path_contains "ms3 unchanged block blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_no_remote_branch "ms3 unchanged block no push"
+unset MOCK_VERDICT
+
+# GIVEN an ADR block containing a secret
+# WHEN the poller scans the ADR diff
+# THEN it blocks, reverts the file and does not push
+# WHY C4 blocks secrets before commit/push
+prepare_case "ms3_secret_block"
+set_pr "$FEATURE_SHA" "run:revisor"
+set_adr_body
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT=$'<<<ADR_CONTENT_START>>>\n# ADR certified\nghp_1234567890abcdef1234567890\n<<<ADR_CONTENT_END>>>\nVERDICT: APPROVED'
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 secret block rc" 0
+assert_path_contains "ms3 secret block blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_no_remote_branch "ms3 secret block no push"
+ms3_clone="$XDG_DATA_HOME/skills-agents-remote/repos/owner__repo"
+assert_path_not_contains "ms3 secret block reverted" "$ms3_clone/$ms3_adr_path" "ghp_1234567890abcdef1234567890"
+unset MOCK_VERDICT
+
+# GIVEN the remote PR branch advanced concurrently (non-fast-forward)
+# WHEN the poller pushes the certification
+# THEN it blocks without retry and leaves the remote ref untouched
+# WHY I5 treats a rejected push as fail-closed
+prepare_case "ms3_push_rejected"
+git -C "$CASE_DIR/work" checkout -q -b advance main
+printf 'advance\n' >"$CASE_DIR/work/advance.txt"
+git -C "$CASE_DIR/work" add advance.txt
+git -C "$CASE_DIR/work" commit -qm 'advance'
+advance_sha="$(git -C "$CASE_DIR/work" rev-parse advance)"
+git -C "$CASE_DIR/work" push -q "$MOCK_GH_DIR/bare.git" advance:refs/heads/feature
+git -C "$CASE_DIR/work" checkout -q feature
+set_pr "$FEATURE_SHA" "run:revisor"
+set_adr_body
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT=$'<<<ADR_CONTENT_START>>>\n# ADR certified\nnew\n<<<ADR_CONTENT_END>>>\nVERDICT: APPROVED'
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 push rejected rc" 0
+assert_path_contains "ms3 push rejected blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$(git -C "$MOCK_GH_DIR/bare.git" rev-parse refs/heads/feature)" != "$advance_sha" ]]; then
+  _fail "ms3 push rejected remote untouched" "remote refs/heads/feature changed unexpectedly"
+fi
+unset MOCK_VERDICT
+
+# GIVEN an existing clone with a tampered .git baseline and a new PR head
+# WHEN the next run re-clones
+# THEN it certifies correctly on HEAD_BEFORE (not the default branch)
+# WHY the residual ordering condition: baseline before fetch/checkout (M-a)
+prepare_case "ms3_baseline_reclone"
+set_pr "$FEATURE_SHA" "run:revisor"
+printf 'PR body\n' >"$MOCK_GH_DIR/body.txt"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: APPROVED"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 baseline first rc" 0
+assert_path_contains "ms3 baseline first approved" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:approved"
+ms3_clone="$XDG_DATA_HOME/skills-agents-remote/repos/owner__repo"
+ms3_baseline="$XDG_DATA_HOME/skills-agents-remote/repos/owner__repo.integrity.sha256"
+assert_path_exists "ms3 baseline exists" "$ms3_baseline"
+printf '\n# tamper\n' >>"$ms3_clone/.git/config"
+git -C "$CASE_DIR/work" add new.txt 2>/dev/null || true
+printf 'new head\n' >"$CASE_DIR/work/new.txt"
+git -C "$CASE_DIR/work" add new.txt
+git -C "$CASE_DIR/work" commit -qm 'head advance'
+new_head="$(git -C "$CASE_DIR/work" rev-parse feature)"
+git -C "$CASE_DIR/work" push -q "$MOCK_GH_DIR/bare.git" feature:refs/pull/12/head
+set_pr "$new_head" "run:revisor"
+set_adr_body
+export MOCK_VERDICT=$'<<<ADR_CONTENT_START>>>\n# ADR certified\nnew\n<<<ADR_CONTENT_END>>>\nVERDICT: APPROVED'
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 baseline second rc" 0
+assert_path_contains "ms3 baseline second approved" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:approved"
+certified_sha="$(git -C "$MOCK_GH_DIR/bare.git" rev-parse refs/heads/feature)"
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$(git -C "$MOCK_GH_DIR/bare.git" rev-parse "refs/heads/feature^")" != "$new_head" ]]; then
+  _fail "ms3 baseline parent" "certified commit must descend from the new HEAD_BEFORE"
+fi
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$(git -C "$MOCK_GH_DIR/bare.git" diff --name-only "$new_head" refs/heads/feature)" != "$ms3_adr_path" ]]; then
+  _fail "ms3 baseline single file" "certification must touch only the ADR"
+fi
+unset MOCK_VERDICT
+
+# GIVEN a certified comment with markers for HEAD_BEFORE and CERTIFIED_SHA
+# WHEN run:revisor is re-applied on CERTIFIED_SHA
+# THEN the poller skips without a second comment
+# WHY both markers make certification idempotent
+prepare_case "ms3_post_cert_idempotent"
+set_pr "$FEATURE_SHA" "run:revisor"
+set_adr_body
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT=$'<<<ADR_CONTENT_START>>>\n# ADR certified\nnew\n<<<ADR_CONTENT_END>>>\nVERDICT: APPROVED'
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 post-cert first rc" 0
+certified_sha="$(git -C "$MOCK_GH_DIR/bare.git" rev-parse refs/heads/feature)"
+add_pr_comment sanahujadev "$(<"$MOCK_GH_DIR/last_comment_body")"
+rm -f "$MOCK_GH_DIR/reviewer_env.txt"
+set_pr "$certified_sha" "run:revisor"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 post-cert second rc" 0
+assert_path_missing "ms3 post-cert no reviewer" "$MOCK_GH_DIR/reviewer_env.txt"
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$(wc -l <"$MOCK_GH_DIR/comment_calls.log")" -ne 1 ]]; then
+  _fail "ms3 post-cert no duplicate" "expected exactly one published comment"
+fi
+unset MOCK_VERDICT
+
+# __MS3PART2__
 
 # --- Result summary --------------------------------------------------------
 
