@@ -9,10 +9,11 @@ usage() {
   cat <<'EOF'
 Usage: remote/poller.sh [--once] [--dry-run] [--strict] [--config <path>] [--help]
 
-Runs one remote-triad tick (PDR-009 / MS2) for the repositories enabled in
-remote.conf. It audits open Pull Requests and Issues labelled run:revisor. With
---dry-run it reports the work it would do without mutating GitHub, writing data
-directories, cloning, or invoking the reviewer command.
+Runs one remote-triad tick (PDR-009) for the repositories enabled in
+remote.conf. It audits open Pull Requests and Issues labelled run:revisor and
+runs the primary executor on Pull Requests and Issues labelled run:ingeniero.
+With --dry-run it reports the work it would do without mutating GitHub, writing
+data directories, cloning, or invoking the reviewer/engineer command.
 
 Options:
   --once            Run a single tick (default behavior).
@@ -218,12 +219,13 @@ fetch_comments_split() {
 
   : >"$trusted_comments_file"
   : >"$context_comments_file"
+  : >"$trusted_last_comments_file"
 
   if [[ -z "$raw" ]]; then
     return 0
   fi
 
-  local line author b64 body
+  local line author b64 body last_trusted=""
   local -a context=()
   while IFS= read -r line; do
     [[ -z "$line" ]] && continue
@@ -235,6 +237,7 @@ fetch_comments_split() {
     body="$(printf '%s' "$b64" | base64 -d 2>/dev/null)" || return 1
     if remote_is_trusted_actor "$author" "$TRUSTED_ACTORS"; then
       printf '%s\n' "$body" >>"$trusted_comments_file"
+      last_trusted="$body"
     fi
     context+=("$body")
   done <<<"$raw"
@@ -248,6 +251,8 @@ fetch_comments_split() {
   for (( i = start; i < n; i++ )); do
     printf '%s\n' "${context[$i]}" >>"$context_comments_file"
   done
+
+  printf '%s\n' "$last_trusted" >>"$trusted_last_comments_file"
 
   return 0
 }
@@ -596,6 +601,282 @@ only_adr_modified() {
     i=$((i + 1))
   done
   [[ "$ok" -eq 1 && "$count" -eq 1 ]]
+}
+
+# --- run:ingeniero helpers (PDR-009 / MS4) ---------------------------------
+
+# label_csv_has <labels_csv> <label>
+label_csv_has() {
+  local csv="$1"
+  local want="$2"
+  local -a arr=()
+  local label
+  IFS=',' read -r -a arr <<<"$csv"
+  for label in "${arr[@]}"; do
+    label="${label#"${label%%[![:space:]]*}"}"
+    label="${label%"${label##*[![:space:]]}"}"
+    if [[ "$label" == "$want" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# engineer_cmd_validate
+# I2: ENGINEER_CMD is a simple whitespace-separated token list (no quotes/embedded
+# spaces) whose first token must be executable. Validated lazily so ADR-008
+# reviewer-only configs keep working without ENGINEER_CMD.
+engineer_cmd_validate() {
+  if [[ -z "${ENGINEER_CMD:-}" ]]; then
+    printf 'ENGINEER_CMD esta vacio\n'
+    return 1
+  fi
+  if [[ "$ENGINEER_CMD" == *"'"* || "$ENGINEER_CMD" == *'"'* ]]; then
+    printf 'ENGINEER_CMD debe ser tokens separados por espacios, sin comillas ni argumentos con espacios\n'
+    return 1
+  fi
+  local -a argv=()
+  read -r -a argv <<<"$ENGINEER_CMD"
+  if [[ "${#argv[@]}" -eq 0 ]] || ! command -v "${argv[0]}" >/dev/null 2>&1; then
+    printf 'ENGINEER_CMD no es ejecutable: %s\n' "${argv[0]:-<empty>}"
+    return 1
+  fi
+  return 0
+}
+
+# engineer_skill_resolve
+# C1: hub is the skills parent directory and repo_root is the repository root.
+engineer_skill_resolve() {
+  remote_resolve_engineer_skill "${ENGINEER_SKILL_DIR:-}" "$HOME/.agents/skills" "$REPO_ROOT"
+}
+
+# collect_engineer_touched_files <clone_dir> <base_sha>
+# One deduplicated repo-relative path per line. Includes committed base..HEAD changes,
+# index/worktree changes and untracked files; both sides of renames/copies (M5).
+collect_engineer_touched_files() {
+  local clone_dir="$1"
+  local base_sha="$2"
+  local -a toks=()
+  local i st path
+
+  mapfile -d '' -t toks < <(git_safe "$clone_dir" diff --name-status -M -z "$base_sha" HEAD 2>/dev/null) || true
+  i=0
+  while (( i < ${#toks[@]} )); do
+    st="${toks[$i]}"
+    i=$((i + 1))
+    [[ -z "$st" ]] && continue
+    case "$st" in
+      R*|C*)
+        if (( i < ${#toks[@]} )); then printf '%s\n' "${toks[$i]}"; i=$((i + 1)); fi
+        if (( i < ${#toks[@]} )); then printf '%s\n' "${toks[$i]}"; i=$((i + 1)); fi
+        ;;
+      *)
+        if (( i < ${#toks[@]} )); then printf '%s\n' "${toks[$i]}"; i=$((i + 1)); fi
+        ;;
+    esac
+  done
+
+  toks=()
+  mapfile -d '' -t toks < <(git_safe "$clone_dir" status --porcelain -z --untracked-files=all 2>/dev/null) || true
+  i=0
+  while (( i < ${#toks[@]} )); do
+    st="${toks[$i]}"
+    i=$((i + 1))
+    [[ -z "$st" ]] && continue
+    local xy="${st:0:2}"
+    path="${st:3}"
+    printf '%s\n' "$path"
+    if [[ "$xy" == *R* || "$xy" == *C* ]]; then
+      if (( i < ${#toks[@]} )); then printf '%s\n' "${toks[$i]}"; i=$((i + 1)); fi
+    fi
+  done
+}
+
+# validate_engineer_output_and_commit <clone_dir> <base_sha> <allowed_paths> \
+#   <stdout_file> <fallback_commit_msg>
+# C1/C4/I3/M-f/M1/M5/M6 fail-closed validation and optional commit.
+validate_engineer_output_and_commit() {
+  local clone_dir="$1"
+  local base_sha="$2"
+  local allowed_paths="$3"
+  local stdout_file="$4"
+  local fallback_msg="$5"
+
+  local touched=""
+  touched="$(collect_engineer_touched_files "$clone_dir" "$base_sha" | LC_ALL=C sort -u)"
+  if [[ -z "$touched" ]]; then
+    printf 'diff vacio: el ingeniero no modifico archivos\n'
+    return 1
+  fi
+
+  local p
+  while IFS= read -r p; do
+    [[ -z "$p" ]] && continue
+    if [[ -L "$clone_dir/$p" ]]; then
+      printf 'symlink rechazado en ruta tocada: %s\n' "$p"
+      return 1
+    fi
+  done <<<"$touched"
+
+  if ! remote_check_write_boundary "$allowed_paths" "$touched" 2>/dev/null; then
+    printf 'frontera de escritura violada\n'
+    return 1
+  fi
+
+  local head_now=""
+  head_now="$(git_safe "$clone_dir" rev-parse HEAD 2>/dev/null)" || head_now=""
+  if [[ "$head_now" != "$base_sha" ]]; then
+    local logtext=""
+    logtext="$(git_safe "$clone_dir" log --format='%B' "$base_sha..HEAD" 2>/dev/null || true)"
+    if printf '%s' "$logtext" | grep -qi 'Co-Authored-By:'; then
+      printf 'Co-Authored-By prohibido en commits del ingeniero\n'
+      return 1
+    fi
+  fi
+
+  local scan_file="$TMP_WORK/eng_scan"
+  if ! git_safe "$clone_dir" diff "$base_sha" >"$scan_file" 2>/dev/null; then
+    printf 'no se pudo calcular el diff para secret-scan\n'
+    return 1
+  fi
+  local untracked_list=""
+  untracked_list="$(git_safe "$clone_dir" ls-files --others --exclude-standard 2>/dev/null || true)"
+  if [[ -n "$untracked_list" ]]; then
+    while IFS= read -r p; do
+      [[ -z "$p" ]] && continue
+      if [[ -f "$clone_dir/$p" && -r "$clone_dir/$p" && ! -L "$clone_dir/$p" ]]; then
+        sed 's/^/+/' "$clone_dir/$p" >>"$scan_file" 2>/dev/null || true
+      fi
+    done <<<"$untracked_list"
+  fi
+  if ! remote_scan_diff_secrets_file "$scan_file"; then
+    printf 'secreto detectado en el diff del ingeniero\n'
+    return 1
+  fi
+
+  if [[ -z "$(git_safe "$clone_dir" status --porcelain 2>/dev/null)" ]]; then
+    return 0
+  fi
+
+  local commit_msg=""
+  commit_msg="$(sed -n 's/^COMMIT_MSG:[[:space:]]*//p' "$stdout_file" 2>/dev/null | head -n 1)"
+  local valid_msg=0
+  if [[ -n "$commit_msg" && "${#commit_msg}" -le 120 ]] && \
+     [[ "$commit_msg" =~ ^(feat|fix|docs|refactor|test|chore)(\([a-z0-9._/-]+\))?:\ .+ ]]; then
+    valid_msg=1
+  fi
+  if [[ "$valid_msg" -ne 1 ]]; then
+    commit_msg="$fallback_msg"
+  fi
+  if printf '%s' "$commit_msg" | grep -qi 'Co-Authored-By:'; then
+    commit_msg="$fallback_msg"
+  fi
+
+  if ! git_safe "$clone_dir" add -A >/dev/null 2>&1; then
+    printf 'git add fallo\n'
+    return 1
+  fi
+  local -a commit_extra=()
+  if [[ -z "$(git_safe "$clone_dir" config user.email 2>/dev/null)" || -z "$(git_safe "$clone_dir" config user.name 2>/dev/null)" ]]; then
+    commit_extra=(-c user.name=skills-agents-poller -c user.email=poller@localhost)
+  fi
+  if ! git_safe "$clone_dir" "${commit_extra[@]}" commit --no-verify -m "$commit_msg" >/dev/null 2>&1; then
+    printf 'git commit fallo\n'
+    return 1
+  fi
+  return 0
+}
+
+# read_repo_governance_notes <clone_dir>
+# I4: inject existing AGENTS.md and docs/technical-notes.md, truncated to 200 lines each.
+read_repo_governance_notes() {
+  local clone_dir="$1"
+  local out=""
+  local f
+  for f in AGENTS.md docs/technical-notes.md; do
+    if [[ -f "$clone_dir/$f" && -r "$clone_dir/$f" ]]; then
+      out+="### $f"$'\n'
+      out+="$(remote_truncate_lines_utf8 200 "$(cat -- "$clone_dir/$f")")"$'\n\n'
+    fi
+  done
+  printf '%s' "$out"
+}
+
+# publish_engineer_issue_blocked <repo> <num> <title> <detail> <remove_csv> [marker]
+publish_engineer_issue_blocked() {
+  local repo="$1"
+  local num="$2"
+  local title="$3"
+  local detail="$4"
+  local remove_csv="$5"
+  local marker="${6:-}"
+  detail="$(remote_sanitize_output "$detail")"
+  {
+    printf '### [Ingeniero] — Implementación Remota\n\n'
+    printf 'Issue #%s\n\n' "$num"
+    printf '%s\n\n' "$title"
+    printf '%s\n\n' "$detail"
+    if [[ -n "$marker" ]]; then printf '%s\n' "$marker"; fi
+  } >"$comment_file"
+  post_surface_comment issue "$repo" "$num" "$comment_file" || log "no se pudo comentar en issue $repo#$num"
+  apply_surface_state issue "$repo" "$num" "state:blocked" "$remove_csv" || log "no se pudo aplicar state:blocked en issue $repo#$num"
+  blocked_count=$((blocked_count + 1))
+}
+
+# publish_engineer_pr_blocked <repo> <pr> <head> <title> <detail> <remove_csv> [marker]
+publish_engineer_pr_blocked() {
+  local repo="$1"
+  local pr="$2"
+  local head="$3"
+  local title="$4"
+  local detail="$5"
+  local remove_csv="$6"
+  local marker="${7:-}"
+  detail="$(remote_sanitize_output "$detail")"
+  {
+    printf '### [Ingeniero] — Implementación Remota\n\n'
+    printf 'PR #%s\n' "$pr"
+    printf 'head_sha: %s\n\n' "$head"
+    printf '%s\n\n' "$title"
+    printf '%s\n\n' "$detail"
+    if [[ -n "$marker" ]]; then printf '%s\n' "$marker"; fi
+  } >"$comment_file"
+  post_surface_comment pr "$repo" "$pr" "$comment_file" || log "no se pudo comentar en $repo#$pr"
+  apply_surface_state pr "$repo" "$pr" "state:blocked" "$remove_csv" || log "no se pudo aplicar state:blocked en $repo#$pr"
+  blocked_count=$((blocked_count + 1))
+}
+
+# engineer_issue_block <repo> <num> <title> <detail> <remove_csv>
+# Dry-run aware (R2): preconditions/preparation failures never mutate in --dry-run and
+# carry no budget marker (the agent did not run).
+engineer_issue_block() {
+  local repo="$1"
+  local num="$2"
+  local title="$3"
+  local detail="$4"
+  local remove_csv="$5"
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] BLOCKED-ISSUE %s#%s (%s)\n' "$repo" "$num" "$title"
+    blocked_count=$((blocked_count + 1))
+    return 0
+  fi
+  publish_engineer_issue_blocked "$repo" "$num" "$title" "$detail" "$remove_csv" ""
+}
+
+# engineer_pr_block <repo> <pr> <head> <title> <detail> <remove_csv>
+engineer_pr_block() {
+  local repo="$1"
+  local pr="$2"
+  local head="$3"
+  local title="$4"
+  local detail="$5"
+  local remove_csv="$6"
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] BLOCKED %s#%s (%s)\n' "$repo" "$pr" "$title"
+    blocked_count=$((blocked_count + 1))
+    return 0
+  fi
+  publish_engineer_pr_blocked "$repo" "$pr" "$head" "$title" "$detail" "$remove_csv" ""
 }
 
 process_pr() {
@@ -1099,6 +1380,516 @@ process_issue_revisor() {
   return 0
 }
 
+# --- run:ingeniero sequences (PDR-009 / MS4) -------------------------------
+
+# process_issue_engineer <repo_slug> <issue_number> <labels_csv>
+process_issue_engineer() {
+  local repo_slug="$1"
+  local issue_number="$2"
+  local labels_csv="$3"
+
+  local remove_base="run:ingeniero,state:go,state:needs-changes,state:running"
+
+  local label_out="" label_rc=0
+  label_out="$(remote_validate_labels "$labels_csv")" || label_rc=$?
+  if [[ "$label_rc" -ne 0 ]]; then
+    engineer_issue_block "$repo_slug" "$issue_number" "Conflicto de labels" "$label_out" "$remove_base"
+    return 0
+  fi
+  if ! label_csv_has "$labels_csv" "state:go"; then
+    engineer_issue_block "$repo_slug" "$issue_number" "Issue requiere state:go antes de run:ingeniero" "state:go ausente" "$remove_base"
+    return 0
+  fi
+  if ! engineer_cmd_validate; then
+    engineer_issue_block "$repo_slug" "$issue_number" "ENGINEER_CMD invalido" "revisar configuracion ENGINEER_CMD" "$remove_base"
+    return 0
+  fi
+  local skill_md=""
+  if ! skill_md="$(engineer_skill_resolve)"; then
+    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo resolver el skill ingeniero-sprint" "remote_resolve_engineer_skill fallo" "$remove_base"
+    return 0
+  fi
+
+  local issue_meta="" meta_rc=0
+  issue_meta="$(gh issue view "$issue_number" --repo "$repo_slug" --json title,body --jq '[((.title // "") | @base64), ((.body // "") | @base64)] | join("\u001f")' 2>/dev/null)" || meta_rc=$?
+  if [[ "$meta_rc" -ne 0 ]]; then
+    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo leer metadata del Issue" "gh issue view fallo" "$remove_base"
+    return 0
+  fi
+  local t64="" b64=""
+  IFS=$'\x1f' read -r t64 b64 <<<"$issue_meta" || true
+  local issue_title="" issue_body=""
+  issue_title="$(printf '%s' "$t64" | base64 -d 2>/dev/null)" || {
+    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo decodificar el titulo" "base64 fallo" "$remove_base"
+    return 0
+  }
+  issue_body="$(printf '%s' "$b64" | base64 -d 2>/dev/null)" || {
+    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo decodificar el body" "base64 fallo" "$remove_base"
+    return 0
+  }
+
+  local allowed_paths=""
+  if ! allowed_paths="$(remote_parse_allowed_paths "$issue_body" 2>/dev/null)"; then
+    engineer_issue_block "$repo_slug" "$issue_number" "ALLOWED_PATHS ausente o invalido" "remote_parse_allowed_paths fallo" "$remove_base"
+    return 0
+  fi
+
+  if ! fetch_comments_split issue "$repo_slug" "$issue_number"; then
+    engineer_issue_block "$repo_slug" "$issue_number" "Error consultando comentarios" "gh issue view fallo" "$remove_base"
+    return 0
+  fi
+  local trusted_text=""
+  trusted_text="$(cat -- "$trusted_comments_file")"
+  local prev_runs=""
+  prev_runs="$(remote_count_engineer_runs "$trusted_text" issue "$issue_number")"
+  if [[ "$prev_runs" -ge "$MAX_ENGINEER_RUNS" ]]; then
+    engineer_issue_block "$repo_slug" "$issue_number" "Presupuesto MAX_ENGINEER_RUNS agotado" "prev_runs=$prev_runs" "$remove_base"
+    return 0
+  fi
+
+  local open_pr_count=""
+  open_pr_count="$(gh pr list --repo "$repo_slug" --head "ms/issue-$issue_number" --state open --json number --jq 'length' 2>/dev/null)" || open_pr_count=""
+  if [[ "$open_pr_count" =~ ^[0-9]+$ ]] && (( open_pr_count > 0 )); then
+    engineer_issue_block "$repo_slug" "$issue_number" "Ya existe un PR abierto para la rama" "activar run:ingeniero en el PR" "$remove_base"
+    return 0
+  fi
+
+  local next_run=$((prev_runs + 1))
+
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] ENGINEER-ISSUE %s#%s (branch=ms/issue-%s, run=%s/%s)\n' \
+      "$repo_slug" "$issue_number" "$issue_number" "$next_run" "$MAX_ENGINEER_RUNS"
+    return 0
+  fi
+
+  local marker=""
+  marker="$(remote_engineer_run_marker issue "$issue_number" "$next_run" 2>/dev/null)" || marker=""
+
+  local adr_count=0 adr_raw="" adrline
+  while IFS= read -r adrline; do
+    if [[ "$adrline" =~ ^[[:space:]]*ADR:[[:space:]]*(.+)[[:space:]]*$ ]]; then
+      adr_count=$((adr_count + 1))
+      adr_raw="${BASH_REMATCH[1]}"
+      adr_raw="${adr_raw#"${adr_raw%%[![:space:]]*}"}"
+      adr_raw="${adr_raw%"${adr_raw##*[![:space:]]}"}"
+    fi
+  done <<<"$issue_body"
+  if (( adr_count > 1 )); then
+    engineer_issue_block "$repo_slug" "$issue_number" "Declaracion ADR ambigua" "el body contiene mas de una linea ADR:" "$remove_base"
+    return 0
+  fi
+
+  local clone_dir="$DATA_DIR/repos/${repo_slug//\//__}"
+  local baseline_file="$DATA_DIR/repos/${repo_slug//\//__}.integrity.sha256"
+
+  if ! ensure_clean_clone "$repo_slug" "$clone_dir" "$baseline_file"; then
+    rm -rf "$clone_dir" "$baseline_file"
+    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo clonar/verificar el repositorio" "ensure_clean_clone fallo" "$remove_base"
+    return 0
+  fi
+  local trusted_url=""
+  if ! trusted_url="$(capture_trusted_remote_url "$clone_dir")"; then
+    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo capturar TRUSTED_REMOTE_URL" "remote.origin.url vacio" "$remove_base"
+    return 0
+  fi
+
+  local default_branch=""
+  default_branch="$(gh repo view "$repo_slug" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null)" || default_branch=""
+  if [[ -z "$default_branch" ]]; then
+    # M3: `main` is only a test/fallback default; production resolves via gh repo view.
+    default_branch="main"
+  fi
+
+  if ! git -C "$clone_dir" fetch --prune origin >/dev/null 2>&1; then
+    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo actualizar el clon" "git fetch --prune fallo" "$remove_base"
+    return 0
+  fi
+  if git -C "$clone_dir" rev-parse --verify --quiet "refs/remotes/origin/ms/issue-$issue_number" >/dev/null 2>&1; then
+    engineer_issue_block "$repo_slug" "$issue_number" "La rama remota origin/ms/issue-$issue_number ya existe sin PR" "fail-closed para no sobreescribirla" "$remove_base"
+    return 0
+  fi
+
+  local branch="ms/issue-$issue_number"
+  if ! git_safe "$clone_dir" checkout -B "$branch" "origin/$default_branch" >/dev/null 2>&1; then
+    engineer_issue_block "$repo_slug" "$issue_number" "Checkout de la rama base fallo" "origin/$default_branch" "$remove_base"
+    return 0
+  fi
+  if ! git_safe "$clone_dir" clean -fdx >/dev/null 2>&1; then
+    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo limpiar el clon" "git clean fallo" "$remove_base"
+    return 0
+  fi
+  local base_sha=""
+  base_sha="$(git_safe "$clone_dir" rev-parse HEAD 2>/dev/null)" || base_sha=""
+  if [[ -z "$base_sha" ]]; then
+    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo resolver la base" "git rev-parse fallo" "$remove_base"
+    return 0
+  fi
+
+  local adr_path=""
+  if (( adr_count == 1 )); then
+    if ! adr_path="$(remote_validate_adr_path "$clone_dir" "$adr_raw" 2>/dev/null)"; then
+      engineer_issue_block "$repo_slug" "$issue_number" "Ruta ADR invalida" "remote_validate_adr_path fallo" "$remove_base"
+      return 0
+    fi
+  fi
+
+  local snap_file="$TMP_WORK/eng_integrity.snapshot"
+  if ! git_snapshot_integrity "$clone_dir" "$snap_file"; then
+    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo tomar snapshot de integridad" "git_snapshot_integrity fallo" "$remove_base"
+    return 0
+  fi
+
+  # m1: state:running is applied after clone preparation; a crash in this window
+  # leaves run:ingeniero set so the next tick retries preparation.
+  if ! apply_surface_state issue "$repo_slug" "$issue_number" "state:running" ""; then
+    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo marcar state:running" "gh issue edit fallo" "$remove_base"
+    return 0
+  fi
+
+  local gov_notes=""
+  gov_notes="$(read_repo_governance_notes "$clone_dir")"
+  local feedback=""
+  feedback="$(cat -- "$trusted_comments_file")"
+
+  if ! remote_build_engineer_prompt issue "$skill_md" "$repo_slug" "$issue_number" "$issue_title" "$issue_body" "$feedback" "$allowed_paths" "$gov_notes" "" >"$prompt_file"; then
+    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo ensamblar el prompt" "remote_build_engineer_prompt fallo" "$remove_base"
+    return 0
+  fi
+
+  local eng_rc=0
+  run_agent_headless "$clone_dir" "$ENGINEER_TIMEOUT_SEC" "$prompt_file" "$out_file" "$err_file" "$ENGINEER_CMD" || eng_rc=$?
+
+  if ! git_verify_integrity "$clone_dir" "$snap_file"; then
+    rm -rf "$clone_dir" "$baseline_file"
+    publish_engineer_issue_blocked "$repo_slug" "$issue_number" "Integridad .git alterada" "git_verify_integrity fallo" "$remove_base" "$marker"
+    return 0
+  fi
+
+  if [[ "$eng_rc" -ne 0 ]]; then
+    local sanitized=""
+    sanitized="$(remote_sanitize_error "$(cat -- "$err_file")" 20)"
+    publish_engineer_issue_blocked "$repo_slug" "$issue_number" "La ejecucion headless fallo (rc=$eng_rc)" "$sanitized" "$remove_base" "$marker"
+    return 0
+  fi
+
+  local verdict_state="" verdict_rc=0
+  verdict_state="$(remote_extract_verdict_file engineer "$out_file")" || verdict_rc=$?
+  if [[ "$verdict_rc" -ne 0 || "$verdict_state" == "state:blocked" ]]; then
+    publish_engineer_issue_blocked "$repo_slug" "$issue_number" "Veredicto invalido o BLOCKED" "el dictamen no cerro con VERDICT: DONE" "$remove_base" "$marker"
+    return 0
+  fi
+
+  local fallback_msg="feat(ms): issue #$issue_number - $(printf '%s' "$issue_title" | tr '\n' ' ' | cut -c1-80)"
+  if ! validate_engineer_output_and_commit "$clone_dir" "$base_sha" "$allowed_paths" "$out_file" "$fallback_msg"; then
+    rm -rf "$clone_dir" "$baseline_file"
+    publish_engineer_issue_blocked "$repo_slug" "$issue_number" "Salida del ingeniero rechazada" "frontera, symlink, secreto, Co-Authored-By o diff vacio" "$remove_base" "$marker"
+    return 0
+  fi
+
+  if ! git_push_trusted "$clone_dir" "$trusted_url" "HEAD:refs/heads/$branch" >/dev/null 2>&1; then
+    rm -rf "$clone_dir" "$baseline_file"
+    publish_engineer_issue_blocked "$repo_slug" "$issue_number" "Push rechazado (non-fast-forward o remoto)" "git_push_trusted fallo" "$remove_base" "$marker"
+    return 0
+  fi
+
+  local pr_body_file="$TMP_WORK/eng_pr_body"
+  {
+    printf 'Closes #%s\n\n' "$issue_number"
+    printf '### [Ingeniero] — Implementación Remota\n\n'
+    printf 'Issue #%s\n\n' "$issue_number"
+    remote_sanitize_output "$(cat -- "$out_file")"
+    printf '\n\n'
+    printf 'ALLOWED_PATHS:\n%s\nEND_ALLOWED_PATHS\n\n' "$allowed_paths"
+    if [[ -n "$adr_path" ]]; then printf 'ADR: %s\n\n' "$adr_path"; fi
+    remote_engineer_run_marker issue "$issue_number" "$next_run" || true
+  } >"$pr_body_file"
+
+  local pr_url="" pr_rc=0
+  pr_url="$(gh pr create --repo "$repo_slug" --head "$branch" --base "$default_branch" --title "feat(ms): issue #$issue_number - $issue_title" --body-file "$pr_body_file" 2>/dev/null)" || pr_rc=$?
+  if [[ "$pr_rc" -ne 0 || -z "$pr_url" ]]; then
+    local rb_detail="gh pr create fallo; rama $branch eliminada por rollback"
+    if ! git_push_trusted "$clone_dir" "$trusted_url" ":refs/heads/$branch" >/dev/null 2>&1; then
+      rb_detail="gh pr create fallo; la rama $branch quedo huerfana y requiere limpieza manual"
+    fi
+    publish_engineer_issue_blocked "$repo_slug" "$issue_number" "No se pudo crear el PR" "$rb_detail" "$remove_base" "$marker"
+    return 0
+  fi
+
+  local created_pr=""
+  pr_url="${pr_url%%$'\n'*}"
+  if [[ "$pr_url" =~ /pull/([0-9]+) ]]; then
+    created_pr="${BASH_REMATCH[1]}"
+  else
+    created_pr="$(gh pr list --repo "$repo_slug" --head "$branch" --state open --json number --jq '.[0].number' 2>/dev/null)" || created_pr=""
+  fi
+  if [[ -z "$created_pr" || ! "$created_pr" =~ ^[1-9][0-9]*$ ]]; then
+    publish_engineer_issue_blocked "$repo_slug" "$issue_number" "PR creado pero no se pudo resolver su numero" "verificar $branch manualmente" "$remove_base" "$marker"
+    return 0
+  fi
+
+  apply_surface_state pr "$repo_slug" "$created_pr" "state:waiting-human" "" || log "no se pudo aplicar state:waiting-human al PR $repo_slug#$created_pr"
+
+  {
+    printf '### [Ingeniero] — Implementación Remota\n\n'
+    printf 'PR creado: #%s\n' "$created_pr"
+    if [[ "$pr_url" == http* ]]; then printf 'Enlace: %s\n' "$pr_url"; fi
+    printf '\n'
+    remote_sanitize_output "$(cat -- "$out_file")"
+    printf '\n\n'
+    remote_engineer_run_marker issue "$issue_number" "$next_run" || true
+  } >"$comment_file"
+  if ! post_surface_comment issue "$repo_slug" "$issue_number" "$comment_file"; then
+    publish_engineer_issue_blocked "$repo_slug" "$issue_number" "No se pudo comentar el PR creado" "gh issue comment fallo" "$remove_base" "$marker"
+    return 0
+  fi
+
+  if ! apply_surface_state issue "$repo_slug" "$issue_number" "state:waiting-human" "run:ingeniero,state:running,state:go,state:blocked"; then
+    log "PR creado pero la transicion de labels del Issue fallo; $repo_slug#$issue_number queda en state:running"
+    blocked_count=$((blocked_count + 1))
+    return 0
+  fi
+  return 0
+}
+
+# process_pr_engineer <repo_slug> <pr_number> <head_before> <labels_csv>
+process_pr_engineer() {
+  local repo_slug="$1"
+  local pr_number="$2"
+  local head_before="$3"
+  local labels_csv="$4"
+
+  local remove_base="run:ingeniero,state:needs-changes,state:running"
+
+  local label_out="" label_rc=0
+  label_out="$(remote_validate_labels "$labels_csv")" || label_rc=$?
+  if [[ "$label_rc" -ne 0 ]]; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "Conflicto de labels" "$label_out" "$remove_base"
+    return 0
+  fi
+  if ! label_csv_has "$labels_csv" "state:needs-changes"; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "PR requiere state:needs-changes antes de run:ingeniero" "state:needs-changes ausente" "$remove_base"
+    return 0
+  fi
+  if ! engineer_cmd_validate; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "ENGINEER_CMD invalido" "revisar configuracion ENGINEER_CMD" "$remove_base"
+    return 0
+  fi
+  local skill_md=""
+  if ! skill_md="$(engineer_skill_resolve)"; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo resolver el skill ingeniero-sprint" "remote_resolve_engineer_skill fallo" "$remove_base"
+    return 0
+  fi
+
+  local pr_meta="" meta_rc=0
+  pr_meta="$(gh pr view "$pr_number" --repo "$repo_slug" --json title,body,baseRefName,headRefName,isCrossRepository --jq '[((.title // "") | @base64), ((.body // "") | @base64), ((.baseRefName // "") | @base64), ((.headRefName // "") | @base64), (if .isCrossRepository then "true" else "false" end)] | join("\u001f")' 2>/dev/null)" || meta_rc=$?
+  if [[ "$meta_rc" -ne 0 ]]; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo leer metadata del PR" "gh pr view fallo" "$remove_base"
+    return 0
+  fi
+  local t64="" b64="" base64_field="" head64="" cross_flag=""
+  IFS=$'\x1f' read -r t64 b64 base64_field head64 cross_flag <<<"$pr_meta" || true
+  local pr_title="" pr_body="" base_ref="" pr_head_ref="" is_cross=""
+  pr_title="$(printf '%s' "$t64" | base64 -d 2>/dev/null)" || pr_title=""
+  pr_body="$(printf '%s' "$b64" | base64 -d 2>/dev/null)" || pr_body=""
+  base_ref="$(printf '%s' "$base64_field" | base64 -d 2>/dev/null)" || base_ref=""
+  pr_head_ref="$(printf '%s' "$head64" | base64 -d 2>/dev/null)" || pr_head_ref=""
+  is_cross="${cross_flag:-false}"
+
+  if [[ "$is_cross" == "true" ]]; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "PR cross-repository no soportado" "isCrossRepository=true" "$remove_base"
+    return 0
+  fi
+  if [[ -z "$pr_head_ref" ]]; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "headRefName vacio" "no se puede pushear la correccion" "$remove_base"
+    return 0
+  fi
+
+  if ! fetch_comments_split pr "$repo_slug" "$pr_number"; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "Error consultando comentarios" "gh pr view fallo" "$remove_base"
+    return 0
+  fi
+  local pr_trusted=""
+  pr_trusted="$(cat -- "$trusted_comments_file")"
+  local feedback=""
+  feedback="$(cat -- "$trusted_last_comments_file")"
+  local pr_runs=""
+  pr_runs="$(remote_count_engineer_runs "$pr_trusted" pr "$pr_number")"
+
+  local issue_link=""
+  if [[ "$pr_body" =~ [Cc]loses[[:space:]]+#([0-9]+) ]]; then
+    issue_link="${BASH_REMATCH[1]}"
+  fi
+
+  local allowed_paths=""
+  if ! allowed_paths="$(remote_parse_allowed_paths "$pr_body" 2>/dev/null)"; then
+    if [[ -n "$issue_link" ]]; then
+      local linked_body=""
+      linked_body="$(gh issue view "$issue_link" --repo "$repo_slug" --json body --jq '.body' 2>/dev/null)" || linked_body=""
+      if ! allowed_paths="$(remote_parse_allowed_paths "$linked_body" 2>/dev/null)"; then
+        engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "ALLOWED_PATHS ausente o invalido" "ni en el PR ni en el Issue #$issue_link" "$remove_base"
+        return 0
+      fi
+    else
+      engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "ALLOWED_PATHS ausente o invalido" "remote_parse_allowed_paths fallo" "$remove_base"
+      return 0
+    fi
+  fi
+
+  local issue_runs=0
+  if [[ -n "$issue_link" ]]; then
+    if fetch_comments_split issue "$repo_slug" "$issue_link"; then
+      issue_runs="$(remote_count_engineer_runs "$(cat -- "$trusted_comments_file")" issue "$issue_link")"
+    fi
+  fi
+  local total_runs=$((pr_runs + issue_runs))
+  if (( total_runs >= MAX_ENGINEER_RUNS )); then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "Presupuesto MAX_ENGINEER_RUNS agotado" "total_runs=$total_runs (PR+Issue)" "$remove_base"
+    return 0
+  fi
+  local next_run=$((total_runs + 1))
+
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] ENGINEER-PR %s#%s (head_sha=%s, run=%s/%s)\n' \
+      "$repo_slug" "$pr_number" "$head_before" "$next_run" "$MAX_ENGINEER_RUNS"
+    return 0
+  fi
+
+  local marker=""
+  marker="$(remote_engineer_run_marker pr "$pr_number" "$next_run" 2>/dev/null)" || marker=""
+
+  local clone_dir="$DATA_DIR/repos/${repo_slug//\//__}"
+  local baseline_file="$DATA_DIR/repos/${repo_slug//\//__}.integrity.sha256"
+
+  if ! ensure_clean_clone "$repo_slug" "$clone_dir" "$baseline_file"; then
+    rm -rf "$clone_dir" "$baseline_file"
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo clonar/verificar el repositorio" "ensure_clean_clone fallo" "$remove_base"
+    return 0
+  fi
+  local trusted_url=""
+  if ! trusted_url="$(capture_trusted_remote_url "$clone_dir")"; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo capturar TRUSTED_REMOTE_URL" "remote.origin.url vacio" "$remove_base"
+    return 0
+  fi
+
+  if ! git -C "$clone_dir" fetch --force origin "pull/${pr_number}/head" >/dev/null 2>&1; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo obtener pull/${pr_number}/head" "git fetch fallo" "$remove_base"
+    return 0
+  fi
+  local fetch_sha=""
+  fetch_sha="$(git -C "$clone_dir" rev-parse FETCH_HEAD 2>/dev/null)" || fetch_sha=""
+  if [[ -z "$fetch_sha" || "$fetch_sha" != "$head_before" ]]; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "FETCH_HEAD no coincide con head_sha" "head_before=$head_before fetch_sha=$fetch_sha" "$remove_base"
+    return 0
+  fi
+  if ! git_safe "$clone_dir" checkout --detach --force "$fetch_sha" >/dev/null 2>&1; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "Checkout efimero fallo" "git checkout fallo" "$remove_base"
+    return 0
+  fi
+  if ! git_safe "$clone_dir" clean -fdx >/dev/null 2>&1; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo limpiar el clon" "git clean fallo" "$remove_base"
+    return 0
+  fi
+  local base_sha="$head_before"
+
+  # I3: fetch the PR base for diff_stat; a failure degrades the prompt with an empty
+  # diff_stat instead of blocking.
+  local diff_stat=""
+  if git -C "$clone_dir" fetch --force origin "$base_ref" >/dev/null 2>&1; then
+    diff_stat="$(git_safe "$clone_dir" diff --stat "origin/$base_ref...HEAD" 2>/dev/null)" || diff_stat=""
+  fi
+
+  local snap_file="$TMP_WORK/eng_integrity.snapshot"
+  if ! git_snapshot_integrity "$clone_dir" "$snap_file"; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo tomar snapshot de integridad" "git_snapshot_integrity fallo" "$remove_base"
+    return 0
+  fi
+
+  if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:running" ""; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo marcar state:running" "gh pr edit fallo" "$remove_base"
+    return 0
+  fi
+
+  local gov_notes=""
+  gov_notes="$(read_repo_governance_notes "$clone_dir")"
+
+  if ! remote_build_engineer_prompt pr "$skill_md" "$repo_slug" "$pr_number" "$pr_title" "$pr_body" "$feedback" "$allowed_paths" "$gov_notes" "$diff_stat" >"$prompt_file"; then
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo ensamblar el prompt" "remote_build_engineer_prompt fallo" "$remove_base"
+    return 0
+  fi
+
+  local eng_rc=0
+  run_agent_headless "$clone_dir" "$ENGINEER_TIMEOUT_SEC" "$prompt_file" "$out_file" "$err_file" "$ENGINEER_CMD" || eng_rc=$?
+
+  if ! git_verify_integrity "$clone_dir" "$snap_file"; then
+    rm -rf "$clone_dir" "$baseline_file"
+    publish_engineer_pr_blocked "$repo_slug" "$pr_number" "$head_before" "Integridad .git alterada" "git_verify_integrity fallo" "$remove_base" "$marker"
+    return 0
+  fi
+
+  if [[ "$eng_rc" -ne 0 ]]; then
+    local sanitized=""
+    sanitized="$(remote_sanitize_error "$(cat -- "$err_file")" 20)"
+    publish_engineer_pr_blocked "$repo_slug" "$pr_number" "$head_before" "La ejecucion headless fallo (rc=$eng_rc)" "$sanitized" "$remove_base" "$marker"
+    return 0
+  fi
+
+  local verdict_state="" verdict_rc=0
+  verdict_state="$(remote_extract_verdict_file engineer "$out_file")" || verdict_rc=$?
+  if [[ "$verdict_rc" -ne 0 || "$verdict_state" == "state:blocked" ]]; then
+    publish_engineer_pr_blocked "$repo_slug" "$pr_number" "$head_before" "Veredicto invalido o BLOCKED" "el dictamen no cerro con VERDICT: DONE" "$remove_base" "$marker"
+    return 0
+  fi
+
+  local fallback_msg="fix(pr): apply feedback for #$pr_number"
+  if ! validate_engineer_output_and_commit "$clone_dir" "$base_sha" "$allowed_paths" "$out_file" "$fallback_msg"; then
+    rm -rf "$clone_dir" "$baseline_file"
+    publish_engineer_pr_blocked "$repo_slug" "$pr_number" "$head_before" "Salida del ingeniero rechazada" "frontera, symlink, secreto, Co-Authored-By o diff vacio" "$remove_base" "$marker"
+    return 0
+  fi
+
+  local head_after=""
+  head_after="$(gh pr view "$pr_number" --repo "$repo_slug" --json headRefOid --jq '.headRefOid' 2>/dev/null)" || head_after=""
+  if [[ -z "$head_after" || "$head_after" != "$head_before" ]]; then
+    rm -rf "$clone_dir" "$baseline_file"
+    publish_engineer_pr_blocked "$repo_slug" "$pr_number" "$head_before" "Cambio concurrente de head_sha" "head_before=$head_before head_after=$head_after" "$remove_base" "$marker"
+    return 0
+  fi
+
+  if ! git_push_trusted "$clone_dir" "$trusted_url" "HEAD:refs/heads/$pr_head_ref" >/dev/null 2>&1; then
+    rm -rf "$clone_dir" "$baseline_file"
+    publish_engineer_pr_blocked "$repo_slug" "$pr_number" "$head_before" "Push rechazado (non-fast-forward o remoto)" "git_push_trusted fallo" "$remove_base" "$marker"
+    return 0
+  fi
+
+  local new_head_sha=""
+  new_head_sha="$(git_safe "$clone_dir" rev-parse HEAD 2>/dev/null)" || new_head_sha=""
+  if [[ -z "$new_head_sha" ]]; then
+    publish_engineer_pr_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo resolver el nuevo head_sha" "git rev-parse fallo" "$remove_base" "$marker"
+    return 0
+  fi
+
+  {
+    printf '### [Ingeniero] — Implementación Remota\n\n'
+    printf 'PR #%s\n' "$pr_number"
+    printf 'head_sha: %s\n' "$new_head_sha"
+    printf 'previous_head_sha: %s\n\n' "$head_before"
+    remote_sanitize_output "$(cat -- "$out_file")"
+    printf '\n\n'
+    remote_engineer_run_marker pr "$pr_number" "$next_run" || true
+  } >"$comment_file"
+  if ! post_surface_comment pr "$repo_slug" "$pr_number" "$comment_file"; then
+    publish_engineer_pr_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo publicar el resultado" "gh pr comment fallo" "$remove_base" "$marker"
+    return 0
+  fi
+
+  if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:waiting-human" "run:ingeniero,state:running,state:needs-changes,state:blocked"; then
+    log "commit pusheado pero la transicion de labels fallo; $repo_slug#$pr_number queda en state:running"
+    blocked_count=$((blocked_count + 1))
+    return 0
+  fi
+  return 0
+}
+
 # Preflight environment before touching the loop.
 for tool in gh git flock timeout base64 sha256sum realpath; do
   command -v "$tool" >/dev/null 2>&1 || { log "$tool no esta instalado"; exit 1; }
@@ -1160,6 +1951,7 @@ out_file="$TMP_WORK/out"
 err_file="$TMP_WORK/err"
 comment_file="$TMP_WORK/comment"
 trusted_comments_file="$TMP_WORK/trusted_comments"
+trusted_last_comments_file="$TMP_WORK/trusted_last_comments"
 context_comments_file="$TMP_WORK/context_comments"
 
 if [[ "$OPT_DRY_RUN" -eq 0 ]]; then
@@ -1184,6 +1976,9 @@ for repo_slug in "${repos[@]}"; do
   repo_slug="${repo_slug%"${repo_slug##*[![:space:]]}"}"
   [[ -z "$repo_slug" ]] && continue
 
+  # M2: one process per surface item per tick even when both run:* labels are set.
+  declare -A seen_items=()
+
   list_rc=0
   list_out="$(gh pr list --repo "$repo_slug" --label "run:revisor" --state open --limit 50 --json number,headRefOid,labels --jq '.[] | [(.number|tostring), .headRefOid, ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || list_rc=$?
   if [[ "$list_rc" -ne 0 ]]; then
@@ -1199,8 +1994,33 @@ for repo_slug in "${repos[@]}"; do
       labels_csv=""
       IFS=$'\x1f' read -r pr_number head_before labels_csv <<<"$line" || true
       [[ -z "$pr_number" ]] && continue
+      item_key="pr:$pr_number"
+      if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
+      seen_items[$item_key]=1
       process_pr "$repo_slug" "$pr_number" "$head_before" "$labels_csv"
     done <<<"$list_out"
+  fi
+
+  eng_pr_rc=0
+  eng_pr_out="$(gh pr list --repo "$repo_slug" --label "run:ingeniero" --state open --limit 50 --json number,headRefOid,labels --jq '.[] | [(.number|tostring), .headRefOid, ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || eng_pr_rc=$?
+  if [[ "$eng_pr_rc" -ne 0 ]]; then
+    log "gh pr list (ingeniero) fallo para $repo_slug"
+    exit 1
+  fi
+
+  if [[ -n "$eng_pr_out" ]]; then
+    while IFS= read -r eng_pr_line; do
+      [[ -z "$eng_pr_line" ]] && continue
+      eng_pr_number=""
+      eng_head=""
+      eng_labels=""
+      IFS=$'\x1f' read -r eng_pr_number eng_head eng_labels <<<"$eng_pr_line" || true
+      [[ -z "$eng_pr_number" ]] && continue
+      item_key="pr:$eng_pr_number"
+      if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
+      seen_items[$item_key]=1
+      process_pr_engineer "$repo_slug" "$eng_pr_number" "$eng_head" "$eng_labels"
+    done <<<"$eng_pr_out"
   fi
 
   issue_rc=0
@@ -1217,6 +2037,9 @@ for repo_slug in "${repos[@]}"; do
       issue_labels=""
       IFS=$'\x1f' read -r issue_number issue_labels <<<"$issue_line" || true
       [[ -z "$issue_number" ]] && continue
+      item_key="issue:$issue_number"
+      if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
+      seen_items[$item_key]=1
       # I2: never audit a Pull Request through the Issues path.
       if gh pr view "$issue_number" --repo "$repo_slug" --json number >/dev/null 2>&1; then
         log "ignorando #$issue_number del flujo de Issues: es un PR"
@@ -1224,6 +2047,31 @@ for repo_slug in "${repos[@]}"; do
       fi
       process_issue_revisor "$repo_slug" "$issue_number" "$issue_labels"
     done <<<"$issue_out"
+  fi
+
+  eng_issue_rc=0
+  eng_issue_out="$(gh issue list --repo "$repo_slug" --state open --label "run:ingeniero" --limit 50 --json number,labels --jq '.[] | [(.number|tostring), ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || eng_issue_rc=$?
+  if [[ "$eng_issue_rc" -ne 0 ]]; then
+    log "gh issue list (ingeniero) fallo para $repo_slug"
+    exit 1
+  fi
+
+  if [[ -n "$eng_issue_out" ]]; then
+    while IFS= read -r eng_issue_line; do
+      [[ -z "$eng_issue_line" ]] && continue
+      eng_issue_number=""
+      eng_issue_labels=""
+      IFS=$'\x1f' read -r eng_issue_number eng_issue_labels <<<"$eng_issue_line" || true
+      [[ -z "$eng_issue_number" ]] && continue
+      item_key="issue:$eng_issue_number"
+      if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
+      seen_items[$item_key]=1
+      if gh pr view "$eng_issue_number" --repo "$repo_slug" --json number >/dev/null 2>&1; then
+        log "ignorando #$eng_issue_number del flujo de Issues: es un PR"
+        continue
+      fi
+      process_issue_engineer "$repo_slug" "$eng_issue_number" "$eng_issue_labels"
+    done <<<"$eng_issue_out"
   fi
 done
 

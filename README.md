@@ -78,6 +78,15 @@ Additional symlink targets outside the catalog can be added with `--custom-dir <
 - `tests/` — Automated validation scripts and isolated sociable test suites.
 - `LICENSE` — Apache License 2.0 text.
 
+## Remote Runner (Opt-In)
+
+`remote/poller.sh` is a one-shot, GitHub-first runner for the triad. It is opt-in and requires a local `remote.conf`; nothing runs in the background. Two roles are supported:
+
+- `run:revisor` — audits Issues and Pull Requests. On an approved PR that declares a single `ADR: docs/sprints/**/adr-NNN*.md` line, the runner certifies the ADR: the reviewer stays read-only, and the poller performs the commit and push (guarded by the `.git` integrity baseline and the `CERTIFIED_SHA` marker).
+- `run:ingeniero` — primary executor. On an Issue labelled `state:go` it creates the `ms/issue-<N>` branch and a Pull Request with `Closes #<N>`; on a PR labelled `state:needs-changes` it pushes a correction commit to the PR branch. The allowlist comes from an `ALLOWED_PATHS:` / `END_ALLOWED_PATHS` block in the Issue or PR; writes stay inside it, symlinks are rejected, and diffs are secret-scanned before commit/push.
+
+Configuration highlights: set `ENGINEER_CMD` (empty means no `run:ingeniero`, preserving reviewer-only setups), and keep `MAX_ENGINEER_RUNS` in `1..2` for a trusted-budget circuit breaker. `--dry-run` reports planned work without cloning, pushing, or mutating GitHub.
+
 ## Validation
 
 ```bash

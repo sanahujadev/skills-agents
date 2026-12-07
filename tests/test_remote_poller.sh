@@ -762,13 +762,46 @@ case "$group $action" in
   "pr list")
     log_call "pr list $*"
     if [[ "${MOCK_GH_LIST_FAIL:-0}" == "1" ]]; then exit 1; fi
-    if [[ -f "$state/pr_list.tsv" ]]; then cat "$state/pr_list.tsv"; fi
+    joined="$*"
+    if [[ "$joined" == *"--head"* && "$joined" == *"--json number"* ]]; then
+      if [[ "$joined" == *"length"* ]]; then
+        if [[ -f "$state/pr_head_count.txt" ]]; then cat "$state/pr_head_count.txt"; else printf '0\n'; fi
+      else
+        if [[ -f "$state/pr_head_number.txt" ]]; then cat "$state/pr_head_number.txt"; else printf '\n'; fi
+      fi
+      exit 0
+    fi
+    if [[ "$joined" == *"--label run:ingeniero"* ]]; then
+      if [[ -f "$state/eng_pr_list.tsv" ]]; then cat "$state/eng_pr_list.tsv"; fi
+    else
+      if [[ -f "$state/pr_list.tsv" ]]; then cat "$state/pr_list.tsv"; fi
+    fi
     exit 0
     ;;
   "issue list")
     log_call "issue list $*"
     if [[ "${MOCK_GH_ISSUE_LIST_FAIL:-0}" == "1" ]]; then exit 1; fi
-    if [[ -f "$state/issue_list.tsv" ]]; then cat "$state/issue_list.tsv"; fi
+    if [[ "$*" == *"--label run:ingeniero"* ]]; then
+      if [[ -f "$state/eng_issue_list.tsv" ]]; then cat "$state/eng_issue_list.tsv"; fi
+    else
+      if [[ -f "$state/issue_list.tsv" ]]; then cat "$state/issue_list.tsv"; fi
+    fi
+    exit 0
+    ;;
+  "repo view")
+    log_call "repo view $*"
+    if [[ -f "$state/default_branch.txt" ]]; then cat "$state/default_branch.txt"; fi
+    exit 0
+    ;;
+  "pr create")
+    log_call "pr create $*"
+    if [[ "${MOCK_GH_PR_CREATE_FAIL:-0}" == "1" ]]; then exit 1; fi
+    prev=""
+    for a in "$@"; do
+      if [[ "$prev" == "--body-file" ]]; then cp -- "$a" "$state/pr_create_body"; fi
+      prev="$a"
+    done
+    printf 'https://github.com/owner/repo/pull/%s\n' "${MOCK_PR_NUMBER:-20}"
     exit 0
     ;;
   "pr view")
@@ -820,6 +853,11 @@ case "$group $action" in
     if [[ "$joined" == *"--json comments"* ]]; then
       log_call "issue view comments $*"
       if [[ -f "$state/issue_comments.txt" ]]; then cat "$state/issue_comments.txt"; fi
+      exit 0
+    fi
+    if [[ "$joined" == *"--json body"* ]]; then
+      log_call "issue view body $*"
+      if [[ -f "$state/linked_issue_body.txt" ]]; then cat "$state/linked_issue_body.txt"; fi
       exit 0
     fi
     if [[ "$joined" == *"--json title,body"* ]]; then
@@ -927,6 +965,42 @@ exit "${MOCK_REVIEWER_RC:-0}"
 MOCK
 
 chmod +x "$MOCK_BIN/gh" "$MOCK_BIN/revmock"
+
+cat >"$MOCK_BIN/engmock" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+state="${MOCK_GH_DIR:?MOCK_GH_DIR not set}"
+count_file="$state/engcount"
+n=0
+if [[ -f "$count_file" ]]; then n="$(cat "$count_file")"; fi
+n=$((n + 1))
+printf '%s' "$n" >"$count_file"
+printf '%s\n' "$*" >>"$state/engineer_runs.log"
+printf '%s\n' "$PWD" >"$state/engineer_cwd.txt"
+cat >"$state/engineer_stdin.txt"
+if [[ "${MOCK_ENG_MUTATE_GITCONFIG:-0}" == "1" ]]; then
+  printf '\n# tamper\n' >>.git/config 2>/dev/null || true
+fi
+if [[ -n "${MOCK_ENG_SYMLINK:-}" ]]; then
+  mkdir -p "$(dirname -- "$MOCK_ENG_SYMLINK")"
+  ln -sfn /etc/passwd "$MOCK_ENG_SYMLINK"
+fi
+if [[ -n "${MOCK_ENG_FILE:-}" ]]; then
+  mkdir -p "$(dirname -- "$MOCK_ENG_FILE")"
+  printf '%s' "${MOCK_ENG_CONTENT:-engineer output}" >"$MOCK_ENG_FILE"
+fi
+if [[ -n "${MOCK_ENG_COMMIT_MSG:-}" ]]; then
+  git add -A >/dev/null 2>&1 || true
+  git -c user.name=eng -c user.email=eng@example.invalid commit -q --no-verify -m "$MOCK_ENG_COMMIT_MSG" >/dev/null 2>&1 || true
+fi
+if [[ -n "${MOCK_ENG_STDOUT_EXTRA:-}" ]]; then printf '%s\n' "$MOCK_ENG_STDOUT_EXTRA"; fi
+if [[ -n "${MOCK_ENG_COMMIT_MSG_LINE:-}" ]]; then printf 'COMMIT_MSG: %s\n' "$MOCK_ENG_COMMIT_MSG_LINE"; fi
+printf '%s\n' "${MOCK_ENG_VERDICT:-VERDICT: DONE}"
+if [[ -n "${MOCK_ENG_STDERR:-}" ]]; then printf '%s\n' "$MOCK_ENG_STDERR" >&2; fi
+exit "${MOCK_ENG_RC:-0}"
+MOCK
+
+chmod +x "$MOCK_BIN/engmock"
 export PATH="$MOCK_BIN:$BASE_PATH_FOR_TESTS"
 
 prepare_case() {
@@ -939,18 +1013,25 @@ prepare_case() {
   export XDG_CONFIG_HOME="$CASE_DIR/xdg-config"
   export MOCK_GH_DIR="$CASE_DIR/gh"
   unset MOCK_GH_AUTH_FAIL MOCK_GH_LIST_FAIL MOCK_GH_CLONE_FAIL MOCK_GH_API_USER_FAIL MOCK_GH_ISSUE_LIST_FAIL MOCK_VERDICT MOCK_REVIEWER_RC MOCK_REVIEWER_STDERR MOCK_RETRY_INVALID MOCK_MUTATE_CLONE MOCK_MUTATE_GITCONFIG
+  unset MOCK_GH_PR_CREATE_FAIL MOCK_PR_NUMBER MOCK_ENG_VERDICT MOCK_ENG_RC MOCK_ENG_STDERR MOCK_ENG_FILE MOCK_ENG_CONTENT MOCK_ENG_SYMLINK MOCK_ENG_MUTATE_GITCONFIG MOCK_ENG_COMMIT_MSG MOCK_ENG_COMMIT_MSG_LINE MOCK_ENG_STDOUT_EXTRA
   printf 'main\n' >"$MOCK_GH_DIR/base_ref.txt"
   printf 'feature\n' >"$MOCK_GH_DIR/head_ref.txt"
   printf 'false\n' >"$MOCK_GH_DIR/is_cross_repository.txt"
+  printf 'main\n' >"$MOCK_GH_DIR/default_branch.txt"
   printf 'Test PR\n' >"$MOCK_GH_DIR/title.txt"
   printf 'PR body\n' >"$MOCK_GH_DIR/body.txt"
   : >"$MOCK_GH_DIR/comments.txt"
   : >"$MOCK_GH_DIR/pr_list.tsv"
+  : >"$MOCK_GH_DIR/eng_pr_list.tsv"
   : >"$MOCK_GH_DIR/pr_numbers.txt"
+  printf '0\n' >"$MOCK_GH_DIR/pr_head_count.txt"
+  : >"$MOCK_GH_DIR/pr_head_number.txt"
   : >"$MOCK_GH_DIR/issue_list.tsv"
+  : >"$MOCK_GH_DIR/eng_issue_list.tsv"
   : >"$MOCK_GH_DIR/issue_comments.txt"
   : >"$MOCK_GH_DIR/issue_title.txt"
   : >"$MOCK_GH_DIR/issue_body.txt"
+  : >"$MOCK_GH_DIR/linked_issue_body.txt"
   # The bare fixture exposes a real main branch and refs/pull/12/head so that
   # git fetch origin pull/12/head and git diff base...head work offline (M4).
   local work="$CASE_DIR/work"
@@ -1003,17 +1084,41 @@ set_issue() {
   printf '%s\x1f%s\n' "$num" "$labels" >"$MOCK_GH_DIR/issue_list.tsv"
 }
 
+set_eng_pr() {
+  local sha="$1"
+  local labels="$2"
+  printf '12\x1f%s\x1f%s\n' "$sha" "$labels" >"$MOCK_GH_DIR/eng_pr_list.tsv"
+  printf '%s' "$sha" >"$MOCK_GH_DIR/head_before.txt"
+}
+
+set_eng_issue() {
+  local num="$1"
+  local labels="$2"
+  printf '%s\x1f%s\n' "$num" "$labels" >"$MOCK_GH_DIR/eng_issue_list.tsv"
+}
+
 write_conf() {
   local reviewer_cmd="$1"
   CASE_CONF="$CASE_DIR/remote.conf"
   {
     printf 'REMOTE_REPOS=owner/repo\n'
     [[ -n "$reviewer_cmd" ]] && printf 'REVIEWER_CMD=%s\n' "$reviewer_cmd"
-    printf 'AGENT_ENV_ALLOWLIST=MOCK_GH_DIR,MOCK_VERDICT,MOCK_REVIEWER_RC,MOCK_REVIEWER_STDERR,MOCK_RETRY_INVALID,MOCK_MUTATE_CLONE,MOCK_MUTATE_GITCONFIG\n'
+    printf 'AGENT_ENV_ALLOWLIST=MOCK_GH_DIR,MOCK_VERDICT,MOCK_REVIEWER_RC,MOCK_REVIEWER_STDERR,MOCK_RETRY_INVALID,MOCK_MUTATE_CLONE,MOCK_MUTATE_GITCONFIG,MOCK_ENG_VERDICT,MOCK_ENG_RC,MOCK_ENG_STDERR,MOCK_ENG_FILE,MOCK_ENG_CONTENT,MOCK_ENG_SYMLINK,MOCK_ENG_MUTATE_GITCONFIG,MOCK_ENG_COMMIT_MSG,MOCK_ENG_COMMIT_MSG_LINE,MOCK_ENG_STDOUT_EXTRA\n'
     printf 'TURN_TIMEOUT_SEC=30\n'
     printf 'MAX_COMMENTS_CONTEXT=5\n'
     printf 'MAX_DIFF_LINES=50\n'
   } >"$CASE_CONF"
+}
+
+write_eng_conf() {
+  local reviewer_cmd="$1"
+  local engineer_cmd="$2"
+  write_conf "$reviewer_cmd"
+  {
+    printf 'ENGINEER_CMD=%s\n' "$engineer_cmd"
+    printf 'ENGINEER_TIMEOUT_SEC=120\n'
+    printf 'MAX_ENGINEER_RUNS=2\n'
+  } >>"$CASE_CONF"
 }
 
 POLLER_RC=0
@@ -2494,6 +2599,413 @@ if [[ "$(wc -l <"$MOCK_GH_DIR/comment_calls.log")" -ne 1 ]]; then
   _fail "ms3 post-cert no duplicate" "expected exactly one published comment"
 fi
 unset MOCK_VERDICT
+
+# ==========================================================================
+# MS4 (PDR-009) — run:ingeniero primary executor
+# ==========================================================================
+
+assert_bare_ref_exists() {
+  local name="$1"
+  local ref="$2"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if ! git -C "$MOCK_GH_DIR/bare.git" rev-parse --verify --quiet "$ref" >/dev/null 2>&1; then
+    _fail "$name" "expected $ref in bare repo"
+  fi
+}
+
+assert_bare_ref_absent() {
+  local name="$1"
+  local ref="$2"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if git -C "$MOCK_GH_DIR/bare.git" rev-parse --verify --quiet "$ref" >/dev/null 2>&1; then
+    _fail "$name" "expected $ref absent in bare repo"
+  fi
+}
+
+ms4_issue_body_adr() {
+  printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n\nADR: %s\n' "$ms3_adr_path" >"$MOCK_GH_DIR/issue_body.txt"
+}
+
+# GIVEN an Issue with state:go, ALLOWED_PATHS and a valid ADR
+# WHEN the engineer edits an allowed file and emits DONE
+# THEN the branch is pushed, the PR is created and both surfaces move to waiting-human
+# WHY this is the primary run:ingeniero happy path
+prepare_case "ms4_issue_happy"
+set_eng_issue 20 "run:ingeniero,state:go"
+printf 'Issue title' >"$MOCK_GH_DIR/issue_title.txt"
+ms4_issue_body_adr
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_FILE="src/a.txt"
+export MOCK_ENG_CONTENT="hello"
+export MOCK_ENG_COMMIT_MSG_LINE="feat: add src/a.txt"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue happy rc" 0
+assert_bare_ref_exists "ms4 issue happy branch" "refs/heads/ms/issue-20"
+git -C "$MOCK_GH_DIR/bare.git" diff --name-only main refs/heads/ms/issue-20 >"$TMP_DIR/ms4_happy_diff" 2>/dev/null || true
+assert_path_equals "ms4 issue happy single file" "$TMP_DIR/ms4_happy_diff" "src/a.txt"
+assert_path_contains "ms4 issue happy pr closes" "$MOCK_GH_DIR/pr_create_body" "Closes #20"
+assert_path_contains "ms4 issue happy pr allowed" "$MOCK_GH_DIR/pr_create_body" "ALLOWED_PATHS:"
+assert_path_contains "ms4 issue happy pr end" "$MOCK_GH_DIR/pr_create_body" "END_ALLOWED_PATHS"
+assert_path_contains "ms4 issue happy pr adr" "$MOCK_GH_DIR/pr_create_body" "ADR: $ms3_adr_path"
+assert_path_contains "ms4 issue happy pr marker" "$MOCK_GH_DIR/pr_create_body" "<!-- remote-triad:eng:issue=20:run=1 -->"
+assert_path_contains "ms4 issue happy pr waiting" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:waiting-human"
+assert_path_contains "ms4 issue happy issue waiting" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:waiting-human"
+assert_path_contains "ms4 issue happy issue remove" "$MOCK_GH_DIR/issue_edit_calls.log" "--remove-label run:ingeniero,state:running,state:go,state:blocked"
+assert_path_contains "ms4 issue happy issue comment" "$MOCK_GH_DIR/issue_last_comment_body" "PR creado: #20"
+assert_path_contains "ms4 issue happy issue marker" "$MOCK_GH_DIR/issue_last_comment_body" "eng:issue=20:run=1"
+unset MOCK_ENG_FILE MOCK_ENG_CONTENT MOCK_ENG_COMMIT_MSG_LINE
+
+# GIVEN an Issue with run:ingeniero but no state:go
+# WHEN the poller preflights
+# THEN it blocks without invoking the engineer and without a budget marker
+# WHY state:go gates execution
+prepare_case "ms4_issue_no_go"
+set_eng_issue 21 "run:ingeniero"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue no go rc" 0
+assert_path_contains "ms4 issue no go blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms4 issue no go no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+assert_path_not_contains "ms4 issue no go no marker" "$MOCK_GH_DIR/issue_last_comment_body" "remote-triad:eng:issue="
+
+# GIVEN ENGINEER_CMD is empty
+# WHEN a run:ingeniero Issue is processed
+# THEN it blocks without invoking an engineer
+# WHY ADR-008 reviewer-only configs must fail closed, not fall through
+prepare_case "ms4_issue_no_cmd"
+set_eng_issue 22 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_conf "$MOCK_BIN/revmock --flag"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue no cmd rc" 0
+assert_path_contains "ms4 issue no cmd blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms4 issue no cmd no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+
+# GIVEN two trusted eng:issue markers (budget 2/2)
+# WHEN the poller budgets the run
+# THEN it blocks without invoking the engineer
+# WHY C3 enforces MAX_ENGINEER_RUNS
+prepare_case "ms4_issue_budget"
+set_eng_issue 23 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+add_issue_comment sanahujadev "<!-- remote-triad:eng:issue=23:run=1 -->"
+add_issue_comment sanahujadev "<!-- remote-triad:eng:issue=23:run=2 -->"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue budget rc" 0
+assert_path_contains "ms4 issue budget blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms4 issue budget no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+
+# GIVEN the engineer writes a denied .github path
+# WHEN the write boundary is checked
+# THEN it blocks with a budget marker and no push
+# WHY C1/I3/M-f are fail-closed
+prepare_case "ms4_issue_forbidden"
+set_eng_issue 24 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_FILE=".github/workflows/x.yml"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue forbidden rc" 0
+assert_path_contains "ms4 issue forbidden blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_bare_ref_absent "ms4 issue forbidden no push" "refs/heads/ms/issue-24"
+assert_path_contains "ms4 issue forbidden marker" "$MOCK_GH_DIR/issue_last_comment_body" "eng:issue=24:run=1"
+unset MOCK_ENG_FILE
+
+# GIVEN the engineer creates a symlink on an allowed path
+# WHEN the output is validated
+# THEN it blocks with no push
+# WHY M1 rejects symlink escapes
+prepare_case "ms4_issue_symlink"
+set_eng_issue 25 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_SYMLINK="src/link"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue symlink rc" 0
+assert_path_contains "ms4 issue symlink blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_bare_ref_absent "ms4 issue symlink no push" "refs/heads/ms/issue-25"
+unset MOCK_ENG_SYMLINK
+
+# GIVEN the engineer leaves a secret in an allowed file
+# WHEN the diff is secret-scanned
+# THEN it blocks with no push
+# WHY C4 scans tracked and untracked content before commit
+prepare_case "ms4_issue_secret"
+set_eng_issue 26 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_FILE="src/secret.txt"
+export MOCK_ENG_CONTENT="ghp_1234567890abcdef1234567890"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue secret rc" 0
+assert_path_contains "ms4 issue secret blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_bare_ref_absent "ms4 issue secret no push" "refs/heads/ms/issue-26"
+unset MOCK_ENG_FILE MOCK_ENG_CONTENT
+
+# GIVEN the engineer makes no changes
+# WHEN the output is validated
+# THEN it blocks (empty diff) with no push
+# WHY an empty implementation is not a valid result
+prepare_case "ms4_issue_empty"
+set_eng_issue 27 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue empty rc" 0
+assert_path_contains "ms4 issue empty blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_bare_ref_absent "ms4 issue empty no push" "refs/heads/ms/issue-27"
+
+# GIVEN the engineer commits with Co-Authored-By
+# WHEN the commit log is inspected
+# THEN it blocks with no push
+# WHY the triad forbids AI attribution
+prepare_case "ms4_issue_coauthor"
+set_eng_issue 28 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_FILE="src/a.txt"
+export MOCK_ENG_COMMIT_MSG=$'feat: x\n\nCo-Authored-By: Bad <bad@example.com>'
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue coauthor rc" 0
+assert_path_contains "ms4 issue coauthor blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_bare_ref_absent "ms4 issue coauthor no push" "refs/heads/ms/issue-28"
+unset MOCK_ENG_FILE MOCK_ENG_COMMIT_MSG
+
+# GIVEN the engineer tampers with .git/config
+# WHEN the integrity snapshot is verified
+# THEN it blocks, discards the clone and does not push
+# WHY C2/I1 distrust the agent
+prepare_case "ms4_issue_integrity"
+set_eng_issue 29 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_FILE="src/a.txt"
+export MOCK_ENG_MUTATE_GITCONFIG=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue integrity rc" 0
+assert_path_contains "ms4 issue integrity blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms4 issue integrity discards clone" "$XDG_DATA_HOME/skills-agents-remote/repos/owner__repo"
+assert_bare_ref_absent "ms4 issue integrity no push" "refs/heads/ms/issue-29"
+unset MOCK_ENG_FILE MOCK_ENG_MUTATE_GITCONFIG
+
+# GIVEN an open PR already exists for ms/issue-30
+# WHEN the poller preflights
+# THEN it blocks without cloning or invoking the engineer
+# WHY the Issue path must not duplicate an open PR
+prepare_case "ms4_issue_pr_exists"
+set_eng_issue 30 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+printf '1\n' >"$MOCK_GH_DIR/pr_head_count.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue pr exists rc" 0
+assert_path_contains "ms4 issue pr exists blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms4 issue pr exists no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+
+# GIVEN the remote branch ms/issue-31 already exists without an open PR
+# WHEN the poller prepares the clone
+# THEN it blocks without overwriting the branch or invoking the engineer
+# WHY M6 keeps the remote branch fail-closed
+prepare_case "ms4_issue_remote_branch"
+git -C "$CASE_DIR/work" push -q "$MOCK_GH_DIR/bare.git" main:refs/heads/ms/issue-31
+set_eng_issue 31 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue remote branch rc" 0
+assert_path_contains "ms4 issue remote branch blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms4 issue remote branch no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+
+# GIVEN the push succeeds but gh pr create fails
+# WHEN the poller applies the N2 rollback
+# THEN it deletes the remote branch and blocks with a budget marker
+# WHY a pushed branch without a PR must not be orphaned silently
+prepare_case "ms4_issue_pr_create_fail"
+set_eng_issue 32 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_FILE="src/a.txt"
+export MOCK_GH_PR_CREATE_FAIL=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue pr create fail rc" 0
+assert_path_contains "ms4 issue pr create fail blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_bare_ref_absent "ms4 issue pr create fail rollback" "refs/heads/ms/issue-32"
+assert_path_contains "ms4 issue pr create fail marker" "$MOCK_GH_DIR/issue_last_comment_body" "eng:issue=32:run=1"
+unset MOCK_ENG_FILE MOCK_GH_PR_CREATE_FAIL
+
+# GIVEN a run:ingeniero Issue and --dry-run
+# WHEN the poller runs
+# THEN it reports the planned run with zero mutations and no clone
+# WHY dry-run must stay side-effect free
+prepare_case "ms4_issue_dryrun"
+set_eng_issue 33 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --dry-run --config "$CASE_CONF"
+assert_poller_rc "ms4 issue dryrun rc" 0
+assert_poller_out_contains "ms4 issue dryrun line" "[DRY-RUN] ENGINEER-ISSUE owner/repo#33"
+assert_path_missing "ms4 issue dryrun no data dir" "$XDG_DATA_HOME/skills-agents-remote"
+assert_path_missing "ms4 issue dryrun no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+assert_path_missing "ms4 issue dryrun no edits" "$MOCK_GH_DIR/issue_edit_calls.log"
+
+# GIVEN a dry-run Issue that fails a precondition
+# WHEN the poller preflights
+# THEN it prints a DRY-RUN blocked line without mutating
+# WHY R2 forbids precondition failures from mutating during dry-run
+prepare_case "ms4_issue_dryrun_blocked"
+set_eng_issue 34 "run:ingeniero"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --dry-run --config "$CASE_CONF"
+assert_poller_rc "ms4 issue dryrun blocked rc" 0
+assert_poller_out_contains "ms4 issue dryrun blocked line" "[DRY-RUN] BLOCKED-ISSUE owner/repo#34"
+assert_path_missing "ms4 issue dryrun blocked no comment" "$MOCK_GH_DIR/issue_comment_calls.log"
+assert_path_missing "ms4 issue dryrun blocked no edits" "$MOCK_GH_DIR/issue_edit_calls.log"
+
+# GIVEN a PR with state:needs-changes, a linked Issue with 1 prior run and allowed src/
+# WHEN the engineer edits an allowed file and emits DONE
+# THEN a new commit is pushed to the PR branch, the PR is commented and moves to waiting-human
+# WHY this is the run:ingeniero PR happy path with combined budget
+prepare_case "ms4_pr_happy"
+set_eng_pr "$FEATURE_SHA" "run:ingeniero,state:needs-changes"
+printf 'Closes #40\nALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/body.txt"
+add_issue_comment sanahujadev "<!-- remote-triad:eng:issue=40:run=1 -->"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_FILE="src/a.txt"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 pr happy rc" 0
+assert_bare_ref_exists "ms4 pr happy branch" "refs/heads/feature"
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$(git -C "$MOCK_GH_DIR/bare.git" rev-parse "refs/heads/feature^" 2>/dev/null)" != "$FEATURE_SHA" ]]; then
+  _fail "ms4 pr happy parent" "new commit must descend from HEAD_BEFORE"
+fi
+assert_path_contains "ms4 pr happy waiting" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:waiting-human"
+assert_path_contains "ms4 pr happy remove" "$MOCK_GH_DIR/edit_calls.log" "--remove-label run:ingeniero,state:running,state:needs-changes,state:blocked"
+assert_path_contains "ms4 pr happy comment marker" "$MOCK_GH_DIR/last_comment_body" "eng:pr=12:run=2"
+assert_path_contains "ms4 pr happy comment head" "$MOCK_GH_DIR/last_comment_body" "head_sha:"
+unset MOCK_ENG_FILE
+
+# GIVEN a PR without state:needs-changes
+# WHEN the poller preflights
+# THEN it blocks without invoking the engineer
+# WHY PR corrections require the needs-changes state
+prepare_case "ms4_pr_no_needs_changes"
+set_eng_pr "$FEATURE_SHA" "run:ingeniero"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 pr no needs changes rc" 0
+assert_path_contains "ms4 pr no needs changes blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms4 pr no needs changes no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+
+# GIVEN a cross-repository PR
+# WHEN the poller preflights
+# THEN it blocks without invoking the engineer
+# WHY I3 keeps fork push out of scope
+prepare_case "ms4_pr_cross"
+set_eng_pr "$FEATURE_SHA" "run:ingeniero,state:needs-changes"
+printf 'Closes #41\nALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/body.txt"
+printf 'true\n' >"$MOCK_GH_DIR/is_cross_repository.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 pr cross rc" 0
+assert_path_contains "ms4 pr cross blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms4 pr cross no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+
+# GIVEN a PR body without ALLOWED_PATHS but a linked Issue that has it
+# WHEN the poller resolves the allowlist
+# THEN it proceeds and invokes the engineer
+# WHY C1 allows the allowlist to live in the linked Issue
+prepare_case "ms4_pr_allowed_from_issue"
+set_eng_pr "$FEATURE_SHA" "run:ingeniero,state:needs-changes"
+printf 'Closes #42\n' >"$MOCK_GH_DIR/body.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/linked_issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_FILE="src/a.txt"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 pr allowed from issue rc" 0
+assert_path_exists "ms4 pr allowed from issue ran" "$MOCK_GH_DIR/engineer_runs.log"
+assert_bare_ref_exists "ms4 pr allowed from issue branch" "refs/heads/feature"
+unset MOCK_ENG_FILE
+
+# GIVEN one trusted PR marker and one trusted Issue marker (combined 2/2)
+# WHEN the poller budgets the PR run
+# THEN it blocks without invoking the engineer
+# WHY the budget is combined across the PR and its linked Issue
+prepare_case "ms4_pr_budget_combined"
+set_eng_pr "$FEATURE_SHA" "run:ingeniero,state:needs-changes"
+printf 'Closes #43\nALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/body.txt"
+add_pr_comment sanahujadev "<!-- remote-triad:eng:pr=12:run=1 -->"
+add_issue_comment sanahujadev "<!-- remote-triad:eng:issue=43:run=1 -->"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 pr budget rc" 0
+assert_path_contains "ms4 pr budget blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms4 pr budget no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+
+# GIVEN a run:ingeniero PR and --dry-run
+# WHEN the poller runs
+# THEN it reports the planned run with zero mutations
+# WHY dry-run must stay side-effect free for PRs
+prepare_case "ms4_pr_dryrun"
+set_eng_pr "$FEATURE_SHA" "run:ingeniero,state:needs-changes"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --dry-run --config "$CASE_CONF"
+assert_poller_rc "ms4 pr dryrun rc" 0
+assert_poller_out_contains "ms4 pr dryrun line" "[DRY-RUN] ENGINEER-PR owner/repo#12"
+assert_path_missing "ms4 pr dryrun no data dir" "$XDG_DATA_HOME/skills-agents-remote"
+assert_path_missing "ms4 pr dryrun no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+assert_path_missing "ms4 pr dryrun no edits" "$MOCK_GH_DIR/edit_calls.log"
+
+# GIVEN the PR head moved while the engineer was running
+# WHEN the poller revalidates HEAD_AFTER
+# THEN it blocks without pushing and emits a budget marker
+# WHY I5 treats concurrent head changes as fail-closed
+prepare_case "ms4_pr_head_moved"
+set_eng_pr "$FEATURE_SHA" "run:ingeniero,state:needs-changes"
+printf 'Closes #44\nALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/body.txt"
+printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n' >"$MOCK_GH_DIR/head_after.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_FILE="src/a.txt"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 pr head moved rc" 0
+assert_path_contains "ms4 pr head moved blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_bare_ref_absent "ms4 pr head moved no push" "refs/heads/feature"
+assert_path_contains "ms4 pr head moved marker" "$MOCK_GH_DIR/last_comment_body" "eng:pr=12:run=1"
+unset MOCK_ENG_FILE
+
+# GIVEN a PR and an Issue both carrying run:revisor and run:ingeniero
+# WHEN the poller processes the tick
+# THEN only one blocked comment is emitted for the PR
+# WHY M2 dedups by surface within a tick
+prepare_case "ms4_dedup_both_labels"
+printf '12\x1f%s\x1f%s\n' "$FEATURE_SHA" "run:revisor,run:ingeniero" >"$MOCK_GH_DIR/pr_list.tsv"
+printf '12\x1f%s\x1f%s\n' "$FEATURE_SHA" "run:revisor,run:ingeniero" >"$MOCK_GH_DIR/eng_pr_list.tsv"
+printf '%s' "$FEATURE_SHA" >"$MOCK_GH_DIR/head_before.txt"
+write_conf "$MOCK_BIN/revmock --flag"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 dedup rc" 0
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$(wc -l <"$MOCK_GH_DIR/comment_calls.log" 2>/dev/null || printf '0')" -ne 1 ]]; then
+  _fail "ms4 dedup single comment" "expected exactly one PR comment for the dual-label conflict"
+fi
 
 # __MS3PART2__
 
