@@ -3,19 +3,21 @@ set -euo pipefail
 
 SCRIPT_DIR="$(realpath -- "$(dirname -- "${BASH_SOURCE[0]}")")"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+REAL_HOME="${HOME:-}"
 
 usage() {
   cat <<'EOF'
 Usage: remote/poller.sh [--once] [--dry-run] [--strict] [--config <path>] [--help]
 
-Runs one remote-triad tick (PDR-008 / MS2) for the repositories enabled in
-remote.conf. With --dry-run it reports the work it would do without mutating
-GitHub, writing data directories, cloning, or invoking the reviewer command.
+Runs one remote-triad tick (PDR-009 / MS2) for the repositories enabled in
+remote.conf. It audits open Pull Requests and Issues labelled run:revisor. With
+--dry-run it reports the work it would do without mutating GitHub, writing data
+directories, cloning, or invoking the reviewer command.
 
 Options:
-  --once            Run a single tick (default behavior in Sprint 008).
+  --once            Run a single tick (default behavior).
   --dry-run         Report actions without any mutation or reviewer execution.
-  --strict          Exit 3 if at least one PR ended in state:blocked.
+  --strict          Exit 3 if at least one PR or Issue ended in state:blocked.
   --config <path>   Config file (default: ${XDG_CONFIG_HOME:-$HOME/.config}/skills-agents/remote.conf).
   -h, --help        Show this help message and exit 0.
 
@@ -23,7 +25,7 @@ Exit codes:
   0  Tick completed, no work pending, or another instance holds the lock.
   1  Fatal environment error (config, reviewer command, skill, tooling or auth).
   2  Invalid CLI usage.
-  3  (--strict only) at least one PR ended blocked.
+  3  (--strict only) at least one PR or Issue ended blocked.
 EOF
 }
 
@@ -100,6 +102,9 @@ cleanup() {
 trap cleanup EXIT
 
 blocked_count=0
+REVIEWER_VERDICT_STATE=""
+REVIEWER_FAILURE_KIND=""
+REVIEWER_CLI_RC=0
 
 build_remove_list() {
   local labels_csv="$1"
@@ -118,6 +123,30 @@ build_remove_list() {
   (IFS=','; printf '%s' "${out[*]}")
 }
 
+post_surface_comment() {
+  local surface="$1"
+  local repo="$2"
+  local number="$3"
+  local bodyfile="$4"
+  gh "$surface" comment "$number" --repo "$repo" --body-file "$bodyfile"
+}
+
+apply_surface_state() {
+  local surface="$1"
+  local repo="$2"
+  local number="$3"
+  local add="$4"
+  local remove_csv="$5"
+  local -a args=("$surface" edit "$number" --repo "$repo")
+  if [[ -n "$add" ]]; then
+    args+=(--add-label "$add")
+  fi
+  if [[ -n "$remove_csv" ]]; then
+    args+=(--remove-label "$remove_csv")
+  fi
+  gh "${args[@]}"
+}
+
 blocked_comment_body() {
   local title="$1"
   local detail="$2"
@@ -133,26 +162,16 @@ blocked_comment_body() {
   } >"$comment_file"
 }
 
-post_comment() {
-  local repo="$1"
-  local pr="$2"
-  local bodyfile="$3"
-  gh pr comment "$pr" --repo "$repo" --body-file "$bodyfile"
-}
-
-apply_state() {
-  local repo="$1"
-  local pr="$2"
-  local add="$3"
-  local remove_csv="$4"
-  local -a args=(pr edit "$pr" --repo "$repo")
-  if [[ -n "$add" ]]; then
-    args+=(--add-label "$add")
-  fi
-  if [[ -n "$remove_csv" ]]; then
-    args+=(--remove-label "$remove_csv")
-  fi
-  gh "${args[@]}"
+blocked_issue_comment_body() {
+  local title="$1"
+  local detail="$2"
+  local issue="$3"
+  {
+    printf '### [Revisor Técnico] — Auditoría de Orden\n\n'
+    printf 'Issue #%s\n\n' "$issue"
+    printf '%s\n\n' "$title"
+    printf '%s\n\n' "$detail"
+  } >"$comment_file"
 }
 
 publish_blocked() {
@@ -162,10 +181,261 @@ publish_blocked() {
   local title="$4"
   local detail="$5"
   local remove_csv="$6"
+  detail="$(remote_sanitize_output "$detail")"
   blocked_comment_body "$title" "$detail" "$pr" "$head"
-  post_comment "$repo" "$pr" "$comment_file" || log "no se pudo comentar en $repo#$pr"
-  apply_state "$repo" "$pr" "state:blocked" "$remove_csv" || log "no se pudo aplicar state:blocked en $repo#$pr"
+  post_surface_comment pr "$repo" "$pr" "$comment_file" || log "no se pudo comentar en $repo#$pr"
+  apply_surface_state pr "$repo" "$pr" "state:blocked" "$remove_csv" || log "no se pudo aplicar state:blocked en $repo#$pr"
   blocked_count=$((blocked_count + 1))
+}
+
+publish_issue_blocked() {
+  local repo="$1"
+  local issue="$2"
+  local title="$3"
+  local detail="$4"
+  local remove_csv="$5"
+  detail="$(remote_sanitize_output "$detail")"
+  blocked_issue_comment_body "$title" "$detail" "$issue"
+  post_surface_comment issue "$repo" "$issue" "$comment_file" || log "no se pudo comentar en issue $repo#$issue"
+  apply_surface_state issue "$repo" "$issue" "state:blocked" "$remove_csv" || log "no se pudo aplicar state:blocked en issue $repo#$issue"
+  blocked_count=$((blocked_count + 1))
+}
+
+# fetch_comments_split <surface> <repo> <number>
+# Writes trusted_comments_file (bodies by TRUSTED_ACTORS) and context_comments_file
+# (last MAX_COMMENTS_CONTEXT bodies of any author). Both preserve decoded bytes.
+fetch_comments_split() {
+  local surface="$1"
+  local repo="$2"
+  local number="$3"
+
+  local raw=""
+  local rc=0
+  raw="$(gh "$surface" view "$number" --repo "$repo" --json comments --jq '.comments[] | [(.author.login // ""), ((.body // "") | @base64)] | join("\u001f")' 2>/dev/null)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    return 1
+  fi
+
+  : >"$trusted_comments_file"
+  : >"$context_comments_file"
+
+  if [[ -z "$raw" ]]; then
+    return 0
+  fi
+
+  local line author b64 body
+  local -a context=()
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    if [[ "$line" != *$'\x1f'* ]]; then
+      return 1
+    fi
+    author="${line%%$'\x1f'*}"
+    b64="${line#*$'\x1f'}"
+    body="$(printf '%s' "$b64" | base64 -d 2>/dev/null)" || return 1
+    if remote_is_trusted_actor "$author" "$TRUSTED_ACTORS"; then
+      printf '%s\n' "$body" >>"$trusted_comments_file"
+    fi
+    context+=("$body")
+  done <<<"$raw"
+
+  local n="${#context[@]}"
+  local start=$((n - MAX_COMMENTS_CONTEXT))
+  if (( start < 0 )); then
+    start=0
+  fi
+  local i
+  for (( i = start; i < n; i++ )); do
+    printf '%s\n' "${context[$i]}" >>"$context_comments_file"
+  done
+
+  return 0
+}
+
+# prepare_agent_home <dest_dir>
+# Builds an ephemeral HOME seeded from AGENT_CONFIG_SEED. Rejects protected seeds and
+# any copied symlink that resolves outside the agent home (I1/O1).
+prepare_agent_home() {
+  local dest="$1"
+  mkdir -p "$dest/.config" "$dest/.local/share" "$dest/.cache" "$dest/gh-empty" || return 1
+  chmod 700 "$dest" "$dest/.config" "$dest/.local/share" "$dest/.cache" "$dest/gh-empty" 2>/dev/null || true
+
+  if [[ -z "${AGENT_CONFIG_SEED:-}" ]]; then
+    return 0
+  fi
+
+  local -a seeds=()
+  IFS=',' read -r -a seeds <<<"$AGENT_CONFIG_SEED"
+  local seed seed_abs real_seed p rel dest_path special
+  for seed in "${seeds[@]}"; do
+    seed="${seed#"${seed%%[![:space:]]*}"}"
+    seed="${seed%"${seed##*[![:space:]]}"}"
+    if [[ -z "$seed" ]]; then
+      return 1
+    fi
+
+    seed_abs="$seed"
+    if [[ "$seed_abs" == "~" ]]; then
+      seed_abs="$REAL_HOME"
+    elif [[ "$seed_abs" == "~/"* ]]; then
+      seed_abs="$REAL_HOME/${seed_abs#~/}"
+    fi
+
+    if [[ ! -e "$seed_abs" ]]; then
+      return 1
+    fi
+    real_seed="$(realpath -- "$seed_abs" 2>/dev/null)" || return 1
+
+    for p in "$REAL_HOME/.ssh" "$REAL_HOME/.config/gh" "$REAL_HOME/.git-credentials" "$REAL_HOME/.netrc"; do
+      if [[ "$real_seed" == "$p" || "$real_seed" == "$p"/* || "$p" == "$real_seed"/* ]]; then
+        return 1
+      fi
+    done
+    if [[ "$real_seed" == "$REAL_HOME" || "$real_seed" == "$REAL_HOME/.config" ]]; then
+      return 1
+    fi
+
+    # M3: only regular files, directories and (scanned) symlinks are allowed.
+    special="$(find "$seed_abs" -mindepth 0 ! -type f ! -type d ! -type l -print -quit 2>/dev/null)"
+    if [[ -n "$special" ]]; then
+      return 1
+    fi
+
+    if [[ "$real_seed" == "$REAL_HOME"/* ]]; then
+      rel="${real_seed#"$REAL_HOME"/}"
+      dest_path="$dest/$rel"
+    else
+      dest_path="$dest/.config/$(basename -- "$real_seed")"
+    fi
+
+    if [[ -d "$real_seed" ]]; then
+      mkdir -p "$dest_path" || return 1
+      cp -a --no-dereference "$real_seed/." "$dest_path/" || return 1
+    else
+      mkdir -p "$(dirname -- "$dest_path")" || return 1
+      cp -a --no-dereference "$real_seed" "$dest_path" || return 1
+    fi
+  done
+
+  # I1: reject any copied symlink that resolves outside the agent home.
+  local link target_real
+  while IFS= read -r link; do
+    [[ -z "$link" ]] && continue
+    target_real="$(realpath -- "$link" 2>/dev/null)" || return 1
+    if [[ "$target_real" != "$dest" && "$target_real" != "$dest"/* ]]; then
+      return 1
+    fi
+  done < <(find "$dest" -type l 2>/dev/null)
+
+  return 0
+}
+
+# run_agent_headless <workdir> <timeout_sec> <prompt_file> <stdout_file> <stderr_file> <cmd_string>
+run_agent_headless() {
+  local workdir="$1"
+  local timeout_sec="$2"
+  local prompt="$3"
+  local out="$4"
+  local err="$5"
+  local cmd_string="$6"
+
+  local -a cmd_argv=()
+  read -r -a cmd_argv <<<"$cmd_string"
+  if [[ "${#cmd_argv[@]}" -eq 0 ]]; then
+    return 1
+  fi
+
+  local agent_home=""
+  agent_home="$(mktemp -d "$TMP_WORK/agent-home.XXXXXX")" || return 1
+  if ! prepare_agent_home "$agent_home"; then
+    rm -rf "$agent_home"
+    return 1
+  fi
+
+  local -a env_args=(env -i
+    "PATH=$PATH"
+    "HOME=$agent_home"
+    "XDG_CONFIG_HOME=$agent_home/.config"
+    "XDG_DATA_HOME=$agent_home/.local/share"
+    "XDG_CACHE_HOME=$agent_home/.cache"
+    "GH_CONFIG_DIR=$agent_home/gh-empty"
+    "TERM=${TERM:-dumb}"
+    "LANG=${LANG:-C.UTF-8}"
+    "LC_ALL=${LC_ALL:-C.UTF-8}")
+
+  local -a allow=()
+  if [[ -n "${AGENT_ENV_ALLOWLIST:-}" ]]; then
+    IFS=',' read -r -a allow <<<"$AGENT_ENV_ALLOWLIST"
+  fi
+  local v
+  for v in "${allow[@]}"; do
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+    [[ -z "$v" ]] && continue
+    if [[ -n "${!v+x}" ]]; then
+      env_args+=("$v=${!v}")
+    fi
+  done
+
+  local -a sandbox_argv=()
+  if [[ -n "${AGENT_SANDBOX_CMD:-}" ]]; then
+    read -r -a sandbox_argv <<<"$AGENT_SANDBOX_CMD"
+  fi
+  local -a run_argv=()
+  if [[ "${#sandbox_argv[@]}" -gt 0 ]]; then
+    run_argv=(timeout "$timeout_sec" "${sandbox_argv[@]}" "${cmd_argv[@]}")
+  else
+    run_argv=(timeout "$timeout_sec" "${cmd_argv[@]}")
+  fi
+
+  local rc=0
+  ( cd "$workdir" && "${env_args[@]}" "${run_argv[@]}" <"$prompt" >"$out" 2>"$err" ) || rc=$?
+  rm -rf "$agent_home"
+  return "$rc"
+}
+
+# run_reviewer_with_retry <surface> <workdir> <prompt_file> <stdout_file> <stderr_file>
+# Retries only on rc=0 with an invalid verdict, up to REVIEWER_MAX_ATTEMPTS.
+run_reviewer_with_retry() {
+  local surface="$1"
+  local workdir="$2"
+  local prompt="$3"
+  local out="$4"
+  local err="$5"
+
+  REVIEWER_VERDICT_STATE=""
+  REVIEWER_FAILURE_KIND=""
+  REVIEWER_CLI_RC=0
+
+  local attempts="${REVIEWER_MAX_ATTEMPTS:-2}"
+  local attempt rev_rc verdict_rc verdict_state
+  for (( attempt = 1; attempt <= attempts; attempt++ )); do
+    rev_rc=0
+    run_agent_headless "$workdir" "$TURN_TIMEOUT_SEC" "$prompt" "$out" "$err" "$REVIEWER_CMD" || rev_rc=$?
+    if [[ "$rev_rc" -ne 0 ]]; then
+      REVIEWER_FAILURE_KIND="cli"
+      REVIEWER_CLI_RC="$rev_rc"
+      return 1
+    fi
+
+    verdict_rc=0
+    verdict_state="$(remote_extract_verdict_file "$surface" "$out")" || verdict_rc=$?
+    if [[ "$verdict_rc" -eq 0 ]]; then
+      REVIEWER_VERDICT_STATE="$verdict_state"
+      return 0
+    fi
+
+    if [[ "$attempt" -lt "$attempts" ]]; then
+      log "transient invalid verdict, retrying attempt $((attempt + 1))/$attempts"
+      if [[ "$surface" == "pr" ]]; then
+        git -C "$workdir" reset --hard HEAD >/dev/null 2>&1 || true
+        git -C "$workdir" clean -fdx >/dev/null 2>&1 || true
+      fi
+    fi
+  done
+
+  REVIEWER_FAILURE_KIND="invalid"
+  return 1
 }
 
 process_pr() {
@@ -189,12 +459,7 @@ process_pr() {
     return 0
   fi
 
-  local comments_all=""
-  local comments_rc=0
-  # Comment bodies are joined with the non-whitespace US separator (0x1f) so that
-  # multiline/empty bodies survive the transport and can be sliced by comment, not line.
-  comments_all="$(gh pr view "$pr_number" --repo "$repo_slug" --json comments --jq '.comments | map(.body) | join("\u001f")' 2>/dev/null)" || comments_rc=$?
-  if [[ "$comments_rc" -ne 0 ]]; then
+  if ! fetch_comments_split pr "$repo_slug" "$pr_number"; then
     if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
       printf '[DRY-RUN] BLOCKED %s#%s (comments query failed)\n' "$repo_slug" "$pr_number"
       blocked_count=$((blocked_count + 1))
@@ -204,11 +469,13 @@ process_pr() {
     return 0
   fi
 
-  if remote_has_idempotency_marker "$comments_all" "$pr_number" "$head_before"; then
+  local trusted_text=""
+  trusted_text="$(cat -- "$trusted_comments_file")"
+  if remote_has_idempotency_marker "$trusted_text" "$pr_number" "$head_before"; then
     if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
       printf '[DRY-RUN] IDEMPOTENT-SKIP %s#%s\n' "$repo_slug" "$pr_number"
     else
-      apply_state "$repo_slug" "$pr_number" "" "run:revisor,state:running" || log "no se pudo limpiar labels idempotentes en $repo_slug#$pr_number"
+      apply_surface_state pr "$repo_slug" "$pr_number" "" "run:revisor,state:running" || log "no se pudo limpiar labels idempotentes en $repo_slug#$pr_number"
     fi
     return 0
   fi
@@ -218,7 +485,7 @@ process_pr() {
     return 0
   fi
 
-  if ! apply_state "$repo_slug" "$pr_number" "state:running" ""; then
+  if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:running" ""; then
     publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo marcar state:running" "gh pr edit fallo" "run:revisor,state:running"
     return 0
   fi
@@ -256,8 +523,6 @@ process_pr() {
     publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo leer metadata del PR" "gh pr view fallo" "run:revisor,state:running"
     return 0
   fi
-  # US (0x1f) is non-whitespace, so empty title/body fields are preserved instead of
-  # collapsing under tab-based IFS. @base64 keeps tabs/newlines in the body intact.
   local t64="" b64="" base64_field=""
   IFS=$'\x1f' read -r t64 b64 base64_field <<<"$pr_meta" || true
   local pr_title="" pr_body="" base_ref=""
@@ -285,8 +550,6 @@ process_pr() {
     return 0
   fi
 
-  # Fail closed on diff errors: a blind review with no evidence is never acceptable.
-  # An empty diff with rc=0 (PR without changes) remains valid.
   local diff_stat="" diff_text=""
   if ! diff_stat="$(git -C "$clone_dir" diff --stat "${base_oid}...${fetch_sha}" 2>/dev/null)"; then
     publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo calcular el diff" "git diff --stat fallo" "run:revisor,state:running"
@@ -297,38 +560,16 @@ process_pr() {
     return 0
   fi
 
-  # Last MAX_COMMENTS_CONTEXT comment bodies (not lines). Bodies were US-joined by gh;
-  # awk splits on the US record separator so embedded newlines are preserved intact.
   local comments_text=""
-  if [[ -n "$comments_all" ]]; then
-    comments_text="$(
-      printf '%s' "$comments_all" | awk -v RS=$'\x1f' -v n="$MAX_COMMENTS_CONTEXT" '
-        { rec[NR] = $0 }
-        END {
-          start = NR - n + 1
-          if (start < 1) start = 1
-          for (i = start; i <= NR; i++) {
-            if (i > start) printf "\n"
-            printf "%s", rec[i]
-          }
-        }'
-    )"
-  fi
+  comments_text="$(cat -- "$context_comments_file")"
 
   if ! remote_build_pr_prompt "$REVISOR_SKILL_MD" "$repo_slug" "$pr_number" "$head_before" "$pr_title" "$pr_body" "$comments_text" "$diff_stat" "$diff_text" "$MAX_DIFF_LINES" >"$prompt_file"; then
     publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo ensamblar el prompt" "remote_build_pr_prompt fallo" "run:revisor,state:running"
     return 0
   fi
 
-  local -a reviewer_argv=()
-  read -r -a reviewer_argv <<<"$REVIEWER_CMD"
-  mkdir -p "$empty_gh_cfg"
-  local rev_rc=0
-  (
-    cd "$clone_dir" &&
-      env -u GH_TOKEN -u GITHUB_TOKEN -u GH_HOST GH_CONFIG_DIR="$empty_gh_cfg" \
-        timeout "$TURN_TIMEOUT_SEC" "${reviewer_argv[@]}" <"$prompt_file" >"$out_file" 2>"$err_file"
-  ) || rev_rc=$?
+  local review_rc=0
+  run_reviewer_with_retry pr "$clone_dir" "$prompt_file" "$out_file" "$err_file" || review_rc=$?
   git -C "$clone_dir" clean -fdx >/dev/null 2>&1 || true
 
   local head_after=""
@@ -338,38 +579,36 @@ process_pr() {
     return 0
   fi
 
-  if [[ "$rev_rc" -ne 0 ]]; then
-    local sanitized=""
-    sanitized="$(remote_sanitize_error "$(cat -- "$err_file")" 20)"
-    publish_blocked "$repo_slug" "$pr_number" "$head_before" "La revision headless fallo (rc=$rev_rc)" "$sanitized" "run:revisor,state:running"
+  if [[ "$review_rc" -ne 0 ]]; then
+    if [[ "$REVIEWER_FAILURE_KIND" == "cli" ]]; then
+      local sanitized=""
+      sanitized="$(remote_sanitize_error "$(cat -- "$err_file")" 20)"
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "La revision headless fallo (rc=$REVIEWER_CLI_RC)" "$sanitized" "run:revisor,state:running"
+    else
+      publish_blocked "$repo_slug" "$pr_number" "$head_before" "Veredicto invalido" "El dictamen no cerro con un VERDICT: valido" "run:revisor,state:running"
+    fi
     return 0
   fi
 
-  local verdict_state=""
-  local verdict_rc=0
-  verdict_state="$(remote_extract_verdict_file pr "$out_file")" || verdict_rc=$?
-  if [[ "$verdict_rc" -ne 0 ]]; then
-    publish_blocked "$repo_slug" "$pr_number" "$head_before" "Veredicto invalido" "El dictamen no cerro con un VERDICT: valido" "run:revisor,state:running"
-    return 0
-  fi
+  local verdict_state="$REVIEWER_VERDICT_STATE"
 
   {
     printf '### [Revisor Técnico] — Auditoría Remota\n\n'
     printf 'PR #%s\n' "$pr_number"
     printf 'head_sha: %s\n\n' "$head_before"
-    cat -- "$out_file"
+    remote_sanitize_output "$(cat -- "$out_file")"
     printf '\n\n'
     remote_idempotency_marker "$pr_number" "$head_before" || true
   } >"$comment_file"
 
-  if ! post_comment "$repo_slug" "$pr_number" "$comment_file"; then
+  if ! post_surface_comment pr "$repo_slug" "$pr_number" "$comment_file"; then
     log "no se pudo publicar el dictamen en $repo_slug#$pr_number"
-    apply_state "$repo_slug" "$pr_number" "state:blocked" "run:revisor,state:running" || log "no se pudo aplicar state:blocked en $repo_slug#$pr_number"
+    apply_surface_state pr "$repo_slug" "$pr_number" "state:blocked" "run:revisor,state:running" || log "no se pudo aplicar state:blocked en $repo_slug#$pr_number"
     blocked_count=$((blocked_count + 1))
     return 0
   fi
 
-  if ! apply_state "$repo_slug" "$pr_number" "$verdict_state" "run:revisor,state:running"; then
+  if ! apply_surface_state pr "$repo_slug" "$pr_number" "$verdict_state" "run:revisor,state:running"; then
     log "dictamen publicado pero la transicion de labels fallo; $repo_slug#$pr_number queda en state:running (recuperable como stale-running)"
     blocked_count=$((blocked_count + 1))
     return 0
@@ -378,9 +617,153 @@ process_pr() {
   return 0
 }
 
+process_issue_revisor() {
+  local repo_slug="$1"
+  local issue_number="$2"
+  local labels_csv="$3"
+
+  local verdict_out=""
+  local label_rc=0
+  verdict_out="$(remote_validate_labels "$labels_csv")" || label_rc=$?
+  if [[ "$label_rc" -ne 0 ]]; then
+    if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+      printf '[DRY-RUN] BLOCKED-ISSUE %s#%s (%s)\n' "$repo_slug" "$issue_number" "$verdict_out"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
+    local remove_csv
+    remove_csv="$(build_remove_list "$labels_csv")"
+    publish_issue_blocked "$repo_slug" "$issue_number" "Conflicto de labels" "$verdict_out" "$remove_csv"
+    return 0
+  fi
+
+  local issue_meta=""
+  local meta_rc=0
+  issue_meta="$(gh issue view "$issue_number" --repo "$repo_slug" --json title,body --jq '[((.title // "") | @base64), ((.body // "") | @base64)] | join("\u001f")' 2>/dev/null)" || meta_rc=$?
+  if [[ "$meta_rc" -ne 0 ]]; then
+    if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+      printf '[DRY-RUN] BLOCKED-ISSUE %s#%s (metadata query failed)\n' "$repo_slug" "$issue_number"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
+    publish_issue_blocked "$repo_slug" "$issue_number" "No se pudo leer metadata del Issue" "gh issue view fallo" "run:revisor,state:running"
+    return 0
+  fi
+
+  local t64="" b64=""
+  IFS=$'\x1f' read -r t64 b64 <<<"$issue_meta" || true
+  local issue_title="" issue_body=""
+  issue_title="$(printf '%s' "$t64" | base64 -d 2>/dev/null)" || {
+    publish_issue_blocked "$repo_slug" "$issue_number" "No se pudo decodificar el titulo" "base64 fallo" "run:revisor,state:running"
+    return 0
+  }
+  issue_body="$(printf '%s' "$b64" | base64 -d 2>/dev/null)" || {
+    publish_issue_blocked "$repo_slug" "$issue_number" "No se pudo decodificar el body" "base64 fallo" "run:revisor,state:running"
+    return 0
+  }
+
+  if ! fetch_comments_split issue "$repo_slug" "$issue_number"; then
+    if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+      printf '[DRY-RUN] BLOCKED-ISSUE %s#%s (comments query failed)\n' "$repo_slug" "$issue_number"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
+    publish_issue_blocked "$repo_slug" "$issue_number" "Error consultando comentarios" "gh issue view fallo" "run:revisor,state:running"
+    return 0
+  fi
+
+  local issue_hash=""
+  issue_hash="$(remote_issue_hash "$issue_title" "$issue_body")"
+
+  local issue_marker=""
+  if ! issue_marker="$(remote_issue_idempotency_marker "$issue_number" "$issue_hash")"; then
+    publish_issue_blocked "$repo_slug" "$issue_number" "No se pudo construir el marcador de Issue" "issue_hash invalido" "run:revisor,state:running"
+    return 0
+  fi
+
+  if grep -Fq -- "$issue_marker" "$trusted_comments_file"; then
+    if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+      printf '[DRY-RUN] IDEMPOTENT-SKIP-ISSUE %s#%s (hash=%s)\n' "$repo_slug" "$issue_number" "$issue_hash"
+    else
+      apply_surface_state issue "$repo_slug" "$issue_number" "" "run:revisor,state:running" || log "no se pudo limpiar labels idempotentes en issue $repo_slug#$issue_number"
+    fi
+    return 0
+  fi
+
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] AUDIT-ISSUE %s#%s (hash=%s)\n' "$repo_slug" "$issue_number" "$issue_hash"
+    return 0
+  fi
+
+  if ! apply_surface_state issue "$repo_slug" "$issue_number" "state:running" ""; then
+    publish_issue_blocked "$repo_slug" "$issue_number" "No se pudo marcar state:running" "gh issue edit fallo" "run:revisor,state:running"
+    return 0
+  fi
+
+  local comments_text=""
+  comments_text="$(cat -- "$context_comments_file")"
+
+  if ! remote_build_order_prompt "$REVISOR_SKILL_MD" "$repo_slug" "$issue_number" "$issue_title" "$issue_body" "$comments_text" >"$prompt_file"; then
+    publish_issue_blocked "$repo_slug" "$issue_number" "No se pudo ensamblar el prompt" "remote_build_order_prompt fallo" "run:revisor,state:running"
+    return 0
+  fi
+
+  local review_rc=0
+  run_reviewer_with_retry order "$TMP_WORK" "$prompt_file" "$out_file" "$err_file" || review_rc=$?
+
+  if [[ "$review_rc" -ne 0 ]]; then
+    if [[ "$REVIEWER_FAILURE_KIND" == "cli" ]]; then
+      local sanitized=""
+      sanitized="$(remote_sanitize_error "$(cat -- "$err_file")" 20)"
+      publish_issue_blocked "$repo_slug" "$issue_number" "La revision headless fallo (rc=$REVIEWER_CLI_RC)" "$sanitized" "run:revisor,state:running"
+    else
+      publish_issue_blocked "$repo_slug" "$issue_number" "Veredicto invalido" "El dictamen no cerro con un VERDICT: valido" "run:revisor,state:running"
+    fi
+    return 0
+  fi
+
+  local verdict_state="$REVIEWER_VERDICT_STATE"
+  if [[ "$verdict_state" != "state:go" && "$verdict_state" != "state:needs-changes" ]]; then
+    publish_issue_blocked "$repo_slug" "$issue_number" "Veredicto invalido" "El dictamen no mapeo a un estado de orden valido" "run:revisor,state:running"
+    return 0
+  fi
+
+  {
+    printf '### [Revisor Técnico] — Auditoría de Orden\n\n'
+    printf 'Issue #%s\n\n' "$issue_number"
+    remote_sanitize_output "$(cat -- "$out_file")"
+    printf '\n\n'
+    remote_issue_idempotency_marker "$issue_number" "$issue_hash" || true
+  } >"$comment_file"
+
+  if ! post_surface_comment issue "$repo_slug" "$issue_number" "$comment_file"; then
+    log "no se pudo publicar el dictamen en issue $repo_slug#$issue_number"
+    apply_surface_state issue "$repo_slug" "$issue_number" "state:blocked" "run:revisor,state:running" || log "no se pudo aplicar state:blocked en issue $repo_slug#$issue_number"
+    blocked_count=$((blocked_count + 1))
+    return 0
+  fi
+
+  if [[ "$verdict_state" == "state:go" ]]; then
+    if ! apply_surface_state issue "$repo_slug" "$issue_number" "state:go" "run:revisor,state:running,state:needs-changes,state:blocked"; then
+      log "dictamen publicado pero la transicion de labels fallo en issue $repo_slug#$issue_number"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
+  else
+    if ! apply_surface_state issue "$repo_slug" "$issue_number" "state:needs-changes" "run:revisor,state:running,state:go,state:blocked"; then
+      log "dictamen publicado pero la transicion de labels fallo en issue $repo_slug#$issue_number"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
+  fi
+
+  return 0
+}
+
 # Preflight environment before touching the loop.
-command -v gh >/dev/null 2>&1 || { log 'gh no esta instalado'; exit 1; }
-command -v git >/dev/null 2>&1 || { log 'git no esta instalado'; exit 1; }
+for tool in gh git flock timeout base64 sha256sum realpath; do
+  command -v "$tool" >/dev/null 2>&1 || { log "$tool no esta instalado"; exit 1; }
+done
 
 if ! remote_load_config "$CONFIG_PATH"; then
   log "configuracion ausente o invalida: $CONFIG_PATH"
@@ -392,11 +775,20 @@ if [[ -z "${REVIEWER_CMD:-}" ]]; then
   exit 1
 fi
 
-# MS2 limitation (I4): REVIEWER_CMD is a simple whitespace-separated token list.
-# Quotes or arguments containing spaces are rejected instead of silently mis-split.
+# I4: REVIEWER_CMD is a simple whitespace-separated token list (no quotes/embedded spaces).
 if [[ "$REVIEWER_CMD" == *"'"* || "$REVIEWER_CMD" == *'"'* ]]; then
   log 'REVIEWER_CMD debe ser tokens separados por espacios, sin comillas ni argumentos con espacios'
   exit 1
+fi
+
+# I4: tokenize AGENT_SANDBOX_CMD safely (never eval) and validate its executable.
+SANDBOX_ARGV=()
+if [[ -n "${AGENT_SANDBOX_CMD:-}" ]]; then
+  read -r -a SANDBOX_ARGV <<<"$AGENT_SANDBOX_CMD"
+  if [[ "${#SANDBOX_ARGV[@]}" -eq 0 ]] || ! command -v "${SANDBOX_ARGV[0]}" >/dev/null 2>&1; then
+    log 'AGENT_SANDBOX_CMD no es ejecutable'
+    exit 1
+  fi
 fi
 
 REVISOR_SKILL_MD="$(remote_resolve_revisor_skill "${REVISOR_SKILL_DIR:-}" "" "$REPO_ROOT")" || {
@@ -404,15 +796,34 @@ REVISOR_SKILL_MD="$(remote_resolve_revisor_skill "${REVISOR_SKILL_DIR:-}" "" "$R
   exit 1
 }
 
+if [[ -z "${TRUSTED_ACTORS:-}" ]]; then
+  trusted_login="$(gh api user --jq '.login' 2>/dev/null)" || {
+    log 'gh api user fallo al resolver TRUSTED_ACTORS'
+    exit 1
+  }
+  trusted_login="${trusted_login#"${trusted_login%%[![:space:]]*}"}"
+  trusted_login="${trusted_login%"${trusted_login##*[![:space:]]}"}"
+  if [[ -z "$trusted_login" ]]; then
+    log 'TRUSTED_ACTORS vacio y gh api user no devolvio login'
+    exit 1
+  fi
+  TRUSTED_ACTORS="$trusted_login"
+fi
+
 if ! gh auth status >/dev/null 2>&1; then
   log 'gh no esta autenticado'
   exit 1
 fi
 
+TMP_WORK="$(mktemp -d)"
+prompt_file="$TMP_WORK/prompt"
+out_file="$TMP_WORK/out"
+err_file="$TMP_WORK/err"
+comment_file="$TMP_WORK/comment"
+trusted_comments_file="$TMP_WORK/trusted_comments"
+context_comments_file="$TMP_WORK/context_comments"
+
 if [[ "$OPT_DRY_RUN" -eq 0 ]]; then
-  command -v flock >/dev/null 2>&1 || { log 'flock no esta instalado'; exit 1; }
-  command -v timeout >/dev/null 2>&1 || { log 'timeout no esta instalado'; exit 1; }
-  command -v base64 >/dev/null 2>&1 || { log 'base64 no esta instalado'; exit 1; }
   if ! mkdir -p "$DATA_DIR/repos" "$DATA_DIR/locks" "$DATA_DIR/logs"; then
     log "no se pudieron crear los directorios de datos: $DATA_DIR"
     exit 1
@@ -425,13 +836,6 @@ if [[ "$OPT_DRY_RUN" -eq 0 ]]; then
     log 'otra instancia del poller mantiene el lock; tick omitido'
     exit 0
   fi
-
-  TMP_WORK="$(mktemp -d)"
-  prompt_file="$TMP_WORK/prompt"
-  out_file="$TMP_WORK/out"
-  err_file="$TMP_WORK/err"
-  comment_file="$TMP_WORK/comment"
-  empty_gh_cfg="$TMP_WORK/empty-gh-config"
 fi
 
 IFS=',' read -r -a repos <<<"$REMOTE_REPOS"
@@ -448,20 +852,47 @@ for repo_slug in "${repos[@]}"; do
     exit 1
   fi
 
-  [[ -z "$list_out" ]] && continue
+  if [[ -n "$list_out" ]]; then
+    while IFS= read -r line; do
+      [[ -z "$line" ]] && continue
+      pr_number=""
+      head_before=""
+      labels_csv=""
+      IFS=$'\x1f' read -r pr_number head_before labels_csv <<<"$line" || true
+      [[ -z "$pr_number" ]] && continue
+      process_pr "$repo_slug" "$pr_number" "$head_before" "$labels_csv"
+    done <<<"$list_out"
+  fi
 
-  while IFS= read -r line; do
-    [[ -z "$line" ]] && continue
-    pr_number=""
-    head_before=""
-    labels_csv=""
-    IFS=$'\x1f' read -r pr_number head_before labels_csv <<<"$line" || true
-    [[ -z "$pr_number" ]] && continue
-    process_pr "$repo_slug" "$pr_number" "$head_before" "$labels_csv"
-  done <<<"$list_out"
+  issue_rc=0
+  issue_out="$(gh issue list --repo "$repo_slug" --state open --label "run:revisor" --limit 50 --json number,labels --jq '.[] | [(.number|tostring), ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || issue_rc=$?
+  if [[ "$issue_rc" -ne 0 ]]; then
+    log "gh issue list fallo para $repo_slug"
+    exit 1
+  fi
+
+  if [[ -n "$issue_out" ]]; then
+    while IFS= read -r issue_line; do
+      [[ -z "$issue_line" ]] && continue
+      issue_number=""
+      issue_labels=""
+      IFS=$'\x1f' read -r issue_number issue_labels <<<"$issue_line" || true
+      [[ -z "$issue_number" ]] && continue
+      # I2: never audit a Pull Request through the Issues path.
+      if gh pr view "$issue_number" --repo "$repo_slug" --json number >/dev/null 2>&1; then
+        log "ignorando #$issue_number del flujo de Issues: es un PR"
+        continue
+      fi
+      process_issue_revisor "$repo_slug" "$issue_number" "$issue_labels"
+    done <<<"$issue_out"
+  fi
 done
 
 if [[ "$OPT_STRICT" -eq 1 && "$blocked_count" -gt 0 ]]; then
   exit 3
 fi
 exit 0
+
+
+
+

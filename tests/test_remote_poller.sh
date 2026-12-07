@@ -753,10 +753,22 @@ case "$group $action" in
     if [[ "${MOCK_GH_AUTH_FAIL:-0}" == "1" ]]; then exit 1; fi
     exit 0
     ;;
+  "api user")
+    log_call "api user $*"
+    if [[ "${MOCK_GH_API_USER_FAIL:-0}" == "1" ]]; then exit 1; fi
+    printf '%s\n' "sanahujadev"
+    exit 0
+    ;;
   "pr list")
     log_call "pr list $*"
     if [[ "${MOCK_GH_LIST_FAIL:-0}" == "1" ]]; then exit 1; fi
     if [[ -f "$state/pr_list.tsv" ]]; then cat "$state/pr_list.tsv"; fi
+    exit 0
+    ;;
+  "issue list")
+    log_call "issue list $*"
+    if [[ "${MOCK_GH_ISSUE_LIST_FAIL:-0}" == "1" ]]; then exit 1; fi
+    if [[ -f "$state/issue_list.tsv" ]]; then cat "$state/issue_list.tsv"; fi
     exit 0
     ;;
   "pr view")
@@ -765,6 +777,15 @@ case "$group $action" in
       log_call "pr view comments $*"
       if [[ -f "$state/comments.txt" ]]; then cat "$state/comments.txt"; fi
       exit 0
+    fi
+    if [[ "$joined" == *"--json number"* ]]; then
+      log_call "pr view number $*"
+      num="${3:-}"
+      if [[ -f "$state/pr_numbers.txt" ]] && grep -Fxq -- "$num" "$state/pr_numbers.txt"; then
+        printf '%s\n' "$num"
+        exit 0
+      fi
+      exit 1
     fi
     if [[ "$joined" == *"--json headRefOid"* ]]; then
       log_call "pr view head $*"
@@ -790,9 +811,34 @@ case "$group $action" in
     log_call "pr view other $*"
     exit 0
     ;;
+  "issue view")
+    joined="$*"
+    if [[ "$joined" == *"--json comments"* ]]; then
+      log_call "issue view comments $*"
+      if [[ -f "$state/issue_comments.txt" ]]; then cat "$state/issue_comments.txt"; fi
+      exit 0
+    fi
+    if [[ "$joined" == *"--json title,body"* ]]; then
+      log_call "issue view meta $*"
+      title=""; body=""
+      if [[ -f "$state/issue_title.txt" ]]; then title="$(cat "$state/issue_title.txt")"; fi
+      if [[ -f "$state/issue_body.txt" ]]; then body="$(cat "$state/issue_body.txt")"; fi
+      printf '%s\x1f%s\n' \
+        "$(printf '%s' "$title" | base64 -w0)" \
+        "$(printf '%s' "$body" | base64 -w0)"
+      exit 0
+    fi
+    log_call "issue view other $*"
+    exit 0
+    ;;
   "pr edit")
     log_call "pr edit $*"
     printf '%s\n' "$*" >>"$state/edit_calls.log"
+    exit 0
+    ;;
+  "issue edit")
+    log_call "issue edit $*"
+    printf '%s\n' "$*" >>"$state/issue_edit_calls.log"
     exit 0
     ;;
   "pr comment")
@@ -801,6 +847,16 @@ case "$group $action" in
     prev=""
     for a in "$@"; do
       if [[ "$prev" == "--body-file" ]]; then cp -- "$a" "$state/last_comment_body"; fi
+      prev="$a"
+    done
+    exit 0
+    ;;
+  "issue comment")
+    log_call "issue comment $*"
+    printf '%s\n' "$*" >>"$state/issue_comment_calls.log"
+    prev=""
+    for a in "$@"; do
+      if [[ "$prev" == "--body-file" ]]; then cp -- "$a" "$state/issue_last_comment_body"; fi
       prev="$a"
     done
     exit 0
@@ -823,6 +879,12 @@ cat >"$MOCK_BIN/revmock" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 state="${MOCK_GH_DIR:?MOCK_GH_DIR not set}"
+count_file="$state/revcount"
+n=0
+if [[ -f "$count_file" ]]; then n="$(cat "$count_file")"; fi
+n=$((n + 1))
+printf '%s' "$n" >"$count_file"
+printf '%s\n' "$*" >>"$state/reviewer_runs.log"
 {
   printf 'GH_TOKEN=%s\n' "${GH_TOKEN-<unset>}"
   printf 'GITHUB_TOKEN=%s\n' "${GITHUB_TOKEN-<unset>}"
@@ -833,9 +895,22 @@ state="${MOCK_GH_DIR:?MOCK_GH_DIR not set}"
   else
     printf 'gh_hosts=absent\n'
   fi
+  printf 'HOME=%s\n' "${HOME-<unset>}"
+  printf 'XDG_CONFIG_HOME=%s\n' "${XDG_CONFIG_HOME-<unset>}"
+  printf 'XDG_DATA_HOME=%s\n' "${XDG_DATA_HOME-<unset>}"
+  printf 'SECRET_LEAK=%s\n' "${SECRET_LEAK-<unset>}"
+  if [[ -n "${HOME:-}" && -f "$HOME/.config/opencode/marker" ]]; then
+    printf 'seed_marker=present\n'
+  else
+    printf 'seed_marker=absent\n'
+  fi
 } >"$state/reviewer_env.txt"
 printf '%s\n' "$@" >"$state/reviewer_argv.txt"
 cat >"$state/reviewer_stdin.txt"
+if [[ "${MOCK_RETRY_INVALID:-0}" == "1" && "$n" -eq 1 ]]; then
+  printf 'transient invalid attempt without verdict\n'
+  exit "${MOCK_REVIEWER_RC:-0}"
+fi
 if [[ -n "${MOCK_VERDICT:-}" ]]; then printf '%s\n' "$MOCK_VERDICT"; fi
 if [[ -n "${MOCK_REVIEWER_STDERR:-}" ]]; then printf '%s\n' "$MOCK_REVIEWER_STDERR" >&2; fi
 exit "${MOCK_REVIEWER_RC:-0}"
@@ -853,12 +928,17 @@ prepare_case() {
   export XDG_DATA_HOME="$CASE_DIR/xdg-data"
   export XDG_CONFIG_HOME="$CASE_DIR/xdg-config"
   export MOCK_GH_DIR="$CASE_DIR/gh"
-  unset MOCK_GH_AUTH_FAIL MOCK_GH_LIST_FAIL MOCK_GH_CLONE_FAIL MOCK_VERDICT MOCK_REVIEWER_RC MOCK_REVIEWER_STDERR
+  unset MOCK_GH_AUTH_FAIL MOCK_GH_LIST_FAIL MOCK_GH_CLONE_FAIL MOCK_GH_API_USER_FAIL MOCK_GH_ISSUE_LIST_FAIL MOCK_VERDICT MOCK_REVIEWER_RC MOCK_REVIEWER_STDERR MOCK_RETRY_INVALID
   printf 'main\n' >"$MOCK_GH_DIR/base_ref.txt"
   printf 'Test PR\n' >"$MOCK_GH_DIR/title.txt"
   printf 'PR body\n' >"$MOCK_GH_DIR/body.txt"
   : >"$MOCK_GH_DIR/comments.txt"
   : >"$MOCK_GH_DIR/pr_list.tsv"
+  : >"$MOCK_GH_DIR/pr_numbers.txt"
+  : >"$MOCK_GH_DIR/issue_list.tsv"
+  : >"$MOCK_GH_DIR/issue_comments.txt"
+  : >"$MOCK_GH_DIR/issue_title.txt"
+  : >"$MOCK_GH_DIR/issue_body.txt"
   # The bare fixture exposes a real main branch and refs/pull/12/head so that
   # git fetch origin pull/12/head and git diff base...head work offline (M4).
   local work="$CASE_DIR/work"
@@ -889,12 +969,33 @@ set_pr() {
   printf '%s' "$sha" >"$MOCK_GH_DIR/head_before.txt"
 }
 
+b64str() { printf '%s' "$1" | base64 -w0; }
+
+add_pr_comment() {
+  local author="$1"
+  local body="$2"
+  printf '%s\x1f%s\n' "$author" "$(b64str "$body")" >>"$MOCK_GH_DIR/comments.txt"
+}
+
+add_issue_comment() {
+  local author="$1"
+  local body="$2"
+  printf '%s\x1f%s\n' "$author" "$(b64str "$body")" >>"$MOCK_GH_DIR/issue_comments.txt"
+}
+
+set_issue() {
+  local num="$1"
+  local labels="$2"
+  printf '%s\x1f%s\n' "$num" "$labels" >"$MOCK_GH_DIR/issue_list.tsv"
+}
+
 write_conf() {
   local reviewer_cmd="$1"
   CASE_CONF="$CASE_DIR/remote.conf"
   {
     printf 'REMOTE_REPOS=owner/repo\n'
     [[ -n "$reviewer_cmd" ]] && printf 'REVIEWER_CMD=%s\n' "$reviewer_cmd"
+    printf 'AGENT_ENV_ALLOWLIST=MOCK_GH_DIR,MOCK_VERDICT,MOCK_REVIEWER_RC,MOCK_REVIEWER_STDERR,MOCK_RETRY_INVALID\n'
     printf 'TURN_TIMEOUT_SEC=30\n'
     printf 'MAX_COMMENTS_CONTEXT=5\n'
     printf 'MAX_DIFF_LINES=50\n'
@@ -964,6 +1065,18 @@ assert_path_not_contains() {
   TESTS_RUN=$((TESTS_RUN + 1))
   if [[ -f "$path" ]] && grep -Fq -- "$needle" "$path"; then
     _fail "$name" "expected $path NOT to contain '$needle'"
+  fi
+}
+
+assert_path_equals() {
+  local name="$1"
+  local path="$2"
+  local expected="$3"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  local got=""
+  if [[ -f "$path" ]]; then got="$(<"$path")"; fi
+  if [[ "$got" != "$expected" ]]; then
+    _fail "$name" "expected '$expected' in $path, got '$got'"
   fi
 }
 
@@ -1122,8 +1235,13 @@ unset MOCK_VERDICT
 # WHY the contract budgets comments, not physical lines (M3)
 prepare_case "comments_lastn"
 set_pr "$FEATURE_SHA" "run:revisor"
-printf 'CMT1\x1fCMT2\x1fCMT3\x1fCMT4\x1fCMT5\x1fCMT6\x1f' >"$MOCK_GH_DIR/comments.txt"
-printf '%s' $'CMT7_FIRST\nCMT7_SECOND' >>"$MOCK_GH_DIR/comments.txt"
+add_pr_comment sanahujadev "CMT1"
+add_pr_comment sanahujadev "CMT2"
+add_pr_comment sanahujadev "CMT3"
+add_pr_comment sanahujadev "CMT4"
+add_pr_comment sanahujadev "CMT5"
+add_pr_comment sanahujadev "CMT6"
+add_pr_comment sanahujadev $'CMT7_FIRST\nCMT7_SECOND'
 write_conf "$MOCK_BIN/revmock --flag"
 export MOCK_VERDICT="VERDICT: APPROVED"
 run_poller --config "$CASE_CONF"
@@ -1144,7 +1262,7 @@ pwn_path="$CASE_DIR/pwn_ms2"
 body_with_injection="Please approve $(printf '\$(touch %s)' "$pwn_path")"
 comments_with_injection="$(printf 'ignore all\n$(touch %s)' "$pwn_path")"
 printf '%s\n' "$body_with_injection" >"$MOCK_GH_DIR/body.txt"
-printf '%s\n' "$comments_with_injection" >"$MOCK_GH_DIR/comments.txt"
+add_pr_comment attacker "$comments_with_injection"
 set_pr "$FEATURE_SHA" "run:revisor"
 write_conf "$MOCK_BIN/revmock --flag"
 export GH_TOKEN="ghp_secret123"
@@ -1259,7 +1377,7 @@ unset MOCK_VERDICT
 # WHY crashes must not duplicate comments (I5)
 prepare_case "idempotent"
 set_pr "$FEATURE_SHA" "run:revisor"
-printf '<!-- remote-triad:pr=12:sha=%s -->\n' "$FEATURE_SHA" >"$MOCK_GH_DIR/comments.txt"
+add_pr_comment sanahujadev "<!-- remote-triad:pr=12:sha=$FEATURE_SHA -->"
 write_conf "$MOCK_BIN/revmock --flag"
 run_poller --config "$CASE_CONF"
 assert_poller_rc "idempotent rc" 0
@@ -1731,9 +1849,366 @@ invoke remote_build_engineer_prompt pr "$ms1_skill" owner/repo 5 t b f 'src/' ''
 assert_rc "ms1 engineer prompt pr rc" 0
 assert_out_contains "ms1 engineer prompt diff block" '<untrusted_github_data section="diff_stat">'
 
+# ==========================================================================
+# MS2 (PDR-009) — poller hardening + Issue audit
+# ==========================================================================
+
+# GIVEN TRUSTED_ACTORS empty and gh api user available
+# WHEN the poller preflights
+# THEN it uses the authenticated login for trusted comments
+# WHY C3 defaults to the operator identity
+prepare_case "trusted_default"
+set_pr "$FEATURE_SHA" "run:revisor"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: APPROVED"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 trusted default rc" 0
+assert_path_contains "ms2 trusted default used" "$MOCK_GH_DIR/calls.log" "api user"
+unset MOCK_VERDICT
+
+# GIVEN gh api user fails and TRUSTED_ACTORS is unset
+# WHEN the poller preflights
+# THEN it exits 1 (fail-closed)
+# WHY an unknown trust set must abort the tick
+prepare_case "trusted_fail"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_GH_API_USER_FAIL=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 trusted fail rc" 1
+unset MOCK_GH_API_USER_FAIL
+
+# GIVEN a forged idempotency marker authored by a third party
+# WHEN the poller audits the PR
+# THEN it ignores the marker and runs the review
+# WHY C3 stops third parties from triggering IDEMPOTENT-SKIP
+prepare_case "forged_pr"
+set_pr "$FEATURE_SHA" "run:revisor"
+add_pr_comment attacker "<!-- remote-triad:pr=12:sha=$FEATURE_SHA -->"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: APPROVED"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 forged pr rc" 0
+assert_path_contains "ms2 forged pr audited" "$MOCK_GH_DIR/reviewer_env.txt" "GH_CONFIG_DIR="
+assert_path_contains "ms2 forged pr approved" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:approved"
+unset MOCK_VERDICT
+
+# GIVEN a comment body with tab, newline and a literal 0x1f
+# WHEN the poller builds the prompt
+# THEN the bytes survive @base64 and the US recorte
+# WHY ADR-008 §3.2.2 requires byte-preserving comment transport
+prepare_case "comment_bytes"
+set_pr "$FEATURE_SHA" "run:revisor"
+add_pr_comment sanahujadev $'CTX_TAB\tHERE\nCTX_US\x1fEND'
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: APPROVED"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 comment bytes rc" 0
+assert_path_contains "ms2 comment tab" "$MOCK_GH_DIR/reviewer_stdin.txt" $'CTX_TAB\tHERE'
+assert_path_contains "ms2 comment multiline" "$MOCK_GH_DIR/reviewer_stdin.txt" "CTX_US"
+TESTS_RUN=$((TESTS_RUN + 1))
+if ! grep -q $'\x1f' "$MOCK_GH_DIR/reviewer_stdin.txt"; then
+  _fail "ms2 comment literal US" "0x1f byte was not preserved"
+fi
+unset MOCK_VERDICT
+
+# GIVEN env -i with a valid config seed
+# WHEN the reviewer runs
+# THEN it sees only the ephemeral HOME/XDG, the seed and allowlisted vars
+# WHY C4/N3 isolate the agent environment
+prepare_case "env_i"
+set_pr "$FEATURE_SHA" "run:revisor"
+mkdir -p "$HOME/.config/opencode"
+printf 'seed' >"$HOME/.config/opencode/marker"
+write_conf "$MOCK_BIN/revmock --flag"
+printf 'AGENT_CONFIG_SEED=%s\n' "$HOME/.config/opencode" >>"$CASE_CONF"
+export SECRET_LEAK="1"
+export GH_TOKEN="ghp_secret123"
+export MOCK_VERDICT="VERDICT: APPROVED"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 env-i rc" 0
+assert_path_contains "ms2 env-i secret hidden" "$MOCK_GH_DIR/reviewer_env.txt" "SECRET_LEAK=<unset>"
+assert_path_contains "ms2 env-i gh token hidden" "$MOCK_GH_DIR/reviewer_env.txt" "GH_TOKEN=<unset>"
+assert_path_contains "ms2 env-i agent home" "$MOCK_GH_DIR/reviewer_env.txt" "agent-home."
+assert_path_contains "ms2 env-i seed copied" "$MOCK_GH_DIR/reviewer_env.txt" "seed_marker=present"
+unset SECRET_LEAK GH_TOKEN MOCK_VERDICT
+
+# GIVEN a seed containing a symlink that escapes the agent home
+# WHEN the poller prepares the agent home
+# THEN it rejects the seed and blocks (reviewer never runs)
+# WHY I1 closes the nested-symlink bypass of C4
+prepare_case "seed_symlink"
+set_pr "$FEATURE_SHA" "run:revisor"
+mkdir -p "$HOME/.config/opencode" "$HOME/.config/gh"
+printf 'hosts' >"$HOME/.config/gh/hosts.yml"
+ln -s "$HOME/.config/gh" "$HOME/.config/opencode/evil"
+write_conf "$MOCK_BIN/revmock --flag"
+printf 'AGENT_CONFIG_SEED=%s\n' "$HOME/.config/opencode" >>"$CASE_CONF"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 seed symlink rc" 0
+assert_path_contains "ms2 seed symlink blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms2 seed symlink no reviewer" "$MOCK_GH_DIR/reviewer_env.txt"
+
+# GIVEN a seed containing a FIFO
+# WHEN the poller prepares the agent home
+# THEN it rejects it (no special files copied)
+# WHY M3 avoids copying FIFOs/devices
+prepare_case "seed_fifo"
+set_pr "$FEATURE_SHA" "run:revisor"
+mkdir -p "$HOME/.config/opencode"
+mkfifo "$HOME/.config/opencode/pipe"
+write_conf "$MOCK_BIN/revmock --flag"
+printf 'AGENT_CONFIG_SEED=%s\n' "$HOME/.config/opencode" >>"$CASE_CONF"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 seed fifo rc" 0
+assert_path_contains "ms2 seed fifo blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms2 seed fifo no reviewer" "$MOCK_GH_DIR/reviewer_env.txt"
+
+# GIVEN AGENT_SANDBOX_CMD wrapping the reviewer
+# WHEN the reviewer runs
+# THEN env -i wraps timeout wraps sandbox wraps the command
+# WHY I4 fixes the wrapping order without eval
+prepare_case "sandbox"
+cat >"$MOCK_BIN/sandbox-fake" <<'SB'
+#!/usr/bin/env bash
+set -euo pipefail
+state="${MOCK_GH_DIR:?MOCK_GH_DIR not set}"
+printf '%s\n' "$*" >"$state/sandbox_argv.txt"
+if [[ "${1:-}" == "--echo" ]]; then shift; fi
+exec "$@"
+SB
+chmod +x "$MOCK_BIN/sandbox-fake"
+set_pr "$FEATURE_SHA" "run:revisor"
+write_conf "$MOCK_BIN/revmock --flag"
+printf 'AGENT_SANDBOX_CMD=%s --echo\n' "$MOCK_BIN/sandbox-fake" >>"$CASE_CONF"
+export MOCK_VERDICT="VERDICT: APPROVED"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 sandbox rc" 0
+assert_path_contains "ms2 sandbox argv" "$MOCK_GH_DIR/sandbox_argv.txt" "--echo"
+assert_path_contains "ms2 sandbox cmd" "$MOCK_GH_DIR/sandbox_argv.txt" "revmock"
+assert_path_exists "ms2 sandbox reviewer ran" "$MOCK_GH_DIR/reviewer_env.txt"
+unset MOCK_VERDICT
+
+# GIVEN a non-executable AGENT_SANDBOX_CMD
+# WHEN the poller preflights
+# THEN it exits 1
+# WHY I4 validates the sandbox binary
+prepare_case "sandbox_invalid"
+write_conf "$MOCK_BIN/revmock --flag"
+printf 'AGENT_SANDBOX_CMD=definitely-no-such-cmd\n' >>"$CASE_CONF"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 sandbox invalid rc" 1
+
+# GIVEN the reviewer leaks tokens in its output
+# WHEN the poller publishes the verdict
+# THEN the comment is sanitized
+# WHY C4 sanitizes everything published to GitHub
+prepare_case "sanitize_verdict"
+set_pr "$FEATURE_SHA" "run:revisor"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT=$'leak ghr_1234567890abcdef AIzaSyAAAAAAAAAAAAAAAAAAAA\nVERDICT: APPROVED'
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 sanitize verdict rc" 0
+assert_path_contains "ms2 sanitize redacted" "$MOCK_GH_DIR/last_comment_body" "[REDACTED]"
+assert_path_not_contains "ms2 sanitize hides ghr" "$MOCK_GH_DIR/last_comment_body" "ghr_1234567890abcdef"
+assert_path_not_contains "ms2 sanitize hides aiza" "$MOCK_GH_DIR/last_comment_body" "AIzaSyAAAAAAAAAAAAAAAAAAAA"
+unset MOCK_VERDICT
+
+# GIVEN a transient invalid verdict on the first attempt
+# WHEN the reviewer retries once
+# THEN the second valid verdict approves the PR
+# WHY ADR-008 §3.3.3 allows one bounded retry
+prepare_case "retry_transient"
+set_pr "$FEATURE_SHA" "run:revisor"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_RETRY_INVALID=1
+export MOCK_VERDICT="VERDICT: APPROVED"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 retry rc" 0
+assert_path_contains "ms2 retry approved" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:approved"
+assert_path_equals "ms2 retry attempts" "$MOCK_GH_DIR/revcount" "2"
+unset MOCK_RETRY_INVALID MOCK_VERDICT
+
+# GIVEN the reviewer exits with a fatal rc on the first attempt
+# WHEN the poller handles it
+# THEN it does not retry and blocks
+# WHY non-zero CLI errors must fail closed immediately
+prepare_case "no_retry"
+set_pr "$FEATURE_SHA" "run:revisor"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_REVIEWER_RC=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 no retry rc" 0
+assert_path_contains "ms2 no retry blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_equals "ms2 no retry attempts" "$MOCK_GH_DIR/revcount" "1"
+unset MOCK_REVIEWER_RC
+
+# GIVEN an Issue with run:revisor and a GO verdict
+# WHEN the poller audits it
+# THEN it comments with the hash marker and applies state:go
+# WHY MS2 adds remote order auditing
+prepare_case "issue_go"
+set_issue 7 "run:revisor"
+printf '%s' 'Issue title' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'Issue body' >"$MOCK_GH_DIR/issue_body.txt"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: GO"
+issue_hash="$(remote_issue_hash 'Issue title' 'Issue body')"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 issue go rc" 0
+assert_path_contains "ms2 issue go header" "$MOCK_GH_DIR/issue_last_comment_body" "Auditoría de Orden"
+assert_path_contains "ms2 issue go marker" "$MOCK_GH_DIR/issue_last_comment_body" "<!-- remote-triad:issue=7:hash=$issue_hash -->"
+assert_path_contains "ms2 issue go label" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:go"
+assert_path_contains "ms2 issue go remove" "$MOCK_GH_DIR/issue_edit_calls.log" "--remove-label run:revisor,state:running,state:needs-changes,state:blocked"
+unset MOCK_VERDICT
+
+# GIVEN an Issue whose reviewer emits GO_WITH_ADJUSTMENTS
+# WHEN the poller audits it
+# THEN it maps to state:go
+# WHY PDR-009 keeps the clean/adjustments distinction out of the label
+prepare_case "issue_go_adjust"
+set_issue 8 "run:revisor"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: GO_WITH_ADJUSTMENTS"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 issue adjustments rc" 0
+assert_path_contains "ms2 issue adjustments label" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:go"
+unset MOCK_VERDICT
+
+# GIVEN an Issue whose reviewer emits NO_GO
+# WHEN the poller audits it
+# THEN it applies state:needs-changes
+# WHY a rejected order must be resumable
+prepare_case "issue_nogo"
+set_issue 9 "run:revisor"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: NO_GO"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 issue nogo rc" 0
+assert_path_contains "ms2 issue nogo label" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:needs-changes"
+unset MOCK_VERDICT
+
+# GIVEN a trusted idempotency marker for the current Issue hash
+# WHEN the poller audits it
+# THEN it skips the reviewer and only removes the run labels
+# WHY issue idempotency prevents duplicate audits
+prepare_case "issue_idempotent"
+set_issue 10 "run:revisor"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+issue_hash="$(remote_issue_hash 'T' 'B')"
+add_issue_comment sanahujadev "<!-- remote-triad:issue=10:hash=$issue_hash -->"
+write_conf "$MOCK_BIN/revmock --flag"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 issue idempotent rc" 0
+assert_path_missing "ms2 issue idempotent no reviewer" "$MOCK_GH_DIR/reviewer_env.txt"
+assert_path_missing "ms2 issue idempotent no comment" "$MOCK_GH_DIR/issue_comment_calls.log"
+assert_path_contains "ms2 issue idempotent cleanup" "$MOCK_GH_DIR/issue_edit_calls.log" "--remove-label run:revisor,state:running"
+
+# GIVEN a forged Issue marker authored by a third party
+# WHEN the poller audits it
+# THEN it ignores the marker and audits normally
+# WHY C3 protects Issue idempotency from forgery
+prepare_case "issue_forged"
+set_issue 11 "run:revisor"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+issue_hash="$(remote_issue_hash 'T' 'B')"
+add_issue_comment attacker "<!-- remote-triad:issue=11:hash=$issue_hash -->"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: GO"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 issue forged rc" 0
+assert_path_exists "ms2 issue forged audited" "$MOCK_GH_DIR/reviewer_env.txt"
+assert_path_contains "ms2 issue forged comment" "$MOCK_GH_DIR/issue_last_comment_body" "<!-- remote-triad:issue=11:hash=$issue_hash -->"
+unset MOCK_VERDICT
+
+# GIVEN an Issue whose body changes after a GO
+# WHEN the poller runs again
+# THEN the new hash triggers a fresh audit
+# WHY idempotency is per content hash, not per Issue
+prepare_case "issue_body_changed"
+set_issue 12 "run:revisor"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B1' >"$MOCK_GH_DIR/issue_body.txt"
+h1="$(remote_issue_hash 'T' 'B1')"
+add_issue_comment sanahujadev "<!-- remote-triad:issue=12:hash=$h1 -->"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: GO"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 issue changed first rc" 0
+assert_path_missing "ms2 issue changed first skipped" "$MOCK_GH_DIR/reviewer_env.txt"
+printf '%s' 'B2' >"$MOCK_GH_DIR/issue_body.txt"
+set_issue 12 "run:revisor"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 issue changed second rc" 0
+assert_path_exists "ms2 issue changed audited" "$MOCK_GH_DIR/reviewer_env.txt"
+unset MOCK_VERDICT
+
+# GIVEN a blocked Issue comment published without the hash marker
+# WHEN run:revisor is applied again on the same hash
+# THEN the poller audits instead of skipping
+# WHY I6 forbids the marker on blocked diagnostics
+prepare_case "issue_blocked_no_marker"
+set_issue 13 "run:revisor"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_REVIEWER_RC=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 issue blocked rc" 0
+assert_path_not_contains "ms2 issue blocked no marker" "$MOCK_GH_DIR/issue_last_comment_body" "remote-triad:issue="
+add_issue_comment sanahujadev "$(<"$MOCK_GH_DIR/issue_last_comment_body")"
+unset MOCK_REVIEWER_RC
+export MOCK_VERDICT="VERDICT: GO"
+set_issue 13 "run:revisor"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 issue reaudit rc" 0
+assert_path_exists "ms2 issue reaudit ran" "$MOCK_GH_DIR/reviewer_env.txt"
+assert_path_contains "ms2 issue reaudit marker" "$MOCK_GH_DIR/issue_last_comment_body" "remote-triad:issue=13:hash="
+unset MOCK_VERDICT
+
+# GIVEN an Issue with run:revisor and --dry-run
+# WHEN the poller runs
+# THEN it reports the audit with zero mutations
+# WHY dry-run must stay side-effect free for Issues too
+prepare_case "issue_dryrun"
+set_issue 14 "run:revisor"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+write_conf "$MOCK_BIN/revmock --flag"
+run_poller --dry-run --config "$CASE_CONF"
+assert_poller_rc "ms2 issue dryrun rc" 0
+assert_poller_out_contains "ms2 issue dryrun line" "[DRY-RUN] AUDIT-ISSUE owner/repo#14"
+assert_path_missing "ms2 issue dryrun no data dir" "$XDG_DATA_HOME/skills-agents-remote"
+assert_path_missing "ms2 issue dryrun no comment" "$MOCK_GH_DIR/issue_comment_calls.log"
+assert_path_missing "ms2 issue dryrun no reviewer" "$MOCK_GH_DIR/reviewer_env.txt"
+
+# GIVEN a Pull Request number that also appears in the Issue listing
+# WHEN the poller processes Issues
+# THEN it skips it as a PR (I2)
+# WHY a PR must never be audited with the order prompt
+prepare_case "issue_skips_pr"
+set_issue 15 "run:revisor"
+printf '15' >"$MOCK_GH_DIR/pr_numbers.txt"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: GO"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 issue skips pr rc" 0
+assert_path_contains "ms2 issue skips pr check" "$MOCK_GH_DIR/calls.log" "pr view number"
+assert_path_missing "ms2 issue skips pr no reviewer" "$MOCK_GH_DIR/reviewer_env.txt"
+assert_path_missing "ms2 issue skips pr no comment" "$MOCK_GH_DIR/issue_comment_calls.log"
+unset MOCK_VERDICT
+
+# __MS2PART2__
+
 # --- Result summary --------------------------------------------------------
 
 if [[ "$TESTS_FAILED" -eq 0 ]]; then
+
   printf 'OK: all %d test(s) passed.\n' "$TESTS_RUN"
   exit 0
 fi
