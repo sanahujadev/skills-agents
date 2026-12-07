@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-009 |
 | **Título** | Loop Completo de Mini-Sprints (`run:ingeniero` Primario) y Certificación de ADR |
-| **Estado** | `en implementación — MS1–MS4 registrados; pendiente MS5` |
+| **Estado** | `en implementación — MS1–MS4 certificados; MS5 Parte 1 certificada; pendiente MS5 Parte 2 (validación en caliente con executor endurecido)` |
 | **Fecha** | 2026-12-07 |
 | **PDR de origen** | [`pdr-009-loop-minisprints-y-certificacion-adr.md`](pdr-009-loop-minisprints-y-certificacion-adr.md), aprobado tras re-auditoría `v1` e integración `v1.1` (`N1`–`N3`, `M-b`–`M-f`) |
 | **Decisiones relacionadas** | [`../pdr-workflow-remoto.md`](../pdr-workflow-remoto.md) (`v4.1`, `aprobado limpio`); [`../008/adr-008-contrato-remoto-y-spike-headless.md`](../008/adr-008-contrato-remoto-y-spike-headless.md) (`implementado`, sin cambios) |
@@ -108,6 +108,27 @@ Se extiende el runner local `remote/lib.sh` + `remote/poller.sh` (preservando el
 
 **Estado tras MS4:** ejecutor primario `run:ingeniero` (Issue y PR) y `README.md` certificados; pendiente `MS5`. `ADR-009` permanece `en implementación`.
 
+### 3.5. MS5 — Parte 1: hardening (secret-scan multi-commit, diagnóstico de frontera, labels); Parte 2 diferida (2026-12-07)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el `git diff --cached` de MS5 **Parte 1** (`2` archivos: `remote/poller.sh` y `tests/test_remote_poller.sh`). Evidencia determinista del reporte de `@Ingeniero`, validada estáticamente (sin ejecutar suites ni builds). **`ADR-009` NO se sella:** la Parte 2 (validación real en caliente) no completó.
+
+**3.5.1 Construido (Parte 1):**
+
+- `remote/poller.sh` (`+50/−7`): `validate_engineer_output_and_commit` anexa `git log --format= --patch "$base_sha..HEAD"` al `scan_file` para detectar secretos commiteados y luego revertidos en el worktree/commits (cierra el hallazgo `#1` de MS4; límite de merges documentado `M4`); captura el motivo saneado de `remote_check_write_boundary` (`DENIED:<p>`/`OUT_OF_SCOPE:<p>`) en `ENGINEER_VALIDATION_REASON`, lo publica con la ruta en *code span* y longitud acotada (`M3`), propagándolo como `detail` en ambas secuencias; la transición exitosa del Issue a `state:waiting-human` retira además `state:needs-changes` (`M1`).
+- `tests/test_remote_poller.sh` (`+44/−3`): `MOCK_ENG_MULTICOMMIT` (secreto commiteado en commit 1, borrado sólo del secreto en commit 2 → diff neto no vacío, detección por scan multi-commit y no por “diff vacío”) + `ms4_issue_out_of_scope` (`OUT_OF_SCOPE:` + *code span*) + aserciones `DENIED:`/*code span* en `ms4_issue_forbidden`; `620` tests (`609` + `11`).
+
+**3.5.2 Cobertura y evidencia (auditada estáticamente):**
+
+- Reporte: `bash -n` OK; `./tests/test_remote_poller.sh` `620/620`; `validate_skills.sh` `3` paquetes; `43/43`; `39/39`; `38/38`; suites desde `/tmp`; `worktree == index`; `0` untracked; `remote/lib.sh`/`README.md`/`docs/sprints/**`/`skills/**`/`install.sh` intactos; sin `git commit`.
+- Verificación: `I1` (comando `opencode` fijado + `AGENT_CONFIG_SEED` absoluto + `REVIEWER_MAX_ATTEMPTS=2`, validado con prompt trivial → `VERDICT: APPROVED`), `I2` (no se fabricó éxito; el `Issue #2` del repo descartable quedó `state:blocked` con diagnóstico), `I3` (test multi-commit válido), `M1`/`M3`/`M4` aplicados.
+
+**3.5.3 Parte 2 — bloqueo operativo (no es defecto de la Parte 1):**
+
+- La corrida real (`sanahujadev/sanahuja-dev-web`, Issue `#2`) hizo `--once --dry-run` (`[DRY-RUN] AUDIT-ISSUE`, `rc=0`) y luego fail-closed sin `VERDICT:` dentro de `TURN_TIMEOUT_SEC`: el agente **`build` por defecto** de `opencode` entra en un loop de `Glob`/`Read` (el skill instruye leer en disco y las tools están disponibles) y no cierra veredicto; `external_directory: ask` se auto-rechaza en no-interactivo y el `*: allow` del built-in vence a los denies; `timeout` sin `-k` no escala a SIGKILL. Bug adicional: `prepare_agent_home` expande mal `${seed_abs#~/}` (el `~/` se tilde-expande antes de comparar), por lo que `AGENT_CONFIG_SEED=~/…` falla (con ruta absoluta funciona).
+- **Decisión (retry):** ejecutor reviewer dedicado **sin herramientas** (`opencode run --agent <reviewer> --model …`, `steps: 1..2`, `permissions` deny `read/edit/glob/grep/list/bash/task/webfetch/websearch/external_directory`) + directiva en el prompt remoto “no uses tools; los datos están inline” (`remote/lib.sh`) + `timeout -k` en `run_agent_headless` (`remote/poller.sh`) + seed absoluto / fix `~/` (`remote/lib.sh`). Como toca `lib.sh`/`poller.sh`, se difiere a un **follow-up (MS5-bis/MS6)** bajo nueva orden; el sellado `implementado` queda condicionado a que ese ciclo real complete.
+
+**Estado tras MS5 Parte 1:** hardening entregado y certificado; Parte 2 bloqueada por el executor reviewer; `ADR-009` permanece `en implementación` (pendiente reintento en caliente y sellado).
+
 ---
 
 ## 4. Motivo y alternativas descartadas
@@ -138,8 +159,8 @@ Se extiende el runner local `remote/lib.sh` + `remote/poller.sh` (preservando el
 | Módulo | Tipo de cambio |
 |---|---|
 | `remote/lib.sh` | Implementado (`MS1`) — config ampliada, `VERDICT:`, `ADR:`, `ALLOWED_PATHS`, denylist/secret-scan, saneo, `issue_hash` y prompts |
-| `remote/poller.sh` | Implementado (`MS2`–`MS4`) — hardening, auditoría de Issues, certificación ADR y `run:ingeniero`; pendiente `MS5` (validación en caliente) |
-| `tests/test_remote_poller.sh` | Implementado (`MS1`–`MS4`, `609` tests) |
+| `remote/poller.sh` | Implementado (`MS2`–`MS4` + `MS5 Parte 1`) — hardening, auditoría de Issues, certificación ADR, `run:ingeniero` y secret-scan multi-commit; pendiente `MS5 Parte 2` (validación en caliente con executor endurecido) |
+| `tests/test_remote_poller.sh` | Implementado (`MS1`–`MS4` + `MS5 Parte 1`, `620` tests) |
 | `README.md` | Implementado (`MS4`) — flujo `run:ingeniero`, `ALLOWED_PATHS`, `ENGINEER_CMD` y certificación `ADR` |
 
 ---
@@ -150,7 +171,7 @@ Se extiende el runner local `remote/lib.sh` + `remote/poller.sh` (preservando el
 - [x] `MS2`: endurecimientos `008` (`@base64`, `TRUSTED_ACTORS`, `env -i`/`AGENT_HOME`, `REVIEWER_MAX_ATTEMPTS`) y auditoría de Issues `MSx` verificados en verde.
 - [x] `MS3`: certificación controlada de `ADR-<NNN>` (revisor read-only `N1`, integridad `.git` `C2`, `realpath` `I8`, `CERTIFIED_SHA`) verificada en verde.
 - [x] `MS4`: ejecutor primario `run:ingeniero` (Issue y PR, doble frontera `C1`, rollback `N2`, presupuesto `1..2`) y `README.md` verificados en verde.
-- [ ] `MS5`: validación real en caliente (`--once --strict` con `opencode` headless) del ciclo completo Issue → PR → certificación `ADR` → `Squash & Merge` sobre repo descartable + verificación de aislamiento.
+- [ ] `MS5`: validación real en caliente (`--once --strict` con `opencode` headless) del ciclo completo Issue → PR → certificación `ADR` → `Squash & Merge` sobre repo descartable + verificación de aislamiento. *(Parte 1 — hardening multi-commit, diagnóstico de frontera y labels — entregada y certificada en `## 3.5`; Parte 2 bloqueada por el executor reviewer, pendiente reintento con agente sin tools + `steps` + `timeout -k`.)*
 - [ ] Las 4 suites previas del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`) y `tests/test_remote_poller.sh` pasan al 100% desde la raíz y desde `/tmp`.
 
 ---
@@ -163,13 +184,13 @@ Se extiende el runner local `remote/lib.sh` + `remote/poller.sh` (preservando el
 | MS2 | Hardening `008` (`@base64`, `TRUSTED_ACTORS`, `env -i`/`AGENT_HOME`, retry) + auditoría de Issues `MSx` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.2` |
 | MS3 | Certificación controlada de `ADR-<NNN>` (revisor read-only `N1`, integridad `.git`, `CERTIFIED_SHA`) | Implementado; auditado `APROBADO para merge`; registrado en `## 3.3` |
 | MS4 | Ejecutor primario `run:ingeniero` (Issue y PR, doble frontera `C1`, rollback `N2`, presupuesto `1..2`) + `README.md` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.4` |
-| MS5 | Validación real en caliente (`opencode` headless) sobre repo descartable + cierre | Pendiente de implementación y registro |
+| MS5 | Validación real en caliente (`opencode` headless) sobre repo descartable + cierre | **Parte 1** (hardening multi-commit, diagnóstico de frontera, labels) implementada y auditada `APROBADO para merge`; registrada en `## 3.5`. **Parte 2** (validación en caliente) pendiente: bloqueada por el executor reviewer (`opencode` tool-loop); requiere follow-up (MS5-bis/MS6) |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-*(Pendiente de certificación incremental por `@Revisor Técnico` en `MS5`.)*
+*(Pendiente de certificación incremental por `@Revisor Técnico` en `MS5 Parte 2`.)*
 
 **MS1 (registrado):**
 
@@ -186,6 +207,10 @@ Se extiende el runner local `remote/lib.sh` + `remote/poller.sh` (preservando el
 **MS4 (registrado):**
 
 - `remote/poller.sh`: ejecutor primario `run:ingeniero` sobre Issues (`state:go` → `ms/issue-<N>` + PR `Closes #<N>`) y PRs (`state:needs-changes` → push de corrección), con resolver perezoso `C1`/`I2`, doble frontera fail-closed (`C1`/`I3`/`M-f`) sobre índice/`untracked`/renombres, anti-symlink `M1`, rechazo `Co-Authored-By` `M6`, secret-scan `C4`, presupuesto confiable `1..2` combinado `C3`, integridad `.git` `C2`, rollback `N2` y `--dry-run` sin mutaciones (`R1`/`R2`); `609` tests sociables; `README.md` documenta el flujo opt-in preservando `T7`/`#36`.
+
+**MS5 — Parte 1 (registrado):**
+
+- `remote/poller.sh`: secret-scan sobre histórico `base..HEAD` (`git log --format= --patch`) para cerrar el vector commit-then-revert; `ENGINEER_VALIDATION_REASON` con el motivo saneado de frontera (`DENIED:`/`OUT_OF_SCOPE:` en *code span*, acotado); retiro de `state:needs-changes` en la transición exitosa del Issue. `tests/test_remote_poller.sh`: cobertura sociable del vector multi-commit (diff neto no vacío) y del diagnóstico de frontera; `620` tests. **Parte 2 (validación en caliente) pendiente** por el tool-loop del reviewer `opencode`; no se sella.
 
 ---
 
@@ -204,3 +229,4 @@ Se extiende el runner local `remote/lib.sh` + `remote/poller.sh` (preservando el
 - **2026-12-07 — `Revisor Técnico`**: certificación `## 3.2` de **MS2** tras `APROBADO para merge` del `git diff --cached` (`2` archivos; `461/461`, `43/43`, `39/39`, `38/38`; `worktree == index`; `0` untracked). Ajustes `I1`–`I4`/`M1`–`M7` verificados (symlinks anidados, cross-check PR, grep de idempotencia, sandbox tokenizado). Observaciones no bloqueantes para `MS3`/`MS5`: dry-run crea `TMP_WORK`, cross-check PR ante error transitorio, workdir del reviewer de orden, seed relativo, reintento de PR bloqueado en mismo head. `ADR-009` permanece `en implementación` (pendientes MS3–MS5).
 - **2026-12-07 — `Revisor Técnico`**: certificación `## 3.3` de **MS3** tras `APROBADO para merge` del `git diff --cached` (`2` archivos; `517/517`, `43/43`, `39/39`, `38/38`; `worktree == index`; `0` untracked). Verificados `C1` (ban de `file` condicional; push local de test), `I1` (baseline persistente antes del fetch/checkout + re-clone), `I2`–`I5` y `M1`–`M5`. Observaciones no bloqueantes: diagnóstico de push genérico, `http://` sin helper, dry-run crea `TMP_WORK`, worktree reset por checkout forzado. `ADR-009` permanece `en implementación` (pendientes MS4–MS5).
 - **2026-12-07 — `Revisor Técnico`**: certificación `## 3.4` de **MS4** tras `APROBADO para merge` del `git diff --cached` (`3` archivos; `609/609`, `43/43`, `39/39`, `38/38`, `3` paquetes; `worktree == index`; `0` untracked). Verificados `C1` (resolver hub padre/`REPO_ROOT`; doble frontera con untracked y renombres), `C2`/`I1` (baseline antes de fetch/checkout), `C3` (presupuesto combinado PR+Issue), `C4` (secret-scan pre-push), `I1`/`I2`/`I3`/`I5`, `M1`–`M6`, `N2` y `R1`/`R2`. Observaciones no bloqueantes para `MS5`: secret-scan ante histórico multi-commit (`git diff "$base_sha" HEAD`), `TRUSTED_ACTORS ⊇` identidad del poller, diagnóstico de frontera genérico, marcador `eng:issue` en cuerpo del PR. `ADR-009` permanece `en implementación` (pendiente MS5).
+- **2026-12-07 — `Revisor Técnico`**: certificación **parcial** de `## 3.5` de **MS5 Parte 1** tras `APROBADO para merge` del `git diff --cached` (`2` archivos; `620/620`, `43/43`, `39/39`, `38/38`, `3` paquetes; `worktree == index`; `0` untracked). Verificados `I1` (comando `opencode` + seed absoluto + `REVIEWER_MAX_ATTEMPTS`), `I2` (no se fabricó éxito; `Issue #2` en `state:blocked`), `I3` (test multi-commit con diff neto no vacío), `M1`/`M3`/`M4`. **Parte 2 (validación en caliente) ABORTADA** por el tool-loop del agente `build` de `opencode` (sin `VERDICT:`), `timeout` sin `-k` y bug de expansión `~/` del seed; decisión: reintento con agente reviewer sin tools + `steps` + `timeout -k` en follow-up. **`ADR-009` NO se sella** (permanece `en implementación`).

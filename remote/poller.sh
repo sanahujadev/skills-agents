@@ -106,6 +106,7 @@ blocked_count=0
 REVIEWER_VERDICT_STATE=""
 REVIEWER_FAILURE_KIND=""
 REVIEWER_CLI_RC=0
+ENGINEER_VALIDATION_REASON=""
 
 build_remove_list() {
   local labels_csv="$1"
@@ -702,10 +703,13 @@ validate_engineer_output_and_commit() {
   local stdout_file="$4"
   local fallback_msg="$5"
 
+  ENGINEER_VALIDATION_REASON=""
+
   local touched=""
   touched="$(collect_engineer_touched_files "$clone_dir" "$base_sha" | LC_ALL=C sort -u)"
   if [[ -z "$touched" ]]; then
-    printf 'diff vacio: el ingeniero no modifico archivos\n'
+    ENGINEER_VALIDATION_REASON="diff vacio: el ingeniero no modifico archivos"
+    printf '%s\n' "$ENGINEER_VALIDATION_REASON"
     return 1
   fi
 
@@ -713,13 +717,29 @@ validate_engineer_output_and_commit() {
   while IFS= read -r p; do
     [[ -z "$p" ]] && continue
     if [[ -L "$clone_dir/$p" ]]; then
-      printf 'symlink rechazado en ruta tocada: %s\n' "$p"
+      ENGINEER_VALIDATION_REASON="symlink rechazado en ruta tocada: ${p}"
+      printf '%s\n' "$ENGINEER_VALIDATION_REASON"
       return 1
     fi
   done <<<"$touched"
 
-  if ! remote_check_write_boundary "$allowed_paths" "$touched" 2>/dev/null; then
-    printf 'frontera de escritura violada\n'
+  local boundary_out="" boundary_rc=0
+  boundary_out="$(remote_check_write_boundary "$allowed_paths" "$touched" 2>&1)" || boundary_rc=$?
+  if [[ "$boundary_rc" -ne 0 ]]; then
+    local first="${boundary_out%%$'\n'*}"
+    if [[ "$first" =~ ^(DENIED|OUT_OF_SCOPE):(.*)$ ]]; then
+      local kind="${BASH_REMATCH[1]}"
+      local bad="${BASH_REMATCH[2]}"
+      bad="${bad//\`/}"
+      bad="${bad//$'\n'/ }"
+      if (( ${#bad} > 120 )); then
+        bad="${bad:0:120}"
+      fi
+      ENGINEER_VALIDATION_REASON="frontera de escritura violada: ${kind}:\`${bad}\`"
+    else
+      ENGINEER_VALIDATION_REASON="frontera de escritura violada"
+    fi
+    printf '%s\n' "$ENGINEER_VALIDATION_REASON"
     return 1
   fi
 
@@ -729,14 +749,24 @@ validate_engineer_output_and_commit() {
     local logtext=""
     logtext="$(git_safe "$clone_dir" log --format='%B' "$base_sha..HEAD" 2>/dev/null || true)"
     if printf '%s' "$logtext" | grep -qi 'Co-Authored-By:'; then
-      printf 'Co-Authored-By prohibido en commits del ingeniero\n'
+      ENGINEER_VALIDATION_REASON="Co-Authored-By prohibido en commits del ingeniero"
+      printf '%s\n' "$ENGINEER_VALIDATION_REASON"
       return 1
     fi
   fi
 
   local scan_file="$TMP_WORK/eng_scan"
   if ! git_safe "$clone_dir" diff "$base_sha" >"$scan_file" 2>/dev/null; then
-    printf 'no se pudo calcular el diff para secret-scan\n'
+    ENGINEER_VALIDATION_REASON="no se pudo calcular el diff para secret-scan"
+    printf '%s\n' "$ENGINEER_VALIDATION_REASON"
+    return 1
+  fi
+  # #1: scan the full history base..HEAD so a secret committed then reverted in a later
+  # commit (or in the worktree) is still detected. M4: --patch omits merge diffs by
+  # default; the MSx agent history is linear, which is sufficient here.
+  if ! git_safe "$clone_dir" log --format= --patch "$base_sha..HEAD" >>"$scan_file" 2>/dev/null; then
+    ENGINEER_VALIDATION_REASON="no se pudo calcular el parche multi-commit para secret-scan"
+    printf '%s\n' "$ENGINEER_VALIDATION_REASON"
     return 1
   fi
   local untracked_list=""
@@ -750,7 +780,8 @@ validate_engineer_output_and_commit() {
     done <<<"$untracked_list"
   fi
   if ! remote_scan_diff_secrets_file "$scan_file"; then
-    printf 'secreto detectado en el diff del ingeniero\n'
+    ENGINEER_VALIDATION_REASON="secreto detectado en el diff del ingeniero"
+    printf '%s\n' "$ENGINEER_VALIDATION_REASON"
     return 1
   fi
 
@@ -773,7 +804,8 @@ validate_engineer_output_and_commit() {
   fi
 
   if ! git_safe "$clone_dir" add -A >/dev/null 2>&1; then
-    printf 'git add fallo\n'
+    ENGINEER_VALIDATION_REASON="git add fallo"
+    printf '%s\n' "$ENGINEER_VALIDATION_REASON"
     return 1
   fi
   local -a commit_extra=()
@@ -781,7 +813,8 @@ validate_engineer_output_and_commit() {
     commit_extra=(-c user.name=skills-agents-poller -c user.email=poller@localhost)
   fi
   if ! git_safe "$clone_dir" "${commit_extra[@]}" commit --no-verify -m "$commit_msg" >/dev/null 2>&1; then
-    printf 'git commit fallo\n'
+    ENGINEER_VALIDATION_REASON="git commit fallo"
+    printf '%s\n' "$ENGINEER_VALIDATION_REASON"
     return 1
   fi
   return 0
@@ -1582,7 +1615,7 @@ process_issue_engineer() {
   local fallback_msg="feat(ms): issue #$issue_number - $(printf '%s' "$issue_title" | tr '\n' ' ' | cut -c1-80)"
   if ! validate_engineer_output_and_commit "$clone_dir" "$base_sha" "$allowed_paths" "$out_file" "$fallback_msg"; then
     rm -rf "$clone_dir" "$baseline_file"
-    publish_engineer_issue_blocked "$repo_slug" "$issue_number" "Salida del ingeniero rechazada" "frontera, symlink, secreto, Co-Authored-By o diff vacio" "$remove_base" "$marker"
+    publish_engineer_issue_blocked "$repo_slug" "$issue_number" "Salida del ingeniero rechazada" "$ENGINEER_VALIDATION_REASON" "$remove_base" "$marker"
     return 0
   fi
 
@@ -1643,7 +1676,7 @@ process_issue_engineer() {
     return 0
   fi
 
-  if ! apply_surface_state issue "$repo_slug" "$issue_number" "state:waiting-human" "run:ingeniero,state:running,state:go,state:blocked"; then
+  if ! apply_surface_state issue "$repo_slug" "$issue_number" "state:waiting-human" "run:ingeniero,state:running,state:go,state:needs-changes,state:blocked"; then
     log "PR creado pero la transicion de labels del Issue fallo; $repo_slug#$issue_number queda en state:running"
     blocked_count=$((blocked_count + 1))
     return 0
@@ -1843,7 +1876,7 @@ process_pr_engineer() {
   local fallback_msg="fix(pr): apply feedback for #$pr_number"
   if ! validate_engineer_output_and_commit "$clone_dir" "$base_sha" "$allowed_paths" "$out_file" "$fallback_msg"; then
     rm -rf "$clone_dir" "$baseline_file"
-    publish_engineer_pr_blocked "$repo_slug" "$pr_number" "$head_before" "Salida del ingeniero rechazada" "frontera, symlink, secreto, Co-Authored-By o diff vacio" "$remove_base" "$marker"
+    publish_engineer_pr_blocked "$repo_slug" "$pr_number" "$head_before" "Salida del ingeniero rechazada" "$ENGINEER_VALIDATION_REASON" "$remove_base" "$marker"
     return 0
   fi
 

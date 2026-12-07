@@ -993,6 +993,15 @@ if [[ -n "${MOCK_ENG_COMMIT_MSG:-}" ]]; then
   git add -A >/dev/null 2>&1 || true
   git -c user.name=eng -c user.email=eng@example.invalid commit -q --no-verify -m "$MOCK_ENG_COMMIT_MSG" >/dev/null 2>&1 || true
 fi
+if [[ "${MOCK_ENG_MULTICOMMIT:-0}" == "1" ]]; then
+  mkdir -p src
+  printf 'secreto: ghp_1234567890abcdef1234567890\nbenigno\n' >src/multi.txt
+  git add -A >/dev/null 2>&1 || true
+  git -c user.name=eng -c user.email=eng@example.invalid commit -q --no-verify -m 'feat: add multi with secret' >/dev/null 2>&1 || true
+  printf 'benigno\n' >src/multi.txt
+  git add -A >/dev/null 2>&1 || true
+  git -c user.name=eng -c user.email=eng@example.invalid commit -q --no-verify -m 'fix: remove secret from multi' >/dev/null 2>&1 || true
+fi
 if [[ -n "${MOCK_ENG_STDOUT_EXTRA:-}" ]]; then printf '%s\n' "$MOCK_ENG_STDOUT_EXTRA"; fi
 if [[ -n "${MOCK_ENG_COMMIT_MSG_LINE:-}" ]]; then printf 'COMMIT_MSG: %s\n' "$MOCK_ENG_COMMIT_MSG_LINE"; fi
 printf '%s\n' "${MOCK_ENG_VERDICT:-VERDICT: DONE}"
@@ -1013,7 +1022,7 @@ prepare_case() {
   export XDG_CONFIG_HOME="$CASE_DIR/xdg-config"
   export MOCK_GH_DIR="$CASE_DIR/gh"
   unset MOCK_GH_AUTH_FAIL MOCK_GH_LIST_FAIL MOCK_GH_CLONE_FAIL MOCK_GH_API_USER_FAIL MOCK_GH_ISSUE_LIST_FAIL MOCK_VERDICT MOCK_REVIEWER_RC MOCK_REVIEWER_STDERR MOCK_RETRY_INVALID MOCK_MUTATE_CLONE MOCK_MUTATE_GITCONFIG
-  unset MOCK_GH_PR_CREATE_FAIL MOCK_PR_NUMBER MOCK_ENG_VERDICT MOCK_ENG_RC MOCK_ENG_STDERR MOCK_ENG_FILE MOCK_ENG_CONTENT MOCK_ENG_SYMLINK MOCK_ENG_MUTATE_GITCONFIG MOCK_ENG_COMMIT_MSG MOCK_ENG_COMMIT_MSG_LINE MOCK_ENG_STDOUT_EXTRA
+  unset MOCK_GH_PR_CREATE_FAIL MOCK_PR_NUMBER MOCK_ENG_VERDICT MOCK_ENG_RC MOCK_ENG_STDERR MOCK_ENG_FILE MOCK_ENG_CONTENT MOCK_ENG_SYMLINK MOCK_ENG_MUTATE_GITCONFIG MOCK_ENG_COMMIT_MSG MOCK_ENG_COMMIT_MSG_LINE MOCK_ENG_STDOUT_EXTRA MOCK_ENG_MULTICOMMIT
   printf 'main\n' >"$MOCK_GH_DIR/base_ref.txt"
   printf 'feature\n' >"$MOCK_GH_DIR/head_ref.txt"
   printf 'false\n' >"$MOCK_GH_DIR/is_cross_repository.txt"
@@ -1103,7 +1112,7 @@ write_conf() {
   {
     printf 'REMOTE_REPOS=owner/repo\n'
     [[ -n "$reviewer_cmd" ]] && printf 'REVIEWER_CMD=%s\n' "$reviewer_cmd"
-    printf 'AGENT_ENV_ALLOWLIST=MOCK_GH_DIR,MOCK_VERDICT,MOCK_REVIEWER_RC,MOCK_REVIEWER_STDERR,MOCK_RETRY_INVALID,MOCK_MUTATE_CLONE,MOCK_MUTATE_GITCONFIG,MOCK_ENG_VERDICT,MOCK_ENG_RC,MOCK_ENG_STDERR,MOCK_ENG_FILE,MOCK_ENG_CONTENT,MOCK_ENG_SYMLINK,MOCK_ENG_MUTATE_GITCONFIG,MOCK_ENG_COMMIT_MSG,MOCK_ENG_COMMIT_MSG_LINE,MOCK_ENG_STDOUT_EXTRA\n'
+    printf 'AGENT_ENV_ALLOWLIST=MOCK_GH_DIR,MOCK_VERDICT,MOCK_REVIEWER_RC,MOCK_REVIEWER_STDERR,MOCK_RETRY_INVALID,MOCK_MUTATE_CLONE,MOCK_MUTATE_GITCONFIG,MOCK_ENG_VERDICT,MOCK_ENG_RC,MOCK_ENG_STDERR,MOCK_ENG_FILE,MOCK_ENG_CONTENT,MOCK_ENG_SYMLINK,MOCK_ENG_MUTATE_GITCONFIG,MOCK_ENG_COMMIT_MSG,MOCK_ENG_COMMIT_MSG_LINE,MOCK_ENG_STDOUT_EXTRA,MOCK_ENG_MULTICOMMIT\n'
     printf 'TURN_TIMEOUT_SEC=30\n'
     printf 'MAX_COMMENTS_CONTEXT=5\n'
     printf 'MAX_DIFF_LINES=50\n'
@@ -2650,7 +2659,7 @@ assert_path_contains "ms4 issue happy pr adr" "$MOCK_GH_DIR/pr_create_body" "ADR
 assert_path_contains "ms4 issue happy pr marker" "$MOCK_GH_DIR/pr_create_body" "<!-- remote-triad:eng:issue=20:run=1 -->"
 assert_path_contains "ms4 issue happy pr waiting" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:waiting-human"
 assert_path_contains "ms4 issue happy issue waiting" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:waiting-human"
-assert_path_contains "ms4 issue happy issue remove" "$MOCK_GH_DIR/issue_edit_calls.log" "--remove-label run:ingeniero,state:running,state:go,state:blocked"
+assert_path_contains "ms4 issue happy issue remove" "$MOCK_GH_DIR/issue_edit_calls.log" "--remove-label run:ingeniero,state:running,state:go,state:needs-changes,state:blocked"
 assert_path_contains "ms4 issue happy issue comment" "$MOCK_GH_DIR/issue_last_comment_body" "PR creado: #20"
 assert_path_contains "ms4 issue happy issue marker" "$MOCK_GH_DIR/issue_last_comment_body" "eng:issue=20:run=1"
 unset MOCK_ENG_FILE MOCK_ENG_CONTENT MOCK_ENG_COMMIT_MSG_LINE
@@ -2715,6 +2724,8 @@ assert_poller_rc "ms4 issue forbidden rc" 0
 assert_path_contains "ms4 issue forbidden blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
 assert_bare_ref_absent "ms4 issue forbidden no push" "refs/heads/ms/issue-24"
 assert_path_contains "ms4 issue forbidden marker" "$MOCK_GH_DIR/issue_last_comment_body" "eng:issue=24:run=1"
+assert_path_contains "ms4 issue forbidden reason" "$MOCK_GH_DIR/issue_last_comment_body" "DENIED:"
+assert_path_contains "ms4 issue forbidden code span" "$MOCK_GH_DIR/issue_last_comment_body" '`.github/workflows/x.yml`'
 unset MOCK_ENG_FILE
 
 # GIVEN the engineer creates a symlink on an allowed path
@@ -2749,6 +2760,41 @@ assert_poller_rc "ms4 issue secret rc" 0
 assert_path_contains "ms4 issue secret blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
 assert_bare_ref_absent "ms4 issue secret no push" "refs/heads/ms/issue-26"
 unset MOCK_ENG_FILE MOCK_ENG_CONTENT
+
+# GIVEN the engineer writes an allowed file outside ALLOWED_PATHS
+# WHEN the write boundary is checked
+# THEN it blocks and the comment includes OUT_OF_SCOPE:<path> in a code span
+# WHY operators need the exact out-of-scope path (MS5 #3/M3)
+prepare_case "ms4_issue_out_of_scope"
+set_eng_issue 35 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_FILE="notes/x.txt"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 issue out of scope rc" 0
+assert_path_contains "ms4 issue out of scope blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_bare_ref_absent "ms4 issue out of scope no push" "refs/heads/ms/issue-35"
+assert_path_contains "ms4 issue out of scope reason" "$MOCK_GH_DIR/issue_last_comment_body" "OUT_OF_SCOPE:"
+assert_path_contains "ms4 issue out of scope code span" "$MOCK_GH_DIR/issue_last_comment_body" '`notes/x.txt`'
+unset MOCK_ENG_FILE
+
+# GIVEN the engineer commits a secret in commit 1 and removes only the secret in commit 2
+# WHEN the hidden history is secret-scanned
+# THEN it blocks with no push even though the final tree is clean
+# WHY #1 closes the multi-commit secret-revert vector (I3: benign content keeps a net diff)
+prepare_case "ms4_issue_multicommit_secret"
+set_eng_issue 36 "run:ingeniero,state:go"
+printf 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_MULTICOMMIT=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms4 multicommit secret rc" 0
+assert_path_contains "ms4 multicommit secret blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_bare_ref_absent "ms4 multicommit secret no push" "refs/heads/ms/issue-36"
+assert_path_contains "ms4 multicommit secret reason" "$MOCK_GH_DIR/issue_last_comment_body" "secreto detectado"
+unset MOCK_ENG_MULTICOMMIT
 
 # GIVEN the engineer makes no changes
 # WHEN the output is validated
