@@ -284,7 +284,7 @@ prepare_agent_home() {
     if [[ "$seed_abs" == "~" ]]; then
       seed_abs="$REAL_HOME"
     elif [[ "$seed_abs" == "~/"* ]]; then
-      seed_abs="$REAL_HOME/${seed_abs#~/}"
+      seed_abs="$REAL_HOME/${seed_abs#\~/}"
     fi
 
     if [[ ! -e "$seed_abs" ]]; then
@@ -389,9 +389,9 @@ run_agent_headless() {
   fi
   local -a run_argv=()
   if [[ "${#sandbox_argv[@]}" -gt 0 ]]; then
-    run_argv=(timeout "$timeout_sec" "${sandbox_argv[@]}" "${cmd_argv[@]}")
+    run_argv=(timeout -k 10s "$timeout_sec" "${sandbox_argv[@]}" "${cmd_argv[@]}")
   else
-    run_argv=(timeout "$timeout_sec" "${cmd_argv[@]}")
+    run_argv=(timeout -k 10s "$timeout_sec" "${cmd_argv[@]}")
   fi
 
   local rc=0
@@ -732,6 +732,9 @@ validate_engineer_output_and_commit() {
       local bad="${BASH_REMATCH[2]}"
       bad="${bad//\`/}"
       bad="${bad//$'\n'/ }"
+      bad="${bad//]/_}"
+      bad="${bad//)/_}"
+      bad="${bad//@/_}"
       if (( ${#bad} > 120 )); then
         bad="${bad:0:120}"
       fi

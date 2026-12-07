@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-009 |
 | **Título** | Loop Completo de Mini-Sprints (`run:ingeniero` Primario) y Certificación de ADR |
-| **Estado** | `en implementación — MS1–MS4 certificados; MS5 Parte 1 certificada; pendiente MS5 Parte 2 (validación en caliente con executor endurecido)` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-12-07 |
 | **PDR de origen** | [`pdr-009-loop-minisprints-y-certificacion-adr.md`](pdr-009-loop-minisprints-y-certificacion-adr.md), aprobado tras re-auditoría `v1` e integración `v1.1` (`N1`–`N3`, `M-b`–`M-f`) |
 | **Decisiones relacionadas** | [`../pdr-workflow-remoto.md`](../pdr-workflow-remoto.md) (`v4.1`, `aprobado limpio`); [`../008/adr-008-contrato-remoto-y-spike-headless.md`](../008/adr-008-contrato-remoto-y-spike-headless.md) (`implementado`, sin cambios) |
@@ -129,6 +129,25 @@ Se extiende el runner local `remote/lib.sh` + `remote/poller.sh` (preservando el
 
 **Estado tras MS5 Parte 1:** hardening entregado y certificado; Parte 2 bloqueada por el executor reviewer; `ADR-009` permanece `en implementación` (pendiente reintento en caliente y sellado).
 
+### 3.6. MS6 — Hardening del ejecutor headless + validación real en caliente y cierre (2026-12-07)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el `git diff --cached` de MS6 (`3` archivos: `remote/lib.sh`, `remote/poller.sh`, `tests/test_remote_poller.sh`). Evidencia determinista del reporte de `@Ingeniero` + corrida real en caliente, validada estáticamente (sin ejecutar suites ni builds). **Sellado final de `ADR-009` en `implementado`.**
+
+**3.6.1 Construido:**
+
+- `remote/lib.sh`: directiva explícita **no-tools / datos inline** en `remote_build_pr_prompt` y `remote_build_order_prompt` (skill/metadatos/comentarios/diff/ADR provistos inline; prohibición de `read/edit/glob/grep/list/bash/task/webfetch/websearch`); fix del strip `~/` con patrón escapado `${raw_seed#\~/}` usando `$HOME` (seguro bajo `set -u`). Pureza preservada (solo `printf` y el patrón).
+- `remote/poller.sh`: mismo fix `~/` con `$REAL_HOME` en `prepare_agent_home`; `timeout -k 10s` en **ambas** ramas de `run_agent_headless` (con y sin `AGENT_SANDBOX_CMD`); `ENGINEER_VALIDATION_REASON` normaliza además `]`/`)`/`@` a `_`.
+- `tests/test_remote_poller.sh` (`+18`, `638`): directiva no-tools en ambos prompts; matriz acepta/rechaza de `~/`; copia end-to-end del seed vía poller (`seed_marker`); spy de `timeout` acotado verificando `-k 10s` en ambas ramas.
+
+**3.6.2 Validación real en caliente (auditada):**
+
+- Perfil dedicado: `remote-revisor` (`permission {"*":"deny"}`, `steps: 2`) y `remote-engineer` (`read/edit/write/glob/grep/list/bash` allow, `external_directory` deny, `steps: 30`); `AGENT_CONFIG_SEED` con perfil de agente + `auth.json`.
+- Ciclo en `sanahujadev/sanahuja-dev-web`: Etapa 1 `Issue #2` (`run:revisor`, `state:go`, hash `issue=2:hash=9342e48a2698`, idempotencia en re-disparo) → Etapa 2 `run:ingeniero` (rama `ms/issue-2`, PR `#3` con `Closes #2`, `ALLOWED_PATHS`, `ADR`, marcador `eng:issue=2:run=1`) → Etapa 3 `run:revisor` (`certified_sha=9fedef16…`, commit solo-ADR, checklist `Squash & Merge`) → Etapa 4 `Squash & Merge` humano (`head_sha == certified_sha`; squash `5e3cd12e…` con `adr-009-smoke.md` + `smoke.txt`; `Issue #2` cerrado; rama borrada).
+- Honestidad `I2`: un `rc=137` transitorio de Etapa 1 se resolvió subiendo `TURN_TIMEOUT_SEC` a `480` (config), sin fabricar éxito.
+- Observaciones no bloqueantes: `state:waiting-human`+`state:approved` coexisten tras la certificación (preexistente de MS3); `master` del repo descartable (el poller resuelve la rama); latencia de propagación de labels; el squash del repo descartable recibió un `Co-authored-by` humano (no atribución de IA; commits del PR limpios).
+
+**Estado tras MS6:** ejecutor headless endurecido y ciclo completo validado en caliente; **`ADR-009` sellado `implementado`**.
+
 ---
 
 ## 4. Motivo y alternativas descartadas
@@ -158,9 +177,9 @@ Se extiende el runner local `remote/lib.sh` + `remote/poller.sh` (preservando el
 
 | Módulo | Tipo de cambio |
 |---|---|
-| `remote/lib.sh` | Implementado (`MS1`) — config ampliada, `VERDICT:`, `ADR:`, `ALLOWED_PATHS`, denylist/secret-scan, saneo, `issue_hash` y prompts |
-| `remote/poller.sh` | Implementado (`MS2`–`MS4` + `MS5 Parte 1`) — hardening, auditoría de Issues, certificación ADR, `run:ingeniero` y secret-scan multi-commit; pendiente `MS5 Parte 2` (validación en caliente con executor endurecido) |
-| `tests/test_remote_poller.sh` | Implementado (`MS1`–`MS4` + `MS5 Parte 1`, `620` tests) |
+| `remote/lib.sh` | Implementado (`MS1` + `MS6`) — config, `VERDICT:`, `ADR:`, `ALLOWED_PATHS`, denylist/secret-scan, saneo, `issue_hash`, prompts endurecidos + directiva no-tools/inline y fix `~/` (`$HOME`) |
+| `remote/poller.sh` | Implementado (`MS2`–`MS4` + `MS5 Parte 1` + `MS6`) — hardening, auditoría de Issues, certificación ADR, `run:ingeniero`, secret-scan multi-commit, `timeout -k`, fix `~/` (`$REAL_HOME`) y diagnóstico de frontera |
+| `tests/test_remote_poller.sh` | Implementado (`MS1`–`MS4` + `MS5 Parte 1` + `MS6`, `638` tests) |
 | `README.md` | Implementado (`MS4`) — flujo `run:ingeniero`, `ALLOWED_PATHS`, `ENGINEER_CMD` y certificación `ADR` |
 
 ---
@@ -171,8 +190,9 @@ Se extiende el runner local `remote/lib.sh` + `remote/poller.sh` (preservando el
 - [x] `MS2`: endurecimientos `008` (`@base64`, `TRUSTED_ACTORS`, `env -i`/`AGENT_HOME`, `REVIEWER_MAX_ATTEMPTS`) y auditoría de Issues `MSx` verificados en verde.
 - [x] `MS3`: certificación controlada de `ADR-<NNN>` (revisor read-only `N1`, integridad `.git` `C2`, `realpath` `I8`, `CERTIFIED_SHA`) verificada en verde.
 - [x] `MS4`: ejecutor primario `run:ingeniero` (Issue y PR, doble frontera `C1`, rollback `N2`, presupuesto `1..2`) y `README.md` verificados en verde.
-- [ ] `MS5`: validación real en caliente (`--once --strict` con `opencode` headless) del ciclo completo Issue → PR → certificación `ADR` → `Squash & Merge` sobre repo descartable + verificación de aislamiento. *(Parte 1 — hardening multi-commit, diagnóstico de frontera y labels — entregada y certificada en `## 3.5`; Parte 2 bloqueada por el executor reviewer, pendiente reintento con agente sin tools + `steps` + `timeout -k`.)*
-- [ ] Las 4 suites previas del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`) y `tests/test_remote_poller.sh` pasan al 100% desde la raíz y desde `/tmp`.
+- [x] `MS5`: validación real en caliente (`--once --strict` con `opencode` headless) del ciclo completo Issue → PR → certificación `ADR` → `Squash & Merge` sobre repo descartable + verificación de aislamiento. *(Parte 1 certificada en `## 3.5`; Parte 2 completada por `MS6`.)*
+- [x] `MS6`: hardening del ejecutor headless (no-tools/inline, `timeout -k 10s`, fix `~/` con `set -u`, diagnóstico de frontera) + validación real en caliente y cierre verificados en verde (`638/638`).
+- [x] Las 4 suites previas del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`) y `tests/test_remote_poller.sh` pasan al 100% desde la raíz y desde `/tmp`.
 
 ---
 
@@ -184,13 +204,14 @@ Se extiende el runner local `remote/lib.sh` + `remote/poller.sh` (preservando el
 | MS2 | Hardening `008` (`@base64`, `TRUSTED_ACTORS`, `env -i`/`AGENT_HOME`, retry) + auditoría de Issues `MSx` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.2` |
 | MS3 | Certificación controlada de `ADR-<NNN>` (revisor read-only `N1`, integridad `.git`, `CERTIFIED_SHA`) | Implementado; auditado `APROBADO para merge`; registrado en `## 3.3` |
 | MS4 | Ejecutor primario `run:ingeniero` (Issue y PR, doble frontera `C1`, rollback `N2`, presupuesto `1..2`) + `README.md` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.4` |
-| MS5 | Validación real en caliente (`opencode` headless) sobre repo descartable + cierre | **Parte 1** (hardening multi-commit, diagnóstico de frontera, labels) implementada y auditada `APROBADO para merge`; registrada en `## 3.5`. **Parte 2** (validación en caliente) pendiente: bloqueada por el executor reviewer (`opencode` tool-loop); requiere follow-up (MS5-bis/MS6) |
+| MS5 | Validación real en caliente (`opencode` headless) sobre repo descartable + cierre | **Parte 1** registrada en `## 3.5`; **Parte 2** (validación en caliente) completada por `MS6` (agente sin tools) |
+| MS6 | Hardening del ejecutor headless (no-tools/inline, `timeout -k`, fix `~/`) + validación real en caliente y cierre | Implementado; auditado `APROBADO para merge`; registrado en `## 3.6`; `ADR-009` sellado `implementado` |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-*(Pendiente de certificación incremental por `@Revisor Técnico` en `MS5 Parte 2`.)*
+*(Todos los mini-sprints (`MS1`–`MS4`, `MS5 Parte 1`, `MS6`) certificados por `@Revisor Técnico`.)*
 
 **MS1 (registrado):**
 
@@ -212,6 +233,10 @@ Se extiende el runner local `remote/lib.sh` + `remote/poller.sh` (preservando el
 
 - `remote/poller.sh`: secret-scan sobre histórico `base..HEAD` (`git log --format= --patch`) para cerrar el vector commit-then-revert; `ENGINEER_VALIDATION_REASON` con el motivo saneado de frontera (`DENIED:`/`OUT_OF_SCOPE:` en *code span*, acotado); retiro de `state:needs-changes` en la transición exitosa del Issue. `tests/test_remote_poller.sh`: cobertura sociable del vector multi-commit (diff neto no vacío) y del diagnóstico de frontera; `620` tests. **Parte 2 (validación en caliente) pendiente** por el tool-loop del reviewer `opencode`; no se sella.
 
+**MS6 (registrado):**
+
+- `remote/lib.sh`: directiva no-tools/datos inline en los prompts de reviewer (pr/order) y fix `~/` con patrón escapado y `$HOME` (seguro bajo `set -u`), manteniendo pureza. `remote/poller.sh`: fix `~/` con `$REAL_HOME`, `timeout -k 10s` en ambas ramas de `run_agent_headless`, y normalización `]`/`)`/`@` en el diagnóstico de frontera. `tests/test_remote_poller.sh`: `+18` tests (`638`). Corrida real completa en repo descartable (Issue → PR → certificación `ADR` con `CERTIFIED_SHA` → `Squash & Merge` con 1 commit código+ADR), con agente reviewer sin tools; `ADR-009` sellado `implementado`.
+
 ---
 
 ## 10. Fuera del incremento actual
@@ -230,3 +255,4 @@ Se extiende el runner local `remote/lib.sh` + `remote/poller.sh` (preservando el
 - **2026-12-07 — `Revisor Técnico`**: certificación `## 3.3` de **MS3** tras `APROBADO para merge` del `git diff --cached` (`2` archivos; `517/517`, `43/43`, `39/39`, `38/38`; `worktree == index`; `0` untracked). Verificados `C1` (ban de `file` condicional; push local de test), `I1` (baseline persistente antes del fetch/checkout + re-clone), `I2`–`I5` y `M1`–`M5`. Observaciones no bloqueantes: diagnóstico de push genérico, `http://` sin helper, dry-run crea `TMP_WORK`, worktree reset por checkout forzado. `ADR-009` permanece `en implementación` (pendientes MS4–MS5).
 - **2026-12-07 — `Revisor Técnico`**: certificación `## 3.4` de **MS4** tras `APROBADO para merge` del `git diff --cached` (`3` archivos; `609/609`, `43/43`, `39/39`, `38/38`, `3` paquetes; `worktree == index`; `0` untracked). Verificados `C1` (resolver hub padre/`REPO_ROOT`; doble frontera con untracked y renombres), `C2`/`I1` (baseline antes de fetch/checkout), `C3` (presupuesto combinado PR+Issue), `C4` (secret-scan pre-push), `I1`/`I2`/`I3`/`I5`, `M1`–`M6`, `N2` y `R1`/`R2`. Observaciones no bloqueantes para `MS5`: secret-scan ante histórico multi-commit (`git diff "$base_sha" HEAD`), `TRUSTED_ACTORS ⊇` identidad del poller, diagnóstico de frontera genérico, marcador `eng:issue` en cuerpo del PR. `ADR-009` permanece `en implementación` (pendiente MS5).
 - **2026-12-07 — `Revisor Técnico`**: certificación **parcial** de `## 3.5` de **MS5 Parte 1** tras `APROBADO para merge` del `git diff --cached` (`2` archivos; `620/620`, `43/43`, `39/39`, `38/38`, `3` paquetes; `worktree == index`; `0` untracked). Verificados `I1` (comando `opencode` + seed absoluto + `REVIEWER_MAX_ATTEMPTS`), `I2` (no se fabricó éxito; `Issue #2` en `state:blocked`), `I3` (test multi-commit con diff neto no vacío), `M1`/`M3`/`M4`. **Parte 2 (validación en caliente) ABORTADA** por el tool-loop del agente `build` de `opencode` (sin `VERDICT:`), `timeout` sin `-k` y bug de expansión `~/` del seed; decisión: reintento con agente reviewer sin tools + `steps` + `timeout -k` en follow-up. **`ADR-009` NO se sella** (permanece `en implementación`).
+- **2026-12-07 — `Revisor Técnico`**: certificación `## 3.6` de **MS6** tras `APROBADO para merge` del `git diff --cached` (`3` archivos; `638/638`, `43/43`, `39/39`, `38/38`, `3` paquetes; `worktree == index`; `0` untracked). Verificados `C1`/`I1'` (patrón `${raw_seed#\~/}` en ambos archivos; `$HOME` en `lib` y `$REAL_HOME` en `poller`, seguro bajo `set -u`), directiva no-tools/inline en ambos prompts, `timeout -k 10s` en ambas ramas y normalización `M3'`. Validación real en caliente auditada: `Issue #2` → `PR #3` (`certified_sha=9fedef16…`) → `Squash & Merge` (`5e3cd12e…`, 1 commit código+ADR), `Issue #2` cerrado, rama borrada; `head_sha == certified_sha` verificado; timeout transitorio manejado sin fabricar éxito. **`ADR-009` sellado `implementado`.**

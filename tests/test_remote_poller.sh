@@ -3053,6 +3053,89 @@ if [[ "$(wc -l <"$MOCK_GH_DIR/comment_calls.log" 2>/dev/null || printf '0')" -ne
   _fail "ms4 dedup single comment" "expected exactly one PR comment for the dual-label conflict"
 fi
 
+# ==========================================================================
+# MS6 (PDR-009) — headless executor hardening
+# ==========================================================================
+
+# GIVEN the prompt builders
+# WHEN they assemble the reviewer prompts
+# THEN they forbid tools and state the data is inline
+# WHY the headless reviewer must answer without filesystem access (MS6 §1.1)
+ms6_skill="$TMP_DIR/ms6_skill.md"
+printf '%s\n' '# skill body' >"$ms6_skill"
+invoke remote_build_pr_prompt "$ms6_skill" "owner/repo" "1" "abc1234" "t" "b" "c" "s" "d" 400
+assert_rc "ms6 pr prompt rc" 0
+assert_out_contains "ms6 pr prompt inline" "provista INLINE"
+assert_out_contains "ms6 pr prompt no-tools" "PROHIBIDO usar herramientas"
+invoke remote_build_order_prompt "$ms6_skill" "owner/repo" "1" "t" "b" "c"
+assert_rc "ms6 order prompt rc" 0
+assert_out_contains "ms6 order prompt inline" "provista INLINE"
+assert_out_contains "ms6 order prompt no-tools" "PROHIBIDO usar herramientas"
+
+# GIVEN a seed expressed with ~/
+# WHEN remote_load_config parses it
+# THEN valid descendants are accepted and protected ancestors are rejected
+# WHY the tilde pattern must strip the prefix correctly (C1/M1)
+conf="$TMP_DIR/ms6_seed_ok.conf"
+printf 'REMOTE_REPOS=owner/repo\nAGENT_CONFIG_SEED=~/.config/opencode,~/.local/share/opencode/auth.json\n' >"$conf"
+invoke remote_load_config "$conf"
+assert_rc "ms6 seed accept rc" 0
+for ms6_bad in '~' '~/.config' '~/.ssh' '~/.config/gh' '~/.git-credentials'; do
+  conf="$TMP_DIR/ms6_seed_bad.conf"
+  printf 'REMOTE_REPOS=owner/repo\nAGENT_CONFIG_SEED=%s\n' "$ms6_bad" >"$conf"
+  invoke remote_load_config "$conf"
+  assert_rc "ms6 seed reject $ms6_bad" 1
+done
+
+# GIVEN AGENT_CONFIG_SEED=~/... with the seed present under the case HOME
+# WHEN the poller runs the reviewer
+# THEN prepare_agent_home copies the seed into the ephemeral agent HOME
+# WHY the ~/ fix must work end-to-end through the poller (C1/I1/M2')
+prepare_case "ms6_seed_tilde"
+mkdir -p "$CASE_DIR/home/.config/opencode" "$CASE_DIR/home/.local/share/opencode"
+printf 'seed\n' >"$CASE_DIR/home/.config/opencode/marker"
+printf 'auth\n' >"$CASE_DIR/home/.local/share/opencode/auth.json"
+set_pr "$FEATURE_SHA" "run:revisor"
+write_conf "$MOCK_BIN/revmock --flag"
+printf 'AGENT_CONFIG_SEED=~/.config/opencode,~/.local/share/opencode/auth.json\n' >>"$CASE_CONF"
+export MOCK_VERDICT="VERDICT: APPROVED"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms6 seed tilde rc" 0
+assert_path_contains "ms6 seed tilde copied" "$MOCK_GH_DIR/reviewer_env.txt" "seed_marker=present"
+unset MOCK_VERDICT
+
+# GIVEN a scoped timeout spy on PATH
+# WHEN run_agent_headless runs with and without AGENT_SANDBOX_CMD
+# THEN timeout receives -k 10s in both branches
+# WHY SIGKILL must follow SIGTERM even if the agent ignores it (I2/M1')
+prepare_case "ms6_timeout_k"
+mkdir -p "$CASE_DIR/spy"
+cat >"$CASE_DIR/spy/timeout" <<'SPY'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"${MOCK_GH_DIR:?}/timeout_args.log"
+exec /usr/bin/timeout "$@"
+SPY
+cat >"$CASE_DIR/spy/sandbox-fake" <<'SB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "--echo" ]]; then shift; fi
+exec "$@"
+SB
+chmod +x "$CASE_DIR/spy/timeout" "$CASE_DIR/spy/sandbox-fake"
+set_pr "$FEATURE_SHA" "run:revisor"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: APPROVED"
+PATH="$CASE_DIR/spy:$PATH" run_poller --config "$CASE_CONF"
+assert_poller_rc "ms6 timeout k rc" 0
+assert_path_contains "ms6 timeout k no sandbox" "$MOCK_GH_DIR/timeout_args.log" "-k 10s"
+rm -f "$MOCK_GH_DIR/timeout_args.log"
+printf 'AGENT_SANDBOX_CMD=%s --echo\n' "$CASE_DIR/spy/sandbox-fake" >>"$CASE_CONF"
+PATH="$CASE_DIR/spy:$PATH" run_poller --config "$CASE_CONF"
+assert_poller_rc "ms6 timeout k sandbox rc" 0
+assert_path_contains "ms6 timeout k sandbox" "$MOCK_GH_DIR/timeout_args.log" "-k 10s"
+unset MOCK_VERDICT
+
 # __MS3PART2__
 
 # --- Result summary --------------------------------------------------------
