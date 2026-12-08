@@ -1,9 +1,9 @@
 # PDR Funcional — Flujo de Trabajo Remoto Asíncrono (GitHub-first)
 
 > **Tipo de documento:** PDR Funcional / Producto (vivo, iterativo, no técnico)
-> **Estado:** `aprobado limpio` (`v4.2` — actualizado tras cierre de `ADR-009` `implementado`, `b2de35e`)
+> **Estado:** `aprobado limpio` (`v4.3` — actualizado tras cierre de `ADR-010` `implementado`, `0f6ce52`)
 > **Fecha de creación:** 2026-12-04
-> **Última actualización:** 2026-12-07
+> **Última actualización:** 2026-12-08
 > **Cliente / Product Owner:** `zitrojj` (`sanahujadev` en GitHub)
 > **Facilitador:** `Arquitecto`
 
@@ -121,8 +121,8 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
 |---|---|---|---|
 | **`008`** | `docs/sprints/008-workflow-remoto/008/` | **Contrato remoto + spike mínimo:** definir en PDR técnico el contrato exacto de labels (`run:*`/`state:*`), aislamiento local, frontera de confianza y validar **una sola transición desatendida** (`@Revisor Técnico` auditando un PR en un repo *opt-in*) más la verificación empírica `M4` de cuota Google AI Pro / Jules. | `implementado` (`ADR-008`, `bdbeb09`) |
 | **`009`** | `docs/sprints/008-workflow-remoto/009/` | **Loop completo de mini-sprints (`run:ingeniero` primario + certificación de ADR):** 1 Issue por `MSx`, auditoría remota de orden (`run:revisor` en Issue), ejecución local desatendida `run:ingeniero` en clon aislado (rama + PR con evidencia determinista y presupuesto ≤ 2 corridas), certificación controlada de `ADR-<NNN>` (`## 3.X`) con `head_sha` verificado para `Squash & Merge`, más endurecimientos del ejecutor headless (`opencode`). | `implementado` (`ADR-009`, `b2de35e`) |
-| **`010`** | `docs/sprints/008-workflow-remoto/010/` | **Iteración remota de PDR/ADR (Issue + PR) y multi-repo *opt-in*:** `@Arquitecto` abriendo/actualizando PRs en `docs/sprints/`, auditoría remota de PDR/ADR por `@Revisor Técnico` y soporte a múltiples repositorios habilitados. | `en planificación` |
-| **`011`** | `docs/sprints/008-workflow-remoto/011/` | **Notificaciones ligeras e identidad evolutiva (opcional):** aviso al móvil al finalizar turnos locales (sin estado fuera de GitHub) y, si aporta valor real, identidad bot separada para notificaciones nativas y `APPROVE` formal. | `pendiente` |
+| **`010`** | `docs/sprints/008-workflow-remoto/010/` | **Iteración remota de PDR/ADR (Issue + PR) y multi-repo *opt-in*:** `@Arquitecto` abriendo/actualizando PRs en `docs/sprints/`, auditoría remota de PDR/ADR por `@Revisor Técnico` y soporte a múltiples repositorios habilitados. | `implementado` (`ADR-010`, `0f6ce52`) |
+| **`011`** | `docs/sprints/008-workflow-remoto/011/` | **Automatización local (`systemd --user` timers), notificaciones ligeras e identidad evolutiva (opcional):** disparo periódico desatendido en Linux, aviso al móvil al finalizar turnos locales (sin estado fuera de GitHub) y, si aporta valor real, identidad bot separada para notificaciones nativas y `APPROVE` formal. | `opcional / pendiente de decisión` |
 
 ---
 
@@ -132,7 +132,7 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
 - [x] Un mini-sprint `MSx` se coordina en un Issue independiente con orden ejecutable autocontenida (contrato `ingeniero-sprint` explícito) tanto en `GO` limpio como en `GO con ajustes` (`ADR-009`, `MS2`/`MS6`).
 - [x] Bajo **Plan B (`run:ingeniero` primario)**, el `MSx` se completa en **≤ 2 corridas por `MSx`** y el PR entrega tabla de evidencia determinista completa sobre una rama aislada (`ADR-009`, `MS4`/`MS6`).
 - [x] Tras `APROBADO para merge`, el sistema publica en nombre de `@Revisor Técnico` la certificación `ADR-<NNN>` (`## 3.X`) en la misma rama del PR con `head_sha` verificado y el `Squash & Merge` humano deja exactamente 1 commit MSX limpio en `main` (`ADR-009`, `MS3`/`MS6`).
-- [ ] Un PDR/ADR puede iterarse remotamente mediante Issue + PR en `docs/sprints/` sin `push` directo a `main`.
+- [x] Un PDR/ADR puede iterarse remotamente mediante Issue + PR en `docs/sprints/` sin `push` directo a `main` (`ADR-010`, `MS2`/`MS5`).
 - [x] La operación remota nunca altera ni interfiere con el directorio de trabajo local interactivo ni con `.minisprints/`, y el flujo local conserva el 100% de su comportamiento actual (`ADR-008`, `ADR-009`).
 
 ---
@@ -171,3 +171,4 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
 - **2026-12-07 — v4.1 (`Arquitecto`)**: integración de observaciones `I1`, `I2` y `M1` de `.minisprints/pdr-009-review.md`: reformulación de `RF-09` (el sistema `poller.sh` valida y publica el commit del ADR en nombre de `@Revisor Técnico`, sin dar `push` al agente), alineación del techo máximo de 2 corridas (`RF-07`) con `PDR-009` `v1` (`1..2`), y purga de nombres de claves técnicas en `§8`.
 - **2026-12-07 — v4.1 (`Revisor Técnico` + `Arquitecto`)**: `Aprobado limpio` (`.minisprints/pdr-009-review.md`, Re-auditoría); ajuste editorial `M-a` aplicado en `§6` y `RF-02`.
 - **2026-12-07 — v4.2 (`Arquitecto`)**: actualización post-cierre de `ADR-009` (`implementado`, `b2de35e`, `638/638` tests y validación real completa Issue → PR → certificación `ADR` → `Squash & Merge`): Sprint `009` marcado `implementado`, criterios `§6` tildados y Sprint `010` pasado a `en planificación`.
+- **2026-12-08 — v4.3 (`Arquitecto`)**: actualización post-cierre de `ADR-010` (`implementado`, `0f6ce52`, `840/840` tests y validación real completa `run:arquitecto` + multi-repo *opt-in*): Sprint `010` marcado `implementado`, los `6/6` criterios de éxito de `§6` completados, y `Sprint 011` (timers `systemd --user`, notificaciones e identidad bot) dejado pendiente de decisión de alcance.
