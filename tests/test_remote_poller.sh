@@ -744,9 +744,21 @@ cat >"$MOCK_BIN/gh" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 state="${MOCK_GH_DIR:?MOCK_GH_DIR not set}"
+repo_arg=""
+prev=""
+for a in "$@"; do
+  if [[ "$prev" == "--repo" ]]; then repo_arg="$a"; break; fi
+  case "$a" in --repo=*) repo_arg="${a#--repo=}"; break ;; esac
+  prev="$a"
+done
+rbase="$state"
+if [[ "${MOCK_GH_MULTI:-0}" == "1" && -n "$repo_arg" ]]; then
+  rbase="$state/repos/${repo_arg//\//__}"
+  mkdir -p "$rbase"
+fi
 group="${1:-}"
 action="${2:-}"
-log_call() { printf '%s\n' "$*" >>"$state/calls.log"; }
+log_call() { printf '%s\n' "$*" >>"$rbase/calls.log"; }
 case "$group $action" in
   "auth status")
     log_call "auth status"
@@ -762,25 +774,26 @@ case "$group $action" in
   "pr list")
     log_call "pr list $*"
     if [[ "${MOCK_GH_LIST_FAIL:-0}" == "1" ]]; then exit 1; fi
+    if [[ -f "$rbase/fail_list" ]]; then exit 1; fi
     joined="$*"
     if [[ "$joined" == *"--head"* && "$joined" == *"--json number,headRefOid"* ]]; then
-      if [[ -f "$state/arch_pr.txt" ]]; then cat "$state/arch_pr.txt"; fi
+      if [[ -f "$rbase/arch_pr.txt" ]]; then cat "$rbase/arch_pr.txt"; fi
       exit 0
     fi
     if [[ "$joined" == *"--head"* && "$joined" == *"--json number"* ]]; then
       if [[ "$joined" == *"length"* ]]; then
-        if [[ -f "$state/pr_head_count.txt" ]]; then cat "$state/pr_head_count.txt"; else printf '0\n'; fi
+        if [[ -f "$rbase/pr_head_count.txt" ]]; then cat "$rbase/pr_head_count.txt"; else printf '0\n'; fi
       else
-        if [[ -f "$state/pr_head_number.txt" ]]; then cat "$state/pr_head_number.txt"; else printf '\n'; fi
+        if [[ -f "$rbase/pr_head_number.txt" ]]; then cat "$rbase/pr_head_number.txt"; else printf '\n'; fi
       fi
       exit 0
     fi
     if [[ "$joined" == *"--label run:ingeniero"* ]]; then
-      if [[ -f "$state/eng_pr_list.tsv" ]]; then cat "$state/eng_pr_list.tsv"; fi
+      if [[ -f "$rbase/eng_pr_list.tsv" ]]; then cat "$rbase/eng_pr_list.tsv"; fi
     elif [[ "$joined" == *"--label run:arquitecto"* ]]; then
-      if [[ -f "$state/arch_pr_list.tsv" ]]; then cat "$state/arch_pr_list.tsv"; fi
+      if [[ -f "$rbase/arch_pr_list.tsv" ]]; then cat "$rbase/arch_pr_list.tsv"; fi
     else
-      if [[ -f "$state/pr_list.tsv" ]]; then cat "$state/pr_list.tsv"; fi
+      if [[ -f "$rbase/pr_list.tsv" ]]; then cat "$rbase/pr_list.tsv"; fi
     fi
     exit 0
     ;;
@@ -788,17 +801,17 @@ case "$group $action" in
     log_call "issue list $*"
     if [[ "${MOCK_GH_ISSUE_LIST_FAIL:-0}" == "1" ]]; then exit 1; fi
     if [[ "$*" == *"--label run:ingeniero"* ]]; then
-      if [[ -f "$state/eng_issue_list.tsv" ]]; then cat "$state/eng_issue_list.tsv"; fi
+      if [[ -f "$rbase/eng_issue_list.tsv" ]]; then cat "$rbase/eng_issue_list.tsv"; fi
     elif [[ "$*" == *"--label run:arquitecto"* ]]; then
-      if [[ -f "$state/arch_issue_list.tsv" ]]; then cat "$state/arch_issue_list.tsv"; fi
+      if [[ -f "$rbase/arch_issue_list.tsv" ]]; then cat "$rbase/arch_issue_list.tsv"; fi
     else
-      if [[ -f "$state/issue_list.tsv" ]]; then cat "$state/issue_list.tsv"; fi
+      if [[ -f "$rbase/issue_list.tsv" ]]; then cat "$rbase/issue_list.tsv"; fi
     fi
     exit 0
     ;;
   "repo view")
     log_call "repo view $*"
-    if [[ -f "$state/default_branch.txt" ]]; then cat "$state/default_branch.txt"; fi
+    if [[ -f "$rbase/default_branch.txt" ]]; then cat "$rbase/default_branch.txt"; fi
     exit 0
     ;;
   "pr create")
@@ -806,7 +819,7 @@ case "$group $action" in
     if [[ "${MOCK_GH_PR_CREATE_FAIL:-0}" == "1" ]]; then exit 1; fi
     prev=""
     for a in "$@"; do
-      if [[ "$prev" == "--body-file" ]]; then cp -- "$a" "$state/pr_create_body"; fi
+      if [[ "$prev" == "--body-file" ]]; then cp -- "$a" "$rbase/pr_create_body"; fi
       prev="$a"
     done
     printf 'https://github.com/owner/repo/pull/%s\n' "${MOCK_PR_NUMBER:-20}"
@@ -816,13 +829,14 @@ case "$group $action" in
     joined="$*"
     if [[ "$joined" == *"--json comments"* ]]; then
       log_call "pr view comments $*"
-      if [[ -f "$state/comments.txt" ]]; then cat "$state/comments.txt"; fi
+      if [[ -f "$rbase/fail_view" ]]; then exit 1; fi
+      if [[ -f "$rbase/comments.txt" ]]; then cat "$rbase/comments.txt"; fi
       exit 0
     fi
     if [[ "$joined" == *"--json number"* ]]; then
       log_call "pr view number $*"
       num="${3:-}"
-      if [[ -f "$state/pr_numbers.txt" ]] && grep -Fxq -- "$num" "$state/pr_numbers.txt"; then
+      if [[ -f "$rbase/pr_numbers.txt" ]] && grep -Fxq -- "$num" "$rbase/pr_numbers.txt"; then
         printf '%s\n' "$num"
         exit 0
       fi
@@ -830,21 +844,21 @@ case "$group $action" in
     fi
     if [[ "$joined" == *"--json headRefOid"* ]]; then
       log_call "pr view head $*"
-      if [[ -f "$state/head_after.txt" ]]; then
-        cat "$state/head_after.txt"
-      elif [[ -f "$state/head_before.txt" ]]; then
-        cat "$state/head_before.txt"
+      if [[ -f "$rbase/head_after.txt" ]]; then
+        cat "$rbase/head_after.txt"
+      elif [[ -f "$rbase/head_before.txt" ]]; then
+        cat "$rbase/head_before.txt"
       fi
       exit 0
     fi
     if [[ "$joined" == *"--json title,body,baseRefName,headRefName,isCrossRepository"* ]]; then
       log_call "pr view meta $*"
       title=""; body=""; base=""; head=""; cross="false"
-      if [[ -f "$state/title.txt" ]]; then title="$(cat "$state/title.txt")"; fi
-      if [[ -f "$state/body.txt" ]]; then body="$(cat "$state/body.txt")"; fi
-      if [[ -f "$state/base_ref.txt" ]]; then base="$(cat "$state/base_ref.txt")"; fi
-      if [[ -f "$state/head_ref.txt" ]]; then head="$(cat "$state/head_ref.txt")"; fi
-      if [[ -f "$state/is_cross_repository.txt" ]]; then cross="$(cat "$state/is_cross_repository.txt")"; fi
+      if [[ -f "$rbase/title.txt" ]]; then title="$(cat "$rbase/title.txt")"; fi
+      if [[ -f "$rbase/body.txt" ]]; then body="$(cat "$rbase/body.txt")"; fi
+      if [[ -f "$rbase/base_ref.txt" ]]; then base="$(cat "$rbase/base_ref.txt")"; fi
+      if [[ -f "$rbase/head_ref.txt" ]]; then head="$(cat "$rbase/head_ref.txt")"; fi
+      if [[ -f "$rbase/is_cross_repository.txt" ]]; then cross="$(cat "$rbase/is_cross_repository.txt")"; fi
       printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
         "$(printf '%s' "$title" | base64 -w0)" \
         "$(printf '%s' "$body" | base64 -w0)" \
@@ -860,19 +874,19 @@ case "$group $action" in
     joined="$*"
     if [[ "$joined" == *"--json comments"* ]]; then
       log_call "issue view comments $*"
-      if [[ -f "$state/issue_comments.txt" ]]; then cat "$state/issue_comments.txt"; fi
+      if [[ -f "$rbase/issue_comments.txt" ]]; then cat "$rbase/issue_comments.txt"; fi
       exit 0
     fi
     if [[ "$joined" == *"--json body"* ]]; then
       log_call "issue view body $*"
-      if [[ -f "$state/linked_issue_body.txt" ]]; then cat "$state/linked_issue_body.txt"; fi
+      if [[ -f "$rbase/linked_issue_body.txt" ]]; then cat "$rbase/linked_issue_body.txt"; fi
       exit 0
     fi
     if [[ "$joined" == *"--json title,body"* ]]; then
       log_call "issue view meta $*"
       title=""; body=""
-      if [[ -f "$state/issue_title.txt" ]]; then title="$(cat "$state/issue_title.txt")"; fi
-      if [[ -f "$state/issue_body.txt" ]]; then body="$(cat "$state/issue_body.txt")"; fi
+      if [[ -f "$rbase/issue_title.txt" ]]; then title="$(cat "$rbase/issue_title.txt")"; fi
+      if [[ -f "$rbase/issue_body.txt" ]]; then body="$(cat "$rbase/issue_body.txt")"; fi
       printf '%s\x1f%s\n' \
         "$(printf '%s' "$title" | base64 -w0)" \
         "$(printf '%s' "$body" | base64 -w0)"
@@ -883,30 +897,30 @@ case "$group $action" in
     ;;
   "pr edit")
     log_call "pr edit $*"
-    printf '%s\n' "$*" >>"$state/edit_calls.log"
+    printf '%s\n' "$*" >>"$rbase/edit_calls.log"
     exit 0
     ;;
   "issue edit")
     log_call "issue edit $*"
-    printf '%s\n' "$*" >>"$state/issue_edit_calls.log"
+    printf '%s\n' "$*" >>"$rbase/issue_edit_calls.log"
     exit 0
     ;;
   "pr comment")
     log_call "pr comment $*"
-    printf '%s\n' "$*" >>"$state/comment_calls.log"
+    printf '%s\n' "$*" >>"$rbase/comment_calls.log"
     prev=""
     for a in "$@"; do
-      if [[ "$prev" == "--body-file" ]]; then cp -- "$a" "$state/last_comment_body"; fi
+      if [[ "$prev" == "--body-file" ]]; then cp -- "$a" "$rbase/last_comment_body"; fi
       prev="$a"
     done
     exit 0
     ;;
   "issue comment")
     log_call "issue comment $*"
-    printf '%s\n' "$*" >>"$state/issue_comment_calls.log"
+    printf '%s\n' "$*" >>"$rbase/issue_comment_calls.log"
     prev=""
     for a in "$@"; do
-      if [[ "$prev" == "--body-file" ]]; then cp -- "$a" "$state/issue_last_comment_body"; fi
+      if [[ "$prev" == "--body-file" ]]; then cp -- "$a" "$rbase/issue_last_comment_body"; fi
       prev="$a"
     done
     exit 0
@@ -915,7 +929,11 @@ case "$group $action" in
     log_call "repo clone $*"
     if [[ "${MOCK_GH_CLONE_FAIL:-0}" == "1" ]]; then exit 1; fi
     dest="${4:-}"
-    git clone -q "$state/bare.git" "$dest"
+    clone_base="$rbase"
+    if [[ "${MOCK_GH_MULTI:-0}" == "1" && -n "${3:-}" ]]; then
+      clone_base="$state/repos/${3//\//__}"
+    fi
+    git clone -q "$clone_base/bare.git" "$dest"
     exit 0
     ;;
   *)
@@ -1040,7 +1058,7 @@ prepare_case() {
   export XDG_DATA_HOME="$CASE_DIR/xdg-data"
   export XDG_CONFIG_HOME="$CASE_DIR/xdg-config"
   export MOCK_GH_DIR="$CASE_DIR/gh"
-  unset MOCK_GH_AUTH_FAIL MOCK_GH_LIST_FAIL MOCK_GH_CLONE_FAIL MOCK_GH_API_USER_FAIL MOCK_GH_ISSUE_LIST_FAIL MOCK_VERDICT MOCK_REVIEWER_RC MOCK_REVIEWER_STDERR MOCK_RETRY_INVALID MOCK_MUTATE_CLONE MOCK_MUTATE_GITCONFIG
+  unset MOCK_GH_MULTI MOCK_GH_AUTH_FAIL MOCK_GH_LIST_FAIL MOCK_GH_CLONE_FAIL MOCK_GH_API_USER_FAIL MOCK_GH_ISSUE_LIST_FAIL MOCK_VERDICT MOCK_REVIEWER_RC MOCK_REVIEWER_STDERR MOCK_RETRY_INVALID MOCK_MUTATE_CLONE MOCK_MUTATE_GITCONFIG
   unset MOCK_GH_PR_CREATE_FAIL MOCK_PR_NUMBER MOCK_ENG_VERDICT MOCK_ENG_RC MOCK_ENG_STDERR MOCK_ENG_FILE MOCK_ENG_CONTENT MOCK_ENG_SYMLINK MOCK_ENG_MUTATE_GITCONFIG MOCK_ENG_COMMIT_MSG MOCK_ENG_COMMIT_MSG_LINE MOCK_ENG_STDOUT_EXTRA MOCK_ENG_MULTICOMMIT MOCK_ENG_FILE2 MOCK_ENG_CONTENT2 MOCK_ENG_DELETE MOCK_ENG_RENAME_FROM MOCK_ENG_RENAME_TO
   printf 'main\n' >"$MOCK_GH_DIR/base_ref.txt"
   printf 'feature\n' >"$MOCK_GH_DIR/head_ref.txt"
@@ -1163,6 +1181,83 @@ write_arch_conf() {
   } >>"$CASE_CONF"
 }
 
+# setup_repo_fixture <slug>
+# Creates an isolated per-repo fixture under $MOCK_GH_DIR/repos/<slug> for the
+# opt-in MOCK_GH_MULTI routing. Leaves single-repo fixtures untouched.
+setup_repo_fixture() {
+  local slug="$1"
+  local base="$MOCK_GH_DIR/repos/${slug//\//__}"
+  local work="$CASE_DIR/work_${slug//\//_}"
+  mkdir -p "$base"
+  git init -q "$work"
+  git -C "$work" config user.email test@example.invalid
+  git -C "$work" config user.name test
+  git -C "$work" config commit.gpgsign false
+  printf 'base\n' >"$work/base.txt"
+  mkdir -p "$work/docs/sprints/008-workflow-remoto/009"
+  printf '# ADR current\n' >"$work/docs/sprints/008-workflow-remoto/009/adr-009-test.md"
+  git -C "$work" add base.txt docs/sprints/008-workflow-remoto/009/adr-009-test.md
+  git -C "$work" commit -qm 'base'
+  git -C "$work" branch -M main
+  git -C "$work" checkout -q -b feature
+  printf 'feature\n' >"$work/feature.txt"
+  git -C "$work" add feature.txt
+  git -C "$work" commit -qm 'feature'
+  local fsha
+  fsha="$(git -C "$work" rev-parse feature)"
+  git init -q --bare "$base/bare.git"
+  git -C "$base/bare.git" symbolic-ref HEAD refs/heads/main
+  git -C "$work" push -q "$base/bare.git" main:refs/heads/main
+  git -C "$work" push -q "$base/bare.git" feature:refs/pull/1/head
+  git -C "$work" push -q "$base/bare.git" feature:refs/pull/12/head
+  printf '%s' "$fsha" >"$base/feature_sha.txt"
+  printf 'main\n' >"$base/base_ref.txt"
+  printf 'feature\n' >"$base/head_ref.txt"
+  printf 'false\n' >"$base/is_cross_repository.txt"
+  printf 'main\n' >"$base/default_branch.txt"
+  printf 'Test PR\n' >"$base/title.txt"
+  printf 'PR body\n' >"$base/body.txt"
+  : >"$base/comments.txt"
+  : >"$base/pr_list.tsv"
+  : >"$base/eng_pr_list.tsv"
+  : >"$base/arch_pr_list.tsv"
+  : >"$base/pr_numbers.txt"
+  printf '0\n' >"$base/pr_head_count.txt"
+  : >"$base/pr_head_number.txt"
+  : >"$base/issue_list.tsv"
+  : >"$base/eng_issue_list.tsv"
+  : >"$base/arch_issue_list.tsv"
+  : >"$base/issue_comments.txt"
+  : >"$base/issue_title.txt"
+  : >"$base/issue_body.txt"
+  : >"$base/linked_issue_body.txt"
+  : >"$base/arch_pr.txt"
+}
+
+set_repo_pr() {
+  local slug="$1"
+  local num="$2"
+  local sha="$3"
+  local labels="$4"
+  local base="$MOCK_GH_DIR/repos/${slug//\//__}"
+  printf '%s\x1f%s\x1f%s\n' "$num" "$sha" "$labels" >"$base/pr_list.tsv"
+  printf '%s' "$sha" >"$base/head_before.txt"
+}
+
+write_multi_conf() {
+  local repos="$1"
+  local reviewer_cmd="$2"
+  CASE_CONF="$CASE_DIR/remote.conf"
+  {
+    printf 'REMOTE_REPOS=%s\n' "$repos"
+    [[ -n "$reviewer_cmd" ]] && printf 'REVIEWER_CMD=%s\n' "$reviewer_cmd"
+    printf 'AGENT_ENV_ALLOWLIST=MOCK_GH_DIR,MOCK_VERDICT\n'
+    printf 'TURN_TIMEOUT_SEC=30\n'
+    printf 'MAX_COMMENTS_CONTEXT=5\n'
+    printf 'MAX_DIFF_LINES=50\n'
+  } >"$CASE_CONF"
+}
+
 write_conf() {
   local reviewer_cmd="$1"
   CASE_CONF="$CASE_DIR/remote.conf"
@@ -1212,6 +1307,15 @@ assert_poller_out_contains() {
   TESTS_RUN=$((TESTS_RUN + 1))
   if [[ "$POLLER_OUT" != *"$needle"* ]]; then
     _fail "$name" "expected poller stdout to contain '$needle' (got '$POLLER_OUT')"
+  fi
+}
+
+assert_poller_out_not_contains() {
+  local name="$1"
+  local needle="$2"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if [[ "$POLLER_OUT" == *"$needle"* ]]; then
+    _fail "$name" "expected poller stdout NOT to contain '$needle' (got '$POLLER_OUT')"
   fi
 }
 
@@ -3770,6 +3874,132 @@ run_poller --config "$CASE_CONF"
 assert_poller_rc "ms2 revisor cert removes waiting rc" 0
 assert_path_contains "ms2 revisor cert removes waiting" "$MOCK_GH_DIR/edit_calls.log" "--remove-label run:revisor,state:running,state:needs-changes,state:blocked,state:waiting-human"
 unset MOCK_VERDICT
+
+# ==========================================================================
+# PDR-010 MS3 — multi-repo process_repo + MS2 advisory closure
+# ==========================================================================
+
+# GIVEN two opt-in repositories that both expose PR #1 with run:revisor
+# WHEN the poller runs one tick
+# THEN both are processed in isolated clones/baselines and both approve
+prepare_case "ms3_multi"
+export MOCK_GH_MULTI=1
+setup_repo_fixture "owner/repo-alpha"
+setup_repo_fixture "owner/repo-beta"
+alpha_sha="$(cat "$MOCK_GH_DIR/repos/owner__repo-alpha/feature_sha.txt")"
+beta_sha="$(cat "$MOCK_GH_DIR/repos/owner__repo-beta/feature_sha.txt")"
+set_repo_pr "owner/repo-alpha" 1 "$alpha_sha" "run:revisor"
+set_repo_pr "owner/repo-beta" 1 "$beta_sha" "run:revisor"
+write_multi_conf "owner/repo-alpha,owner/repo-beta" "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: APPROVED"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 multi rc" 0
+assert_path_contains "ms3 multi alpha approved" "$MOCK_GH_DIR/repos/owner__repo-alpha/edit_calls.log" "--add-label state:approved"
+assert_path_contains "ms3 multi beta approved" "$MOCK_GH_DIR/repos/owner__repo-beta/edit_calls.log" "--add-label state:approved"
+assert_path_exists "ms3 multi alpha clone" "$XDG_DATA_HOME/skills-agents-remote/repos/owner__repo-alpha"
+assert_path_exists "ms3 multi beta clone" "$XDG_DATA_HOME/skills-agents-remote/repos/owner__repo-beta"
+assert_path_contains "ms3 multi alpha summary" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" "[REPO owner/repo-alpha] processed="
+assert_path_contains "ms3 multi beta summary" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" "[REPO owner/repo-beta] processed="
+unset MOCK_VERDICT MOCK_GH_MULTI
+
+# GIVEN repo-alpha fails at list time while repo-beta is healthy
+# WHEN the poller runs with --strict
+# THEN repo-beta still processes and rc=3 reflects the isolated failure
+prepare_case "ms3_isolated_list"
+export MOCK_GH_MULTI=1
+setup_repo_fixture "owner/repo-alpha"
+setup_repo_fixture "owner/repo-beta"
+alpha_sha="$(cat "$MOCK_GH_DIR/repos/owner__repo-alpha/feature_sha.txt")"
+beta_sha="$(cat "$MOCK_GH_DIR/repos/owner__repo-beta/feature_sha.txt")"
+set_repo_pr "owner/repo-alpha" 1 "$alpha_sha" "run:revisor"
+set_repo_pr "owner/repo-beta" 1 "$beta_sha" "run:revisor"
+printf 'fail\n' >"$MOCK_GH_DIR/repos/owner__repo-alpha/fail_list"
+write_multi_conf "owner/repo-alpha,owner/repo-beta" "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: APPROVED"
+run_poller --strict --config "$CASE_CONF"
+assert_poller_rc "ms3 isolated list rc" 3
+assert_path_contains "ms3 isolated list beta approved" "$MOCK_GH_DIR/repos/owner__repo-beta/edit_calls.log" "--add-label state:approved"
+assert_path_missing "ms3 isolated list alpha untouched" "$MOCK_GH_DIR/repos/owner__repo-alpha/edit_calls.log"
+unset MOCK_VERDICT MOCK_GH_MULTI
+
+# GIVEN repo-alpha fails inside a surface (pr view comments) while repo-beta is healthy
+# WHEN the poller runs with --strict
+# THEN repo-alpha blocks and repo-beta still processes (A1 intra-surface isolation)
+prepare_case "ms3_isolated_surface"
+export MOCK_GH_MULTI=1
+setup_repo_fixture "owner/repo-alpha"
+setup_repo_fixture "owner/repo-beta"
+alpha_sha="$(cat "$MOCK_GH_DIR/repos/owner__repo-alpha/feature_sha.txt")"
+beta_sha="$(cat "$MOCK_GH_DIR/repos/owner__repo-beta/feature_sha.txt")"
+set_repo_pr "owner/repo-alpha" 1 "$alpha_sha" "run:revisor"
+set_repo_pr "owner/repo-beta" 1 "$beta_sha" "run:revisor"
+printf 'fail\n' >"$MOCK_GH_DIR/repos/owner__repo-alpha/fail_view"
+write_multi_conf "owner/repo-alpha,owner/repo-beta" "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: APPROVED"
+run_poller --strict --config "$CASE_CONF"
+assert_poller_rc "ms3 isolated surface rc" 3
+assert_path_contains "ms3 isolated surface alpha blocked" "$MOCK_GH_DIR/repos/owner__repo-alpha/edit_calls.log" "--add-label state:blocked"
+assert_path_contains "ms3 isolated surface beta approved" "$MOCK_GH_DIR/repos/owner__repo-beta/edit_calls.log" "--add-label state:approved"
+unset MOCK_VERDICT MOCK_GH_MULTI
+
+# GIVEN a multi-repo dry-run with one repo failing to list
+# WHEN the poller runs
+# THEN it prints per-repo DRY-RUN lines (including REPO-ERROR) and no [REPO ...] summary
+prepare_case "ms3_multi_dryrun"
+export MOCK_GH_MULTI=1
+setup_repo_fixture "owner/repo-alpha"
+setup_repo_fixture "owner/repo-beta"
+alpha_sha="$(cat "$MOCK_GH_DIR/repos/owner__repo-alpha/feature_sha.txt")"
+beta_sha="$(cat "$MOCK_GH_DIR/repos/owner__repo-beta/feature_sha.txt")"
+set_repo_pr "owner/repo-alpha" 1 "$alpha_sha" "run:revisor"
+set_repo_pr "owner/repo-beta" 1 "$beta_sha" "run:revisor"
+printf 'fail\n' >"$MOCK_GH_DIR/repos/owner__repo-alpha/fail_list"
+write_multi_conf "owner/repo-alpha,owner/repo-beta" "$MOCK_BIN/revmock --flag"
+run_poller --dry-run --config "$CASE_CONF"
+assert_poller_rc "ms3 multi dryrun rc" 0
+assert_poller_out_contains "ms3 multi dryrun error" "[DRY-RUN] REPO-ERROR owner/repo-alpha (pr:revisor)"
+assert_poller_out_contains "ms3 multi dryrun beta" "[DRY-RUN] AUDIT owner/repo-beta#1"
+assert_poller_out_not_contains "ms3 multi dryrun no summary" "[REPO "
+assert_path_missing "ms3 multi dryrun no data dir" "$XDG_DATA_HOME/skills-agents-remote"
+unset MOCK_GH_MULTI
+
+# GIVEN a READY_FOR_REVIEW PR push produced new_head_sha and both turn markers
+# WHEN run:arquitecto is re-added without a new human comment
+# THEN the poller skips without a second comment, agent run, or push (MS2 advisory)
+prepare_case "ms3_arch_pr_idempotent_ready"
+set_arch_pr "$FEATURE_SHA" "run:arquitecto"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: READY_FOR_REVIEW"
+export MOCK_ENG_FILE="docs/sprints/010/note.md"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 arch idem ready first rc" 0
+new_head="$(git -C "$MOCK_GH_DIR/bare.git" rev-parse refs/heads/feature)"
+h_before="$(remote_architect_turn_hash 'Test PR' 'PR body' '' "$FEATURE_SHA")"
+h_new="$(remote_architect_turn_hash 'Test PR' 'PR body' '' "$new_head")"
+assert_path_contains "ms3 arch idem ready marker before" "$MOCK_GH_DIR/last_comment_body" "<!-- remote-triad:arch:pr=12:turn=$h_before -->"
+assert_path_contains "ms3 arch idem ready marker new" "$MOCK_GH_DIR/last_comment_body" "<!-- remote-triad:arch:pr=12:turn=$h_new -->"
+add_pr_comment sanahujadev "$(<"$MOCK_GH_DIR/last_comment_body")"
+comment_before="$(wc -l <"$MOCK_GH_DIR/comment_calls.log")"
+agent_before="$(wc -l <"$MOCK_GH_DIR/engineer_runs.log")"
+set_arch_pr "$new_head" "run:arquitecto"
+run_poller --dry-run --config "$CASE_CONF"
+assert_poller_out_contains "ms3 arch idem ready dry skip" "[DRY-RUN] IDEMPOTENT-SKIP-ARCH-PR owner/repo#12"
+set_arch_pr "$new_head" "run:arquitecto"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms3 arch idem ready second rc" 0
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$(git -C "$MOCK_GH_DIR/bare.git" rev-parse refs/heads/feature)" != "$new_head" ]]; then
+  _fail "ms3 arch idem ready no second push" "feature branch head changed on idempotent skip"
+fi
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$(wc -l <"$MOCK_GH_DIR/comment_calls.log")" -ne "$comment_before" ]]; then
+  _fail "ms3 arch idem ready no second comment" "expected no additional PR comment"
+fi
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$(wc -l <"$MOCK_GH_DIR/engineer_runs.log")" -ne "$agent_before" ]]; then
+  _fail "ms3 arch idem ready no second agent" "expected no additional architect run"
+fi
+unset MOCK_ENG_VERDICT MOCK_ENG_FILE
 
 # __MS3PART2__
 

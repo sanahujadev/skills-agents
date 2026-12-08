@@ -84,6 +84,9 @@ Additional symlink targets outside the catalog can be added with `--custom-dir <
 
 - `run:revisor` — audits Issues and Pull Requests. On an approved PR that declares a single `ADR: docs/sprints/**/adr-NNN*.md` line, the runner certifies the ADR: the reviewer stays read-only, and the poller performs the commit and push (guarded by the `.git` integrity baseline and the `CERTIFIED_SHA` marker).
 - `run:ingeniero` — primary executor. On an Issue labelled `state:go` it creates the `ms/issue-<N>` branch and a Pull Request with `Closes #<N>`; on a PR labelled `state:needs-changes` it pushes a correction commit to the PR branch. The allowlist comes from an `ALLOWED_PATHS:` / `END_ALLOWED_PATHS` block in the Issue or PR; writes stay inside it, symlinks are rejected, and diffs are secret-scanned before commit/push.
+- `run:arquitecto` — sprint architect. On an Issue it can answer/governance-interview (`WAITING_HUMAN`) or push an `arch/issue-<N>` branch and a Pull Request (`READY_FOR_REVIEW`); on a PR it iterates docs on the PR branch. It may only create/modify `.md` files under `docs/sprints/`, and ADRs already marked `implementado` are protected. Configure it with `ARCHITECT_CMD`, `ARCHITECT_SKILL_DIR`, and `ARCHITECT_TIMEOUT_SEC`.
+
+Multi-repo is opt-in via `REMOTE_REPOS`, a comma-separated list of `owner/repo` slugs. Each repository is processed in isolation with its own clone and `.git` integrity baseline under the data directory, per-repo deduplication, and failure isolation: an error in one repository is recorded and does not abort the tick for the others.
 
 Configuration highlights: set `ENGINEER_CMD` (empty means no `run:ingeniero`, preserving reviewer-only setups), and keep `MAX_ENGINEER_RUNS` in `1..2` for a trusted-budget circuit breaker. `--dry-run` reports planned work without cloning, pushing, or mutating GitHub.
 

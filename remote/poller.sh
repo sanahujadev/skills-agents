@@ -10,7 +10,9 @@ usage() {
 Usage: remote/poller.sh [--once] [--dry-run] [--strict] [--config <path>] [--help]
 
 Runs one remote-triad tick (PDR-009) for the repositories enabled in
-remote.conf. It audits open Pull Requests and Issues labelled run:revisor and
+remote.conf. REMOTE_REPOS is a comma-separated list of owner/repo slugs; each
+repository is processed in isolation (clones, baselines, dedup and failures).
+It audits open Pull Requests and Issues labelled run:revisor,
 runs the primary executor on Pull Requests and Issues labelled run:ingeniero,
 and the sprint architect on Pull Requests and Issues labelled run:arquitecto.
 With --dry-run it reports the work it would do without mutating GitHub, writing
@@ -2679,6 +2681,8 @@ process_pr_architect() {
       publish_architect_pr_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo resolver el nuevo head_sha" "git rev-parse fallo" "$remove_base" ""
       return 0
     fi
+    local new_turn_hash=""
+    new_turn_hash="$(remote_architect_turn_hash "$pr_title" "$pr_body" "$last_id" "$new_head")"
     {
       printf '### [Arquitecto] — Gobernanza Remota\n\n'
       printf 'PR #%s\n' "$pr_number"
@@ -2686,6 +2690,7 @@ process_pr_architect() {
       printf 'previous_head_sha: %s\n\n' "$head_before"
       printf '%s\n\n' "$sanitized_out"
       remote_architect_turn_marker pr "$pr_number" "$turn_hash" || true
+      remote_architect_turn_marker pr "$pr_number" "$new_turn_hash" || true
     } >"$comment_file"
     if ! post_surface_comment pr "$repo_slug" "$pr_number" "$comment_file"; then
       publish_architect_pr_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo publicar el resultado" "gh pr comment fallo" "$remove_base" ""
@@ -2784,53 +2789,68 @@ fi
 
 IFS=',' read -r -a repos <<<"$REMOTE_REPOS"
 
-for repo_slug in "${repos[@]}"; do
-  repo_slug="${repo_slug#"${repo_slug%%[![:space:]]*}"}"
-  repo_slug="${repo_slug%"${repo_slug##*[![:space:]]}"}"
-  [[ -z "$repo_slug" ]] && continue
+# _repo_surface_error <repo> <surface>
+# Records a per-repository list/surface failure without aborting the tick.
+_repo_surface_error() {
+  local repo="$1"
+  local surface="$2"
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] REPO-ERROR %s (%s)\n' "$repo" "$surface"
+  else
+    log "error listando $surface en $repo"
+  fi
+  blocked_count=$((blocked_count + 1))
+}
 
-  # M2: one process per surface item per tick even when multiple run:* labels are set.
-  declare -A seen_items=()
+# process_repo <repo_slug>
+# Isolated per-repository tick. seen_items is local (M1) and keys are repo-scoped.
+# repo_processed counts items dispatched to a surface; dedup-skipped items do not
+# count. In --dry-run the [REPO ...] summary is suppressed (M1).
+process_repo() {
+  local repo_slug="$1"
+  local -A seen_items=()
+  local repo_processed=0
+  local repo_blocked_before="$blocked_count"
 
   # (1) PRs run:revisor
-  list_rc=0
+  local list_rc=0
+  local list_out=""
   list_out="$(gh pr list --repo "$repo_slug" --label "run:revisor" --state open --limit 50 --json number,headRefOid,labels --jq '.[] | [(.number|tostring), .headRefOid, ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || list_rc=$?
   if [[ "$list_rc" -ne 0 ]]; then
-    log "gh pr list fallo para $repo_slug"
-    exit 1
+    _repo_surface_error "$repo_slug" "pr:revisor"
+    return 0
   fi
 
   if [[ -n "$list_out" ]]; then
     while IFS= read -r line; do
       [[ -z "$line" ]] && continue
-      pr_number=""
-      head_before=""
-      labels_csv=""
+      local pr_number="" head_before="" labels_csv=""
       IFS=$'\x1f' read -r pr_number head_before labels_csv <<<"$line" || true
       [[ -z "$pr_number" ]] && continue
-      item_key="pr:$pr_number"
+      local item_key="${repo_slug}:pr:${pr_number}"
       if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
       seen_items[$item_key]=1
-      process_pr "$repo_slug" "$pr_number" "$head_before" "$labels_csv"
+      repo_processed=$((repo_processed + 1))
+      process_pr "$repo_slug" "$pr_number" "$head_before" "$labels_csv" || _repo_surface_error "$repo_slug" "pr:revisor"
     done <<<"$list_out"
   fi
 
   # (2) Issues run:revisor
-  issue_rc=0
+  local issue_rc=0
+  local issue_out=""
   issue_out="$(gh issue list --repo "$repo_slug" --state open --label "run:revisor" --limit 50 --json number,labels --jq '.[] | [(.number|tostring), ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || issue_rc=$?
   if [[ "$issue_rc" -ne 0 ]]; then
-    log "gh issue list fallo para $repo_slug"
-    exit 1
+    _repo_surface_error "$repo_slug" "issue:revisor"
+    return 0
   fi
 
   if [[ -n "$issue_out" ]]; then
     while IFS= read -r issue_line; do
       [[ -z "$issue_line" ]] && continue
-      issue_number=""
-      issue_labels=""
+      local issue_number="" issue_labels=""
       IFS=$'\x1f' read -r issue_number issue_labels <<<"$issue_line" || true
       [[ -z "$issue_number" ]] && continue
-      item_key="issue:$issue_number"
+      local item_key="${repo_slug}:issue:${issue_number}"
       if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
       seen_items[$item_key]=1
       # I2: never audit a Pull Request through the Issues path.
@@ -2838,106 +2858,130 @@ for repo_slug in "${repos[@]}"; do
         log "ignorando #$issue_number del flujo de Issues: es un PR"
         continue
       fi
-      process_issue_revisor "$repo_slug" "$issue_number" "$issue_labels"
+      repo_processed=$((repo_processed + 1))
+      process_issue_revisor "$repo_slug" "$issue_number" "$issue_labels" || _repo_surface_error "$repo_slug" "issue:revisor"
     done <<<"$issue_out"
   fi
 
   # (3) PRs run:ingeniero
-  eng_pr_rc=0
+  local eng_pr_rc=0
+  local eng_pr_out=""
   eng_pr_out="$(gh pr list --repo "$repo_slug" --label "run:ingeniero" --state open --limit 50 --json number,headRefOid,labels --jq '.[] | [(.number|tostring), .headRefOid, ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || eng_pr_rc=$?
   if [[ "$eng_pr_rc" -ne 0 ]]; then
-    log "gh pr list (ingeniero) fallo para $repo_slug"
-    exit 1
+    _repo_surface_error "$repo_slug" "pr:ingeniero"
+    return 0
   fi
 
   if [[ -n "$eng_pr_out" ]]; then
     while IFS= read -r eng_pr_line; do
       [[ -z "$eng_pr_line" ]] && continue
-      eng_pr_number=""
-      eng_head=""
-      eng_labels=""
+      local eng_pr_number="" eng_head="" eng_labels=""
       IFS=$'\x1f' read -r eng_pr_number eng_head eng_labels <<<"$eng_pr_line" || true
       [[ -z "$eng_pr_number" ]] && continue
-      item_key="pr:$eng_pr_number"
+      local item_key="${repo_slug}:pr:${eng_pr_number}"
       if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
       seen_items[$item_key]=1
-      process_pr_engineer "$repo_slug" "$eng_pr_number" "$eng_head" "$eng_labels"
+      repo_processed=$((repo_processed + 1))
+      process_pr_engineer "$repo_slug" "$eng_pr_number" "$eng_head" "$eng_labels" || _repo_surface_error "$repo_slug" "pr:ingeniero"
     done <<<"$eng_pr_out"
   fi
 
   # (4) Issues run:ingeniero
-  eng_issue_rc=0
+  local eng_issue_rc=0
+  local eng_issue_out=""
   eng_issue_out="$(gh issue list --repo "$repo_slug" --state open --label "run:ingeniero" --limit 50 --json number,labels --jq '.[] | [(.number|tostring), ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || eng_issue_rc=$?
   if [[ "$eng_issue_rc" -ne 0 ]]; then
-    log "gh issue list (ingeniero) fallo para $repo_slug"
-    exit 1
+    _repo_surface_error "$repo_slug" "issue:ingeniero"
+    return 0
   fi
 
   if [[ -n "$eng_issue_out" ]]; then
     while IFS= read -r eng_issue_line; do
       [[ -z "$eng_issue_line" ]] && continue
-      eng_issue_number=""
-      eng_issue_labels=""
+      local eng_issue_number="" eng_issue_labels=""
       IFS=$'\x1f' read -r eng_issue_number eng_issue_labels <<<"$eng_issue_line" || true
       [[ -z "$eng_issue_number" ]] && continue
-      item_key="issue:$eng_issue_number"
+      local item_key="${repo_slug}:issue:${eng_issue_number}"
       if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
       seen_items[$item_key]=1
       if gh pr view "$eng_issue_number" --repo "$repo_slug" --json number >/dev/null 2>&1; then
         log "ignorando #$eng_issue_number del flujo de Issues: es un PR"
         continue
       fi
-      process_issue_engineer "$repo_slug" "$eng_issue_number" "$eng_issue_labels"
+      repo_processed=$((repo_processed + 1))
+      process_issue_engineer "$repo_slug" "$eng_issue_number" "$eng_issue_labels" || _repo_surface_error "$repo_slug" "issue:ingeniero"
     done <<<"$eng_issue_out"
   fi
 
   # (5) PRs run:arquitecto
-  arch_pr_rc=0
+  local arch_pr_rc=0
+  local arch_pr_out=""
   arch_pr_out="$(gh pr list --repo "$repo_slug" --label "run:arquitecto" --state open --limit 50 --json number,headRefOid,labels --jq '.[] | [(.number|tostring), .headRefOid, ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || arch_pr_rc=$?
   if [[ "$arch_pr_rc" -ne 0 ]]; then
-    log "gh pr list (arquitecto) fallo para $repo_slug"
-    exit 1
+    _repo_surface_error "$repo_slug" "pr:arquitecto"
+    return 0
   fi
 
   if [[ -n "$arch_pr_out" ]]; then
     while IFS= read -r arch_pr_line; do
       [[ -z "$arch_pr_line" ]] && continue
-      arch_pr_number=""
-      arch_head=""
-      arch_labels=""
+      local arch_pr_number="" arch_head="" arch_labels=""
       IFS=$'\x1f' read -r arch_pr_number arch_head arch_labels <<<"$arch_pr_line" || true
       [[ -z "$arch_pr_number" ]] && continue
-      item_key="pr:$arch_pr_number"
+      local item_key="${repo_slug}:pr:${arch_pr_number}"
       if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
       seen_items[$item_key]=1
-      process_pr_architect "$repo_slug" "$arch_pr_number" "$arch_head" "$arch_labels"
+      repo_processed=$((repo_processed + 1))
+      process_pr_architect "$repo_slug" "$arch_pr_number" "$arch_head" "$arch_labels" || _repo_surface_error "$repo_slug" "pr:arquitecto"
     done <<<"$arch_pr_out"
   fi
 
   # (6) Issues run:arquitecto
-  arch_issue_rc=0
+  local arch_issue_rc=0
+  local arch_issue_out=""
   arch_issue_out="$(gh issue list --repo "$repo_slug" --state open --label "run:arquitecto" --limit 50 --json number,labels --jq '.[] | [(.number|tostring), ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || arch_issue_rc=$?
   if [[ "$arch_issue_rc" -ne 0 ]]; then
-    log "gh issue list (arquitecto) fallo para $repo_slug"
-    exit 1
+    _repo_surface_error "$repo_slug" "issue:arquitecto"
+    return 0
   fi
 
   if [[ -n "$arch_issue_out" ]]; then
     while IFS= read -r arch_issue_line; do
       [[ -z "$arch_issue_line" ]] && continue
-      arch_issue_number=""
-      arch_issue_labels=""
+      local arch_issue_number="" arch_issue_labels=""
       IFS=$'\x1f' read -r arch_issue_number arch_issue_labels <<<"$arch_issue_line" || true
       [[ -z "$arch_issue_number" ]] && continue
-      item_key="issue:$arch_issue_number"
+      local item_key="${repo_slug}:issue:${arch_issue_number}"
       if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
       seen_items[$item_key]=1
       if gh pr view "$arch_issue_number" --repo "$repo_slug" --json number >/dev/null 2>&1; then
         log "ignorando #$arch_issue_number del flujo de Issues: es un PR"
         continue
       fi
-      process_issue_architect "$repo_slug" "$arch_issue_number" "$arch_issue_labels"
+      repo_processed=$((repo_processed + 1))
+      process_issue_architect "$repo_slug" "$arch_issue_number" "$arch_issue_labels" || _repo_surface_error "$repo_slug" "issue:arquitecto"
     done <<<"$arch_issue_out"
+  fi
+
+  if [[ "$OPT_DRY_RUN" -eq 0 ]]; then
+    local repo_blocked=$((blocked_count - repo_blocked_before))
+    log "[REPO $repo_slug] processed=$repo_processed blocked=$repo_blocked"
+  fi
+  return 0
+}
+
+for repo_slug in "${repos[@]}"; do
+  repo_slug="${repo_slug#"${repo_slug%%[![:space:]]*}"}"
+  repo_slug="${repo_slug%"${repo_slug##*[![:space:]]}"}"
+  [[ -z "$repo_slug" ]] && continue
+  # A1: defensive invocation keeps set -e from aborting the whole tick.
+  if ! process_repo "$repo_slug"; then
+    if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+      printf '[DRY-RUN] REPO-ERROR %s (tick)\n' "$repo_slug"
+    else
+      log "repo $repo_slug fallo durante el tick"
+    fi
+    blocked_count=$((blocked_count + 1))
   fi
 done
 
