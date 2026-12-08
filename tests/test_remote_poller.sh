@@ -763,6 +763,10 @@ case "$group $action" in
     log_call "pr list $*"
     if [[ "${MOCK_GH_LIST_FAIL:-0}" == "1" ]]; then exit 1; fi
     joined="$*"
+    if [[ "$joined" == *"--head"* && "$joined" == *"--json number,headRefOid"* ]]; then
+      if [[ -f "$state/arch_pr.txt" ]]; then cat "$state/arch_pr.txt"; fi
+      exit 0
+    fi
     if [[ "$joined" == *"--head"* && "$joined" == *"--json number"* ]]; then
       if [[ "$joined" == *"length"* ]]; then
         if [[ -f "$state/pr_head_count.txt" ]]; then cat "$state/pr_head_count.txt"; else printf '0\n'; fi
@@ -773,6 +777,8 @@ case "$group $action" in
     fi
     if [[ "$joined" == *"--label run:ingeniero"* ]]; then
       if [[ -f "$state/eng_pr_list.tsv" ]]; then cat "$state/eng_pr_list.tsv"; fi
+    elif [[ "$joined" == *"--label run:arquitecto"* ]]; then
+      if [[ -f "$state/arch_pr_list.tsv" ]]; then cat "$state/arch_pr_list.tsv"; fi
     else
       if [[ -f "$state/pr_list.tsv" ]]; then cat "$state/pr_list.tsv"; fi
     fi
@@ -783,6 +789,8 @@ case "$group $action" in
     if [[ "${MOCK_GH_ISSUE_LIST_FAIL:-0}" == "1" ]]; then exit 1; fi
     if [[ "$*" == *"--label run:ingeniero"* ]]; then
       if [[ -f "$state/eng_issue_list.tsv" ]]; then cat "$state/eng_issue_list.tsv"; fi
+    elif [[ "$*" == *"--label run:arquitecto"* ]]; then
+      if [[ -f "$state/arch_issue_list.tsv" ]]; then cat "$state/arch_issue_list.tsv"; fi
     else
       if [[ -f "$state/issue_list.tsv" ]]; then cat "$state/issue_list.tsv"; fi
     fi
@@ -989,6 +997,17 @@ if [[ -n "${MOCK_ENG_FILE:-}" ]]; then
   mkdir -p "$(dirname -- "$MOCK_ENG_FILE")"
   printf '%s' "${MOCK_ENG_CONTENT:-engineer output}" >"$MOCK_ENG_FILE"
 fi
+if [[ -n "${MOCK_ENG_FILE2:-}" ]]; then
+  mkdir -p "$(dirname -- "$MOCK_ENG_FILE2")"
+  printf '%s' "${MOCK_ENG_CONTENT2:-engineer output 2}" >"$MOCK_ENG_FILE2"
+fi
+if [[ -n "${MOCK_ENG_DELETE:-}" ]]; then
+  rm -f "$MOCK_ENG_DELETE"
+fi
+if [[ -n "${MOCK_ENG_RENAME_FROM:-}" && -n "${MOCK_ENG_RENAME_TO:-}" ]]; then
+  mkdir -p "$(dirname -- "$MOCK_ENG_RENAME_TO")"
+  mv "$MOCK_ENG_RENAME_FROM" "$MOCK_ENG_RENAME_TO"
+fi
 if [[ -n "${MOCK_ENG_COMMIT_MSG:-}" ]]; then
   git add -A >/dev/null 2>&1 || true
   git -c user.name=eng -c user.email=eng@example.invalid commit -q --no-verify -m "$MOCK_ENG_COMMIT_MSG" >/dev/null 2>&1 || true
@@ -1022,7 +1041,7 @@ prepare_case() {
   export XDG_CONFIG_HOME="$CASE_DIR/xdg-config"
   export MOCK_GH_DIR="$CASE_DIR/gh"
   unset MOCK_GH_AUTH_FAIL MOCK_GH_LIST_FAIL MOCK_GH_CLONE_FAIL MOCK_GH_API_USER_FAIL MOCK_GH_ISSUE_LIST_FAIL MOCK_VERDICT MOCK_REVIEWER_RC MOCK_REVIEWER_STDERR MOCK_RETRY_INVALID MOCK_MUTATE_CLONE MOCK_MUTATE_GITCONFIG
-  unset MOCK_GH_PR_CREATE_FAIL MOCK_PR_NUMBER MOCK_ENG_VERDICT MOCK_ENG_RC MOCK_ENG_STDERR MOCK_ENG_FILE MOCK_ENG_CONTENT MOCK_ENG_SYMLINK MOCK_ENG_MUTATE_GITCONFIG MOCK_ENG_COMMIT_MSG MOCK_ENG_COMMIT_MSG_LINE MOCK_ENG_STDOUT_EXTRA MOCK_ENG_MULTICOMMIT
+  unset MOCK_GH_PR_CREATE_FAIL MOCK_PR_NUMBER MOCK_ENG_VERDICT MOCK_ENG_RC MOCK_ENG_STDERR MOCK_ENG_FILE MOCK_ENG_CONTENT MOCK_ENG_SYMLINK MOCK_ENG_MUTATE_GITCONFIG MOCK_ENG_COMMIT_MSG MOCK_ENG_COMMIT_MSG_LINE MOCK_ENG_STDOUT_EXTRA MOCK_ENG_MULTICOMMIT MOCK_ENG_FILE2 MOCK_ENG_CONTENT2 MOCK_ENG_DELETE MOCK_ENG_RENAME_FROM MOCK_ENG_RENAME_TO
   printf 'main\n' >"$MOCK_GH_DIR/base_ref.txt"
   printf 'feature\n' >"$MOCK_GH_DIR/head_ref.txt"
   printf 'false\n' >"$MOCK_GH_DIR/is_cross_repository.txt"
@@ -1037,6 +1056,9 @@ prepare_case() {
   : >"$MOCK_GH_DIR/pr_head_number.txt"
   : >"$MOCK_GH_DIR/issue_list.tsv"
   : >"$MOCK_GH_DIR/eng_issue_list.tsv"
+  : >"$MOCK_GH_DIR/arch_pr_list.tsv"
+  : >"$MOCK_GH_DIR/arch_issue_list.tsv"
+  : >"$MOCK_GH_DIR/arch_pr.txt"
   : >"$MOCK_GH_DIR/issue_comments.txt"
   : >"$MOCK_GH_DIR/issue_title.txt"
   : >"$MOCK_GH_DIR/issue_body.txt"
@@ -1078,13 +1100,19 @@ b64str() { printf '%s' "$1" | base64 -w0; }
 add_pr_comment() {
   local author="$1"
   local body="$2"
-  printf '%s\x1f%s\n' "$author" "$(b64str "$body")" >>"$MOCK_GH_DIR/comments.txt"
+  local n=0
+  if [[ -f "$MOCK_GH_DIR/comments.txt" ]]; then n="$(wc -l <"$MOCK_GH_DIR/comments.txt")"; fi
+  n="${n//[[:space:]]/}"
+  printf 'cid_%s\x1f%s\x1f%s\n' "$n" "$author" "$(b64str "$body")" >>"$MOCK_GH_DIR/comments.txt"
 }
 
 add_issue_comment() {
   local author="$1"
   local body="$2"
-  printf '%s\x1f%s\n' "$author" "$(b64str "$body")" >>"$MOCK_GH_DIR/issue_comments.txt"
+  local n=0
+  if [[ -f "$MOCK_GH_DIR/issue_comments.txt" ]]; then n="$(wc -l <"$MOCK_GH_DIR/issue_comments.txt")"; fi
+  n="${n//[[:space:]]/}"
+  printf 'cid_%s\x1f%s\x1f%s\n' "$n" "$author" "$(b64str "$body")" >>"$MOCK_GH_DIR/issue_comments.txt"
 }
 
 set_issue() {
@@ -1106,13 +1134,42 @@ set_eng_issue() {
   printf '%s\x1f%s\n' "$num" "$labels" >"$MOCK_GH_DIR/eng_issue_list.tsv"
 }
 
+set_arch_pr() {
+  local sha="$1"
+  local labels="$2"
+  printf '12\x1f%s\x1f%s\n' "$sha" "$labels" >"$MOCK_GH_DIR/arch_pr_list.tsv"
+  printf '%s' "$sha" >"$MOCK_GH_DIR/head_before.txt"
+}
+
+set_arch_pr_existing() {
+  local num="$1"
+  local head="$2"
+  printf '%s\x1f%s\n' "$num" "$head" >"$MOCK_GH_DIR/arch_pr.txt"
+}
+
+set_arch_issue() {
+  local num="$1"
+  local labels="$2"
+  printf '%s\x1f%s\n' "$num" "$labels" >"$MOCK_GH_DIR/arch_issue_list.tsv"
+}
+
+write_arch_conf() {
+  local reviewer_cmd="$1"
+  local architect_cmd="$2"
+  write_conf "$reviewer_cmd"
+  {
+    printf 'ARCHITECT_CMD=%s\n' "$architect_cmd"
+    printf 'ARCHITECT_TIMEOUT_SEC=120\n'
+  } >>"$CASE_CONF"
+}
+
 write_conf() {
   local reviewer_cmd="$1"
   CASE_CONF="$CASE_DIR/remote.conf"
   {
     printf 'REMOTE_REPOS=owner/repo\n'
     [[ -n "$reviewer_cmd" ]] && printf 'REVIEWER_CMD=%s\n' "$reviewer_cmd"
-    printf 'AGENT_ENV_ALLOWLIST=MOCK_GH_DIR,MOCK_VERDICT,MOCK_REVIEWER_RC,MOCK_REVIEWER_STDERR,MOCK_RETRY_INVALID,MOCK_MUTATE_CLONE,MOCK_MUTATE_GITCONFIG,MOCK_ENG_VERDICT,MOCK_ENG_RC,MOCK_ENG_STDERR,MOCK_ENG_FILE,MOCK_ENG_CONTENT,MOCK_ENG_SYMLINK,MOCK_ENG_MUTATE_GITCONFIG,MOCK_ENG_COMMIT_MSG,MOCK_ENG_COMMIT_MSG_LINE,MOCK_ENG_STDOUT_EXTRA,MOCK_ENG_MULTICOMMIT\n'
+    printf 'AGENT_ENV_ALLOWLIST=MOCK_GH_DIR,MOCK_VERDICT,MOCK_REVIEWER_RC,MOCK_REVIEWER_STDERR,MOCK_RETRY_INVALID,MOCK_MUTATE_CLONE,MOCK_MUTATE_GITCONFIG,MOCK_ENG_VERDICT,MOCK_ENG_RC,MOCK_ENG_STDERR,MOCK_ENG_FILE,MOCK_ENG_CONTENT,MOCK_ENG_SYMLINK,MOCK_ENG_MUTATE_GITCONFIG,MOCK_ENG_COMMIT_MSG,MOCK_ENG_COMMIT_MSG_LINE,MOCK_ENG_STDOUT_EXTRA,MOCK_ENG_MULTICOMMIT,MOCK_ENG_FILE2,MOCK_ENG_CONTENT2,MOCK_ENG_DELETE,MOCK_ENG_RENAME_FROM,MOCK_ENG_RENAME_TO\n'
     printf 'TURN_TIMEOUT_SEC=30\n'
     printf 'MAX_COMMENTS_CONTEXT=5\n'
     printf 'MAX_DIFF_LINES=50\n'
@@ -3367,6 +3424,352 @@ invoke remote_build_architect_prompt nope "$p010_skilldir/SKILL.md" "owner/repo"
 assert_rc "p010 prompt invalid mode rc" 2
 invoke remote_build_architect_prompt issue "$TMP_DIR/p010_absent_skill.md" "owner/repo" "1" "t" "b" "c"
 assert_rc "p010 prompt unreadable skill rc" 1
+
+# ==========================================================================
+# PDR-010 MS2 — run:arquitecto engine + 3-field comment envelope
+# ==========================================================================
+
+# GIVEN a PR with a trusted feedback comment
+# WHEN the engineer PR prompt is built
+# THEN the last trusted comment body is injected as feedback (I1)
+prepare_case "ms2_engineer_feedback"
+set_eng_pr "$FEATURE_SHA" "run:ingeniero,state:needs-changes"
+printf 'Closes #60\nALLOWED_PATHS:\nsrc/\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/body.txt"
+add_pr_comment sanahujadev "FEEDBACK_MARKER_XYZ"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_FILE="src/a.txt"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 engineer feedback rc" 0
+assert_path_contains "ms2 engineer feedback injected" "$MOCK_GH_DIR/engineer_stdin.txt" "FEEDBACK_MARKER_XYZ"
+unset MOCK_ENG_FILE
+
+# GIVEN a run:arquitecto Issue whose agent answers WAITING_HUMAN without edits
+# WHEN the poller processes it
+# THEN it comments with the turn marker and applies state:waiting-human
+prepare_case "ms2_arch_issue_waiting"
+set_arch_issue 50 "run:arquitecto"
+printf '%s' 'Arch title' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'Arch body' >"$MOCK_GH_DIR/issue_body.txt"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: WAITING_HUMAN"
+arch_h="$(remote_architect_turn_hash 'Arch title' 'Arch body' '')"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch issue waiting rc" 0
+assert_path_contains "ms2 arch issue waiting marker" "$MOCK_GH_DIR/issue_last_comment_body" "<!-- remote-triad:arch:issue=50:turn=$arch_h -->"
+assert_path_contains "ms2 arch issue waiting label" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:waiting-human"
+assert_path_contains "ms2 arch issue waiting remove" "$MOCK_GH_DIR/issue_edit_calls.log" "--remove-label run:arquitecto,state:running,state:needs-changes,state:blocked"
+assert_bare_ref_absent "ms2 arch issue waiting no branch" "refs/heads/arch/issue-50"
+assert_path_missing "ms2 arch issue waiting no pr" "$MOCK_GH_DIR/pr_create_body"
+
+# GIVEN the WAITING_HUMAN comment is now the last GitHub comment
+# WHEN run:arquitecto is re-added without human input
+# THEN the turn hash is stable and the poller skips idempotently (C4)
+add_issue_comment sanahujadev "$(<"$MOCK_GH_DIR/issue_last_comment_body")"
+set_arch_issue 50 "run:arquitecto"
+run_poller --dry-run --config "$CASE_CONF"
+assert_poller_out_contains "ms2 arch issue idempotent dry" "[DRY-RUN] IDEMPOTENT-SKIP-ARCH-ISSUE owner/repo#50"
+set_arch_issue 50 "run:arquitecto"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch issue idempotent rc" 0
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$(wc -l <"$MOCK_GH_DIR/issue_comment_calls.log" 2>/dev/null || printf '0')" -ne 1 ]]; then
+  _fail "ms2 arch issue idempotent no dup" "expected exactly one architect comment"
+fi
+
+# GIVEN a new trusted human comment (no marker)
+# WHEN run:arquitecto is re-added
+# THEN a new turn hash triggers a second run (I3)
+add_issue_comment sanahujadev "Nueva instruccion humana"
+set_arch_issue 50 "run:arquitecto"
+arch_h2="$(remote_architect_turn_hash 'Arch title' 'Arch body' 'cid_1')"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch issue turn2 rc" 0
+assert_path_contains "ms2 arch issue turn2 marker" "$MOCK_GH_DIR/issue_last_comment_body" "<!-- remote-triad:arch:issue=50:turn=$arch_h2 -->"
+
+# GIVEN the turn-2 marker and an attacker comment
+# WHEN run:arquitecto is re-added
+# THEN the attacker does not change the trusted turn id and the poller skips
+add_issue_comment sanahujadev "$(<"$MOCK_GH_DIR/issue_last_comment_body")"
+add_issue_comment attacker "attacker input"
+set_arch_issue 50 "run:arquitecto"
+run_poller --dry-run --config "$CASE_CONF"
+assert_poller_out_contains "ms2 arch issue attacker skip" "[DRY-RUN] IDEMPOTENT-SKIP-ARCH-ISSUE owner/repo#50"
+
+# GIVEN the architect emits WAITING_HUMAN after editing files
+# WHEN the poller checks for a dirty tree
+# THEN it fails closed without push
+prepare_case "ms2_arch_issue_waiting_dirty"
+set_arch_issue 51 "run:arquitecto"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: WAITING_HUMAN"
+export MOCK_ENG_FILE="docs/sprints/010/x.md"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch issue dirty rc" 0
+assert_path_contains "ms2 arch issue dirty blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_bare_ref_absent "ms2 arch issue dirty no push" "refs/heads/arch/issue-51"
+unset MOCK_ENG_VERDICT MOCK_ENG_FILE
+
+# GIVEN a READY_FOR_REVIEW Issue that creates docs and a new (unsealed) ADR draft
+# WHEN the poller validates and pushes
+# THEN the branch/PR are created with Refs #N, no ADR: line, and the turn marker (I1)
+prepare_case "ms2_arch_issue_ready"
+set_arch_issue 52 "run:arquitecto"
+printf '%s' 'Ready title' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'Ready body' >"$MOCK_GH_DIR/issue_body.txt"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: READY_FOR_REVIEW"
+export MOCK_ENG_FILE="docs/sprints/010/pdr-010.md"
+export MOCK_ENG_CONTENT="# PDR"
+export MOCK_ENG_FILE2="docs/sprints/010/adr-010-draft.md"
+export MOCK_ENG_CONTENT2='| **Estado** | `en implementación` |'
+arch_h="$(remote_architect_turn_hash 'Ready title' 'Ready body' '')"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch issue ready rc" 0
+assert_bare_ref_exists "ms2 arch issue ready branch" "refs/heads/arch/issue-52"
+git -C "$MOCK_GH_DIR/bare.git" diff --name-only main refs/heads/arch/issue-52 >"$TMP_DIR/ms2_arch_ready_diff" 2>/dev/null || true
+assert_path_contains "ms2 arch issue ready pdr" "$TMP_DIR/ms2_arch_ready_diff" "docs/sprints/010/pdr-010.md"
+assert_path_contains "ms2 arch issue ready adr" "$TMP_DIR/ms2_arch_ready_diff" "docs/sprints/010/adr-010-draft.md"
+assert_path_contains "ms2 arch issue ready pr refs" "$MOCK_GH_DIR/pr_create_body" "Refs #52"
+assert_path_contains "ms2 arch issue ready pr header" "$MOCK_GH_DIR/pr_create_body" "[Arquitecto]"
+assert_path_contains "ms2 arch issue ready pr marker" "$MOCK_GH_DIR/pr_create_body" "<!-- remote-triad:arch:issue=52:turn=$arch_h -->"
+assert_path_not_contains "ms2 arch issue ready no adr line" "$MOCK_GH_DIR/pr_create_body" "ADR:"
+assert_path_contains "ms2 arch issue ready pr waiting" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:waiting-human"
+assert_path_contains "ms2 arch issue ready issue waiting" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:waiting-human"
+unset MOCK_ENG_VERDICT MOCK_ENG_FILE MOCK_ENG_CONTENT MOCK_ENG_FILE2 MOCK_ENG_CONTENT2
+
+# GIVEN the base branch has a sealed ADR
+# WHEN the architect edits it
+# THEN the poller blocks with SEALED_ADR and does not push (C1)
+prepare_case "ms2_arch_issue_sealed_edit"
+git -C "$CASE_DIR/work" checkout -q main
+mkdir -p "$CASE_DIR/work/docs/sprints/010"
+printf '| **Estado** | `implementado` |\n' >"$CASE_DIR/work/docs/sprints/010/adr-010-sealed.md"
+git -C "$CASE_DIR/work" add docs/sprints/010/adr-010-sealed.md
+git -C "$CASE_DIR/work" commit -qm 'sealed adr'
+git -C "$CASE_DIR/work" push -q "$MOCK_GH_DIR/bare.git" main:refs/heads/main
+git -C "$CASE_DIR/work" checkout -q feature
+set_arch_issue 53 "run:arquitecto"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: READY_FOR_REVIEW"
+export MOCK_ENG_FILE="docs/sprints/010/adr-010-sealed.md"
+export MOCK_ENG_CONTENT="tampered"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch sealed edit rc" 0
+assert_path_contains "ms2 arch sealed edit blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_path_contains "ms2 arch sealed edit reason" "$MOCK_GH_DIR/issue_last_comment_body" "SEALED_ADR:"
+assert_bare_ref_absent "ms2 arch sealed edit no push" "refs/heads/arch/issue-53"
+unset MOCK_ENG_VERDICT MOCK_ENG_FILE MOCK_ENG_CONTENT
+
+# GIVEN the base branch has a sealed ADR
+# WHEN the architect deletes it
+# THEN the poller blocks and does not push (C1)
+prepare_case "ms2_arch_issue_sealed_delete"
+git -C "$CASE_DIR/work" checkout -q main
+mkdir -p "$CASE_DIR/work/docs/sprints/010"
+printf '| **Estado** | `implementado` |\n' >"$CASE_DIR/work/docs/sprints/010/adr-010-sealed.md"
+git -C "$CASE_DIR/work" add docs/sprints/010/adr-010-sealed.md
+git -C "$CASE_DIR/work" commit -qm 'sealed adr'
+git -C "$CASE_DIR/work" push -q "$MOCK_GH_DIR/bare.git" main:refs/heads/main
+git -C "$CASE_DIR/work" checkout -q feature
+set_arch_issue 54 "run:arquitecto"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: READY_FOR_REVIEW"
+export MOCK_ENG_DELETE="docs/sprints/010/adr-010-sealed.md"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch sealed delete rc" 0
+assert_path_contains "ms2 arch sealed delete blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_bare_ref_absent "ms2 arch sealed delete no push" "refs/heads/arch/issue-54"
+unset MOCK_ENG_VERDICT MOCK_ENG_DELETE
+
+# GIVEN the architect touches a file outside docs/sprints
+# WHEN the boundary is checked
+# THEN it blocks with the sanitized reason and no push (C2)
+prepare_case "ms2_arch_issue_boundary"
+set_arch_issue 55 "run:arquitecto"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: READY_FOR_REVIEW"
+export MOCK_ENG_FILE="src/app.sh"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch boundary rc" 0
+assert_path_contains "ms2 arch boundary blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_path_contains "ms2 arch boundary reason" "$MOCK_GH_DIR/issue_last_comment_body" "frontera arquitecto violada"
+assert_path_contains "ms2 arch boundary denied" "$MOCK_GH_DIR/issue_last_comment_body" "DENIED:"
+assert_bare_ref_absent "ms2 arch boundary no push" "refs/heads/arch/issue-55"
+unset MOCK_ENG_VERDICT MOCK_ENG_FILE
+
+# GIVEN the architect creates a symlink under docs/sprints
+# WHEN the output is validated
+# THEN it blocks without push
+prepare_case "ms2_arch_issue_symlink"
+set_arch_issue 56 "run:arquitecto"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: READY_FOR_REVIEW"
+export MOCK_ENG_SYMLINK="docs/sprints/010/link.md"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch symlink rc" 0
+assert_path_contains "ms2 arch symlink blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_bare_ref_absent "ms2 arch symlink no push" "refs/heads/arch/issue-56"
+unset MOCK_ENG_VERDICT MOCK_ENG_SYMLINK
+
+# GIVEN the push succeeds but gh pr create fails
+# WHEN the N2 rollback runs
+# THEN the arch branch is deleted and the Issue blocks
+prepare_case "ms2_arch_issue_rollback"
+set_arch_issue 57 "run:arquitecto"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: READY_FOR_REVIEW"
+export MOCK_ENG_FILE="docs/sprints/010/note.md"
+export MOCK_GH_PR_CREATE_FAIL=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch rollback rc" 0
+assert_path_contains "ms2 arch rollback blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_bare_ref_absent "ms2 arch rollback branch" "refs/heads/arch/issue-57"
+unset MOCK_ENG_VERDICT MOCK_ENG_FILE MOCK_GH_PR_CREATE_FAIL
+
+# GIVEN an open PR already tracks arch/issue-58
+# WHEN the architect is asked again and emits READY_FOR_REVIEW
+# THEN it updates the existing PR branch instead of creating a new PR
+prepare_case "ms2_arch_issue_existing_pr"
+git -C "$CASE_DIR/work" checkout -q -b arch/issue-58 main
+mkdir -p "$CASE_DIR/work/docs/sprints/010"
+printf 'seed\n' >"$CASE_DIR/work/docs/sprints/010/seed.md"
+git -C "$CASE_DIR/work" add docs/sprints/010/seed.md
+git -C "$CASE_DIR/work" commit -qm 'seed arch pr'
+existing_head="$(git -C "$CASE_DIR/work" rev-parse arch/issue-58)"
+git -C "$CASE_DIR/work" push -q "$MOCK_GH_DIR/bare.git" arch/issue-58:refs/heads/arch/issue-58
+git -C "$CASE_DIR/work" push -q "$MOCK_GH_DIR/bare.git" arch/issue-58:refs/pull/20/head
+git -C "$CASE_DIR/work" checkout -q feature
+set_arch_pr_existing 20 "$existing_head"
+set_arch_issue 58 "run:arquitecto"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: READY_FOR_REVIEW"
+export MOCK_ENG_FILE="docs/sprints/010/update.md"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch existing pr rc" 0
+new_head="$(git -C "$MOCK_GH_DIR/bare.git" rev-parse refs/heads/arch/issue-58)"
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ -z "$new_head" || "$new_head" == "$existing_head" ]]; then
+  _fail "ms2 arch existing pr advanced" "expected the existing branch to advance"
+fi
+assert_path_contains "ms2 arch existing pr comment" "$MOCK_GH_DIR/last_comment_body" "head_sha:"
+assert_path_missing "ms2 arch existing pr no create" "$MOCK_GH_DIR/pr_create_body"
+unset MOCK_ENG_VERDICT MOCK_ENG_FILE
+
+# GIVEN a run:arquitecto PR whose agent answers WAITING_HUMAN
+# WHEN the poller processes it
+# THEN it comments with arch:pr marker and applies state:waiting-human
+prepare_case "ms2_arch_pr_waiting"
+set_arch_pr "$FEATURE_SHA" "run:arquitecto"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: WAITING_HUMAN"
+arch_h="$(remote_architect_turn_hash 'Test PR' 'PR body' '' "$FEATURE_SHA")"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch pr waiting rc" 0
+assert_path_contains "ms2 arch pr waiting marker" "$MOCK_GH_DIR/last_comment_body" "<!-- remote-triad:arch:pr=12:turn=$arch_h -->"
+assert_path_contains "ms2 arch pr waiting label" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:waiting-human"
+assert_path_contains "ms2 arch pr waiting remove" "$MOCK_GH_DIR/edit_calls.log" "--remove-label run:arquitecto,state:running,state:needs-changes,state:blocked"
+unset MOCK_ENG_VERDICT
+
+# GIVEN a run:arquitecto PR whose agent edits docs and emits READY_FOR_REVIEW
+# WHEN the poller validates and pushes
+# THEN a new commit lands on the PR branch and the comment carries the marker
+prepare_case "ms2_arch_pr_ready"
+set_arch_pr "$FEATURE_SHA" "run:arquitecto"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: READY_FOR_REVIEW"
+export MOCK_ENG_FILE="docs/sprints/010/note.md"
+arch_h="$(remote_architect_turn_hash 'Test PR' 'PR body' '' "$FEATURE_SHA")"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch pr ready rc" 0
+assert_bare_ref_exists "ms2 arch pr ready branch" "refs/heads/feature"
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$(git -C "$MOCK_GH_DIR/bare.git" rev-parse "refs/heads/feature^" 2>/dev/null)" != "$FEATURE_SHA" ]]; then
+  _fail "ms2 arch pr ready parent" "new commit must descend from HEAD_BEFORE"
+fi
+assert_path_contains "ms2 arch pr ready marker" "$MOCK_GH_DIR/last_comment_body" "<!-- remote-triad:arch:pr=12:turn=$arch_h -->"
+assert_path_contains "ms2 arch pr ready head" "$MOCK_GH_DIR/last_comment_body" "head_sha:"
+assert_path_contains "ms2 arch pr ready label" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:waiting-human"
+unset MOCK_ENG_VERDICT MOCK_ENG_FILE
+
+# GIVEN a PR whose headRefName equals the default branch
+# WHEN run:arquitecto is processed
+# THEN it blocks before cloning
+prepare_case "ms2_arch_pr_default"
+set_arch_pr "$FEATURE_SHA" "run:arquitecto"
+printf 'main\n' >"$MOCK_GH_DIR/head_ref.txt"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch pr default rc" 0
+assert_path_contains "ms2 arch pr default blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms2 arch pr default no agent" "$MOCK_GH_DIR/engineer_runs.log"
+
+# GIVEN a cross-repository run:arquitecto PR
+# WHEN the poller preflights
+# THEN it blocks without invoking the architect
+prepare_case "ms2_arch_pr_cross"
+set_arch_pr "$FEATURE_SHA" "run:arquitecto"
+printf 'true\n' >"$MOCK_GH_DIR/is_cross_repository.txt"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 arch pr cross rc" 0
+assert_path_contains "ms2 arch pr cross blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_missing "ms2 arch pr cross no agent" "$MOCK_GH_DIR/engineer_runs.log"
+
+# GIVEN a run:arquitecto Issue and PR with --dry-run
+# WHEN the poller runs
+# THEN it reports the planned work with zero mutations
+prepare_case "ms2_arch_dryrun"
+set_arch_issue 59 "run:arquitecto"
+printf '%s' 'T' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'B' >"$MOCK_GH_DIR/issue_body.txt"
+set_arch_pr "$FEATURE_SHA" "run:arquitecto"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --dry-run --config "$CASE_CONF"
+assert_poller_rc "ms2 arch dryrun rc" 0
+assert_poller_out_contains "ms2 arch dryrun issue" "[DRY-RUN] ARCHITECT-ISSUE owner/repo#59"
+assert_poller_out_contains "ms2 arch dryrun pr" "[DRY-RUN] ARCHITECT-PR owner/repo#12"
+assert_path_missing "ms2 arch dryrun no data dir" "$XDG_DATA_HOME/skills-agents-remote"
+assert_path_missing "ms2 arch dryrun no agent" "$MOCK_GH_DIR/engineer_runs.log"
+assert_path_missing "ms2 arch dryrun no edits" "$MOCK_GH_DIR/issue_edit_calls.log"
+
+# GIVEN a run:revisor approval (comment-only)
+# WHEN the poller transitions the PR
+# THEN state:waiting-human is removed alongside the other labels (MS6 closure)
+prepare_case "ms2_revisor_removes_waiting"
+set_pr "$FEATURE_SHA" "run:revisor,state:waiting-human"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: APPROVED"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 revisor removes waiting rc" 0
+assert_path_contains "ms2 revisor removes waiting" "$MOCK_GH_DIR/edit_calls.log" "--remove-label run:revisor,state:running,state:needs-changes,state:blocked,state:waiting-human"
+unset MOCK_VERDICT
+
+# GIVEN a run:revisor ADR certification approval
+# WHEN the poller transitions the PR
+# THEN state:waiting-human is removed alongside the other labels (MS6 closure)
+prepare_case "ms2_revisor_cert_removes_waiting"
+set_pr "$FEATURE_SHA" "run:revisor,state:waiting-human"
+set_adr_body
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT=$'<<<ADR_CONTENT_START>>>\n# ADR certified\nnew\n<<<ADR_CONTENT_END>>>\nVERDICT: APPROVED'
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms2 revisor cert removes waiting rc" 0
+assert_path_contains "ms2 revisor cert removes waiting" "$MOCK_GH_DIR/edit_calls.log" "--remove-label run:revisor,state:running,state:needs-changes,state:blocked,state:waiting-human"
+unset MOCK_VERDICT
 
 # __MS3PART2__
 

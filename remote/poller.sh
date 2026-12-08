@@ -11,9 +11,10 @@ Usage: remote/poller.sh [--once] [--dry-run] [--strict] [--config <path>] [--hel
 
 Runs one remote-triad tick (PDR-009) for the repositories enabled in
 remote.conf. It audits open Pull Requests and Issues labelled run:revisor and
-runs the primary executor on Pull Requests and Issues labelled run:ingeniero.
+runs the primary executor on Pull Requests and Issues labelled run:ingeniero,
+and the sprint architect on Pull Requests and Issues labelled run:arquitecto.
 With --dry-run it reports the work it would do without mutating GitHub, writing
-data directories, cloning, or invoking the reviewer/engineer command.
+data directories, cloning, or invoking the reviewer/engineer/architect command.
 
 Options:
   --once            Run a single tick (default behavior).
@@ -107,6 +108,8 @@ REVIEWER_VERDICT_STATE=""
 REVIEWER_FAILURE_KIND=""
 REVIEWER_CLI_RC=0
 ENGINEER_VALIDATION_REASON=""
+ARCHITECT_VALIDATION_REASON=""
+LAST_TRUSTED_COMMENT_ID=""
 
 build_remove_list() {
   local labels_csv="$1"
@@ -211,9 +214,11 @@ fetch_comments_split() {
   local repo="$2"
   local number="$3"
 
+  LAST_TRUSTED_COMMENT_ID=""
+
   local raw=""
   local rc=0
-  raw="$(gh "$surface" view "$number" --repo "$repo" --json comments --jq '.comments[] | [(.author.login // ""), ((.body // "") | @base64)] | join("\u001f")' 2>/dev/null)" || rc=$?
+  raw="$(gh "$surface" view "$number" --repo "$repo" --json comments --jq '.comments[] | [(.id // ""), (.author.login // ""), ((.body // "") | @base64)] | join("\u001f")' 2>/dev/null)" || rc=$?
   if [[ "$rc" -ne 0 ]]; then
     return 1
   fi
@@ -226,19 +231,27 @@ fetch_comments_split() {
     return 0
   fi
 
-  local line author b64 body last_trusted=""
+  local line cid rest author b64 body last_trusted=""
   local -a context=()
   while IFS= read -r line; do
     [[ -z "$line" ]] && continue
     if [[ "$line" != *$'\x1f'* ]]; then
       return 1
     fi
-    author="${line%%$'\x1f'*}"
-    b64="${line#*$'\x1f'}"
+    cid="${line%%$'\x1f'*}"
+    rest="${line#*$'\x1f'}"
+    if [[ "$rest" != *$'\x1f'* ]]; then
+      return 1
+    fi
+    author="${rest%%$'\x1f'*}"
+    b64="${rest#*$'\x1f'}"
     body="$(printf '%s' "$b64" | base64 -d 2>/dev/null)" || return 1
     if remote_is_trusted_actor "$author" "$TRUSTED_ACTORS"; then
       printf '%s\n' "$body" >>"$trusted_comments_file"
       last_trusted="$body"
+      if [[ "$body" != *"<!-- remote-triad:"* ]]; then
+        LAST_TRUSTED_COMMENT_ID="$cid"
+      fi
     fi
     context+=("$body")
   done <<<"$raw"
@@ -915,6 +928,248 @@ engineer_pr_block() {
   publish_engineer_pr_blocked "$repo" "$pr" "$head" "$title" "$detail" "$remove_csv" ""
 }
 
+# --- run:arquitecto helpers (PDR-010 / MS2) --------------------------------
+
+# architect_cmd_validate
+# Lazy validation so configs without ARCHITECT_CMD keep working (retrocompatibility).
+architect_cmd_validate() {
+  if [[ -z "${ARCHITECT_CMD:-}" ]]; then
+    printf 'ARCHITECT_CMD esta vacio\n'
+    return 1
+  fi
+  if [[ "$ARCHITECT_CMD" == *"'"* || "$ARCHITECT_CMD" == *'"'* ]]; then
+    printf 'ARCHITECT_CMD debe ser tokens separados por espacios, sin comillas ni argumentos con espacios\n'
+    return 1
+  fi
+  local -a argv=()
+  read -r -a argv <<<"$ARCHITECT_CMD"
+  if [[ "${#argv[@]}" -eq 0 ]] || ! command -v "${argv[0]}" >/dev/null 2>&1; then
+    printf 'ARCHITECT_CMD no es ejecutable: %s\n' "${argv[0]:-<empty>}"
+    return 1
+  fi
+  return 0
+}
+
+# architect_skill_resolve
+architect_skill_resolve() {
+  remote_resolve_architect_skill "${ARCHITECT_SKILL_DIR:-}" "$HOME/.agents/skills" "$REPO_ROOT"
+}
+
+# publish_architect_issue_blocked <repo> <num> <title> <detail> <remove_csv> [marker]
+publish_architect_issue_blocked() {
+  local repo="$1"
+  local num="$2"
+  local title="$3"
+  local detail="$4"
+  local remove_csv="$5"
+  local marker="${6:-}"
+  detail="$(remote_sanitize_output "$detail")"
+  {
+    printf '### [Arquitecto] — Gobernanza Remota\n\n'
+    printf 'Issue #%s\n\n' "$num"
+    printf '%s\n\n' "$title"
+    printf '%s\n\n' "$detail"
+    if [[ -n "$marker" ]]; then printf '%s\n' "$marker"; fi
+  } >"$comment_file"
+  post_surface_comment issue "$repo" "$num" "$comment_file" || log "no se pudo comentar en issue $repo#$num"
+  apply_surface_state issue "$repo" "$num" "state:blocked" "$remove_csv" || log "no se pudo aplicar state:blocked en issue $repo#$num"
+  blocked_count=$((blocked_count + 1))
+}
+
+# publish_architect_pr_blocked <repo> <pr> <head> <title> <detail> <remove_csv> [marker]
+publish_architect_pr_blocked() {
+  local repo="$1"
+  local pr="$2"
+  local head="$3"
+  local title="$4"
+  local detail="$5"
+  local remove_csv="$6"
+  local marker="${7:-}"
+  detail="$(remote_sanitize_output "$detail")"
+  {
+    printf '### [Arquitecto] — Gobernanza Remota\n\n'
+    printf 'PR #%s\n' "$pr"
+    printf 'head_sha: %s\n\n' "$head"
+    printf '%s\n\n' "$title"
+    printf '%s\n\n' "$detail"
+    if [[ -n "$marker" ]]; then printf '%s\n' "$marker"; fi
+  } >"$comment_file"
+  post_surface_comment pr "$repo" "$pr" "$comment_file" || log "no se pudo comentar en $repo#$pr"
+  apply_surface_state pr "$repo" "$pr" "state:blocked" "$remove_csv" || log "no se pudo aplicar state:blocked en $repo#$pr"
+  blocked_count=$((blocked_count + 1))
+}
+
+# architect_issue_block <repo> <num> <title> <detail> <remove_csv>
+architect_issue_block() {
+  local repo="$1"
+  local num="$2"
+  local title="$3"
+  local detail="$4"
+  local remove_csv="$5"
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] BLOCKED-ISSUE %s#%s (%s)\n' "$repo" "$num" "$title"
+    blocked_count=$((blocked_count + 1))
+    return 0
+  fi
+  publish_architect_issue_blocked "$repo" "$num" "$title" "$detail" "$remove_csv" ""
+}
+
+# architect_pr_block <repo> <pr> <head> <title> <detail> <remove_csv>
+architect_pr_block() {
+  local repo="$1"
+  local pr="$2"
+  local head="$3"
+  local title="$4"
+  local detail="$5"
+  local remove_csv="$6"
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] BLOCKED %s#%s (%s)\n' "$repo" "$pr" "$title"
+    blocked_count=$((blocked_count + 1))
+    return 0
+  fi
+  publish_architect_pr_blocked "$repo" "$pr" "$head" "$title" "$detail" "$remove_csv" ""
+}
+
+# validate_architect_output_and_commit <clone_dir> <base_sha> <stdout_file> <fallback_commit_msg>
+# C1 (sealed ADR against base blob), C2 (docs/sprints boundary), C4 (secret scan) and
+# commit hygiene for @Arquitecto.
+validate_architect_output_and_commit() {
+  local clone_dir="$1"
+  local base_sha="$2"
+  local stdout_file="$3"
+  local fallback_msg="$4"
+
+  ARCHITECT_VALIDATION_REASON=""
+
+  local touched=""
+  touched="$(collect_engineer_touched_files "$clone_dir" "$base_sha" | LC_ALL=C sort -u)"
+  if [[ -z "$touched" ]]; then
+    ARCHITECT_VALIDATION_REASON="EMPTY_DIFF"
+    printf '%s\n' "$ARCHITECT_VALIDATION_REASON"
+    return 1
+  fi
+
+  local p
+  while IFS= read -r p; do
+    [[ -z "$p" ]] && continue
+    if [[ -L "$clone_dir/$p" ]]; then
+      ARCHITECT_VALIDATION_REASON="symlink rechazado en ruta tocada: ${p}"
+      printf '%s\n' "$ARCHITECT_VALIDATION_REASON"
+      return 1
+    fi
+  done <<<"$touched"
+
+  local boundary_out="" boundary_rc=0
+  boundary_out="$(remote_check_architect_boundary "$touched" 2>&1)" || boundary_rc=$?
+  if [[ "$boundary_rc" -ne 0 ]]; then
+    local bad="${boundary_out%%$'\n'*}"
+    bad="${bad//\`/}"
+    bad="${bad//$'\n'/ }"
+    bad="${bad//]/_}"
+    bad="${bad//)/_}"
+    bad="${bad//@/_}"
+    if (( ${#bad} > 160 )); then
+      bad="${bad:0:160}"
+    fi
+    ARCHITECT_VALIDATION_REASON="frontera arquitecto violada: ${bad}"
+    printf '%s\n' "$ARCHITECT_VALIDATION_REASON"
+    return 1
+  fi
+
+  local base_name="" tmp_base_adr="$TMP_WORK/arch_base_adr"
+  while IFS= read -r p; do
+    [[ -z "$p" ]] && continue
+    base_name="${p##*/}"
+    if [[ "$base_name" =~ ^adr-[0-9]{3}.*\.md$ ]]; then
+      if git_safe "$clone_dir" cat-file -e "$base_sha:$p" 2>/dev/null; then
+        if ! git_safe "$clone_dir" show "$base_sha:$p" >"$tmp_base_adr" 2>/dev/null; then
+          ARCHITECT_VALIDATION_REASON="no se pudo materializar el ADR base: ${p}"
+          printf '%s\n' "$ARCHITECT_VALIDATION_REASON"
+          return 1
+        fi
+        if remote_is_sealed_adr_file "$tmp_base_adr"; then
+          ARCHITECT_VALIDATION_REASON="SEALED_ADR:${p}"
+          printf '%s\n' "$ARCHITECT_VALIDATION_REASON"
+          return 1
+        fi
+      fi
+    fi
+  done <<<"$touched"
+
+  local head_now=""
+  head_now="$(git_safe "$clone_dir" rev-parse HEAD 2>/dev/null)" || head_now=""
+  if [[ "$head_now" != "$base_sha" ]]; then
+    local logtext=""
+    logtext="$(git_safe "$clone_dir" log --format='%B' "$base_sha..HEAD" 2>/dev/null || true)"
+    if printf '%s' "$logtext" | grep -qi 'Co-Authored-By:'; then
+      ARCHITECT_VALIDATION_REASON="Co-Authored-By prohibido en commits del arquitecto"
+      printf '%s\n' "$ARCHITECT_VALIDATION_REASON"
+      return 1
+    fi
+  fi
+
+  local scan_file="$TMP_WORK/arch_scan"
+  if ! git_safe "$clone_dir" diff "$base_sha" >"$scan_file" 2>/dev/null; then
+    ARCHITECT_VALIDATION_REASON="no se pudo calcular el diff para secret-scan"
+    printf '%s\n' "$ARCHITECT_VALIDATION_REASON"
+    return 1
+  fi
+  if ! git_safe "$clone_dir" log --format= --patch "$base_sha..HEAD" >>"$scan_file" 2>/dev/null; then
+    ARCHITECT_VALIDATION_REASON="no se pudo calcular el parche multi-commit para secret-scan"
+    printf '%s\n' "$ARCHITECT_VALIDATION_REASON"
+    return 1
+  fi
+  local untracked_list=""
+  untracked_list="$(git_safe "$clone_dir" ls-files --others --exclude-standard 2>/dev/null || true)"
+  if [[ -n "$untracked_list" ]]; then
+    while IFS= read -r p; do
+      [[ -z "$p" ]] && continue
+      if [[ -f "$clone_dir/$p" && -r "$clone_dir/$p" && ! -L "$clone_dir/$p" ]]; then
+        sed 's/^/+/' "$clone_dir/$p" >>"$scan_file" 2>/dev/null || true
+      fi
+    done <<<"$untracked_list"
+  fi
+  if ! remote_scan_diff_secrets_file "$scan_file"; then
+    ARCHITECT_VALIDATION_REASON="secreto detectado en el diff del arquitecto"
+    printf '%s\n' "$ARCHITECT_VALIDATION_REASON"
+    return 1
+  fi
+
+  if [[ -z "$(git_safe "$clone_dir" status --porcelain 2>/dev/null)" ]]; then
+    return 0
+  fi
+
+  local commit_msg=""
+  commit_msg="$(sed -n 's/^COMMIT_MSG:[[:space:]]*//p' "$stdout_file" 2>/dev/null | head -n 1)"
+  local valid_msg=0
+  if [[ -n "$commit_msg" && "${#commit_msg}" -le 120 ]] && \
+     [[ "$commit_msg" =~ ^(feat|fix|docs|refactor|test|chore)(\([a-z0-9._/-]+\))?:\ .+ ]]; then
+    valid_msg=1
+  fi
+  if [[ "$valid_msg" -ne 1 ]]; then
+    commit_msg="$fallback_msg"
+  fi
+  if printf '%s' "$commit_msg" | grep -qi 'Co-Authored-By:'; then
+    commit_msg="$fallback_msg"
+  fi
+
+  if ! git_safe "$clone_dir" add -A >/dev/null 2>&1; then
+    ARCHITECT_VALIDATION_REASON="git add fallo"
+    printf '%s\n' "$ARCHITECT_VALIDATION_REASON"
+    return 1
+  fi
+  local -a commit_extra=()
+  if [[ -z "$(git_safe "$clone_dir" config user.email 2>/dev/null)" || -z "$(git_safe "$clone_dir" config user.name 2>/dev/null)" ]]; then
+    commit_extra=(-c user.name=skills-agents-poller -c user.email=poller@localhost)
+  fi
+  if ! git_safe "$clone_dir" "${commit_extra[@]}" commit --no-verify -m "$commit_msg" >/dev/null 2>&1; then
+    ARCHITECT_VALIDATION_REASON="git commit fallo"
+    printf '%s\n' "$ARCHITECT_VALIDATION_REASON"
+    return 1
+  fi
+  return 0
+}
+
 process_pr() {
   local repo_slug="$1"
   local pr_number="$2"
@@ -1213,7 +1468,7 @@ process_pr() {
       blocked_count=$((blocked_count + 1))
       return 0
     fi
-    if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:approved" "run:revisor,state:running,state:needs-changes,state:blocked"; then
+    if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:approved" "run:revisor,state:running,state:needs-changes,state:blocked,state:waiting-human"; then
       log "dictamen publicado pero la transicion de labels fallo; $repo_slug#$pr_number queda en state:running"
       blocked_count=$((blocked_count + 1))
       return 0
@@ -1236,7 +1491,7 @@ process_pr() {
       blocked_count=$((blocked_count + 1))
       return 0
     fi
-    if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:approved" "run:revisor,state:running,state:needs-changes,state:blocked"; then
+    if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:approved" "run:revisor,state:running,state:needs-changes,state:blocked,state:waiting-human"; then
       log "dictamen publicado pero la transicion de labels fallo; $repo_slug#$pr_number queda en state:running"
       blocked_count=$((blocked_count + 1))
       return 0
@@ -1926,6 +2181,528 @@ process_pr_engineer() {
   return 0
 }
 
+# --- run:arquitecto sequences (PDR-010 / MS2) ------------------------------
+
+# process_issue_architect <repo_slug> <issue_number> <labels_csv>
+process_issue_architect() {
+  local repo_slug="$1"
+  local issue_number="$2"
+  local labels_csv="$3"
+
+  local remove_base="run:arquitecto,state:running,state:needs-changes,state:blocked"
+
+  local label_out="" label_rc=0
+  label_out="$(remote_validate_labels "$labels_csv")" || label_rc=$?
+  if [[ "$label_rc" -ne 0 ]]; then
+    architect_issue_block "$repo_slug" "$issue_number" "Conflicto de labels" "$label_out" "$remove_base"
+    return 0
+  fi
+  if ! architect_cmd_validate; then
+    architect_issue_block "$repo_slug" "$issue_number" "ARCHITECT_CMD invalido" "revisar configuracion ARCHITECT_CMD" "$remove_base"
+    return 0
+  fi
+  local skill_md=""
+  if ! skill_md="$(architect_skill_resolve)"; then
+    architect_issue_block "$repo_slug" "$issue_number" "No se pudo resolver el skill arquitecto-sprint" "remote_resolve_architect_skill fallo" "$remove_base"
+    return 0
+  fi
+
+  local issue_meta="" meta_rc=0
+  issue_meta="$(gh issue view "$issue_number" --repo "$repo_slug" --json title,body --jq '[((.title // "") | @base64), ((.body // "") | @base64)] | join("\u001f")' 2>/dev/null)" || meta_rc=$?
+  if [[ "$meta_rc" -ne 0 ]]; then
+    architect_issue_block "$repo_slug" "$issue_number" "No se pudo leer metadata del Issue" "gh issue view fallo" "$remove_base"
+    return 0
+  fi
+  local t64="" b64="" issue_title="" issue_body=""
+  IFS=$'\x1f' read -r t64 b64 <<<"$issue_meta" || true
+  issue_title="$(printf '%s' "$t64" | base64 -d 2>/dev/null)" || issue_title=""
+  issue_body="$(printf '%s' "$b64" | base64 -d 2>/dev/null)" || issue_body=""
+
+  if ! fetch_comments_split issue "$repo_slug" "$issue_number"; then
+    architect_issue_block "$repo_slug" "$issue_number" "Error consultando comentarios" "gh issue view fallo" "$remove_base"
+    return 0
+  fi
+  local last_id="$LAST_TRUSTED_COMMENT_ID"
+  local turn_hash=""
+  turn_hash="$(remote_architect_turn_hash "$issue_title" "$issue_body" "$last_id")"
+
+  local marker=""
+  marker="$(remote_architect_turn_marker issue "$issue_number" "$turn_hash" 2>/dev/null)" || marker=""
+
+  if [[ -n "$marker" ]] && grep -Fq -- "$marker" "$trusted_comments_file"; then
+    if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+      printf '[DRY-RUN] IDEMPOTENT-SKIP-ARCH-ISSUE %s#%s (turn=%s)\n' "$repo_slug" "$issue_number" "$turn_hash"
+    else
+      apply_surface_state issue "$repo_slug" "$issue_number" "" "run:arquitecto,state:running" || log "no se pudo limpiar labels idempotentes en issue $repo_slug#$issue_number"
+    fi
+    return 0
+  fi
+
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] ARCHITECT-ISSUE %s#%s (turn=%s)\n' "$repo_slug" "$issue_number" "$turn_hash"
+    return 0
+  fi
+
+  local clone_dir="$DATA_DIR/repos/${repo_slug//\//__}"
+  local baseline_file="$DATA_DIR/repos/${repo_slug//\//__}.integrity.sha256"
+  local branch="arch/issue-$issue_number"
+
+  if ! ensure_clean_clone "$repo_slug" "$clone_dir" "$baseline_file"; then
+    rm -rf "$clone_dir" "$baseline_file"
+    architect_issue_block "$repo_slug" "$issue_number" "No se pudo clonar/verificar el repositorio" "ensure_clean_clone fallo" "$remove_base"
+    return 0
+  fi
+  local trusted_url=""
+  if ! trusted_url="$(capture_trusted_remote_url "$clone_dir")"; then
+    architect_issue_block "$repo_slug" "$issue_number" "No se pudo capturar TRUSTED_REMOTE_URL" "remote.origin.url vacio" "$remove_base"
+    return 0
+  fi
+  local default_branch=""
+  default_branch="$(gh repo view "$repo_slug" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null)" || default_branch=""
+  if [[ -z "$default_branch" ]]; then
+    default_branch="main"
+  fi
+
+  if ! git -C "$clone_dir" fetch --prune origin >/dev/null 2>&1; then
+    architect_issue_block "$repo_slug" "$issue_number" "No se pudo actualizar el clon" "git fetch --prune fallo" "$remove_base"
+    return 0
+  fi
+
+  local existing_pr="" existing_pr_num="" existing_head=""
+  existing_pr="$(gh pr list --repo "$repo_slug" --head "$branch" --state open --json number,headRefOid --jq '.[0] | [(.number|tostring), .headRefOid] | join("\u001f")' 2>/dev/null)" || existing_pr=""
+  if [[ -n "$existing_pr" ]]; then
+    IFS=$'\x1f' read -r existing_pr_num existing_head <<<"$existing_pr" || true
+    if ! git -C "$clone_dir" fetch --force origin "pull/$existing_pr_num/head" >/dev/null 2>&1; then
+      architect_issue_block "$repo_slug" "$issue_number" "No se pudo obtener pull/$existing_pr_num/head" "git fetch fallo" "$remove_base"
+      return 0
+    fi
+    local fetch_sha=""
+    fetch_sha="$(git -C "$clone_dir" rev-parse FETCH_HEAD 2>/dev/null)" || fetch_sha=""
+    if [[ -z "$fetch_sha" || "$fetch_sha" != "$existing_head" ]]; then
+      architect_issue_block "$repo_slug" "$issue_number" "FETCH_HEAD no coincide con el PR existente" "head esperado=$existing_head" "$remove_base"
+      return 0
+    fi
+    if ! git_safe "$clone_dir" checkout -B "$branch" "$existing_head" >/dev/null 2>&1; then
+      architect_issue_block "$repo_slug" "$issue_number" "Checkout del PR existente fallo" "git checkout fallo" "$remove_base"
+      return 0
+    fi
+  elif git -C "$clone_dir" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1; then
+    architect_issue_block "$repo_slug" "$issue_number" "La rama remota origin/$branch existe sin PR" "fail-closed para no sobreescribirla" "$remove_base"
+    return 0
+  else
+    if ! git_safe "$clone_dir" checkout -B "$branch" "origin/$default_branch" >/dev/null 2>&1; then
+      architect_issue_block "$repo_slug" "$issue_number" "Checkout de la rama base fallo" "origin/$default_branch" "$remove_base"
+      return 0
+    fi
+  fi
+  if ! git_safe "$clone_dir" clean -fdx >/dev/null 2>&1; then
+    architect_issue_block "$repo_slug" "$issue_number" "No se pudo limpiar el clon" "git clean fallo" "$remove_base"
+    return 0
+  fi
+  local base_sha=""
+  base_sha="$(git_safe "$clone_dir" rev-parse HEAD 2>/dev/null)" || base_sha=""
+  if [[ -z "$base_sha" ]]; then
+    architect_issue_block "$repo_slug" "$issue_number" "No se pudo resolver la base" "git rev-parse fallo" "$remove_base"
+    return 0
+  fi
+
+  local gov_notes=""
+  gov_notes="$(read_repo_governance_notes "$clone_dir")"
+  local snap_file="$TMP_WORK/arch_integrity.snapshot"
+  if ! git_snapshot_integrity "$clone_dir" "$snap_file"; then
+    architect_issue_block "$repo_slug" "$issue_number" "No se pudo tomar snapshot de integridad" "git_snapshot_integrity fallo" "$remove_base"
+    return 0
+  fi
+
+  if ! apply_surface_state issue "$repo_slug" "$issue_number" "state:running" ""; then
+    architect_issue_block "$repo_slug" "$issue_number" "No se pudo marcar state:running" "gh issue edit fallo" "$remove_base"
+    return 0
+  fi
+
+  local comments_text=""
+  comments_text="$(cat -- "$context_comments_file")"
+  if ! remote_build_architect_prompt issue "$skill_md" "$repo_slug" "$issue_number" "$issue_title" "$issue_body" "$comments_text" "$gov_notes" "" >"$prompt_file"; then
+    architect_issue_block "$repo_slug" "$issue_number" "No se pudo ensamblar el prompt" "remote_build_architect_prompt fallo" "$remove_base"
+    return 0
+  fi
+
+  local arch_rc=0
+  run_agent_headless "$clone_dir" "$ARCHITECT_TIMEOUT_SEC" "$prompt_file" "$out_file" "$err_file" "$ARCHITECT_CMD" || arch_rc=$?
+
+  if ! git_verify_integrity "$clone_dir" "$snap_file"; then
+    rm -rf "$clone_dir" "$baseline_file"
+    publish_architect_issue_blocked "$repo_slug" "$issue_number" "Integridad .git alterada" "git_verify_integrity fallo" "$remove_base" ""
+    return 0
+  fi
+
+  if [[ "$arch_rc" -ne 0 ]]; then
+    local sanitized=""
+    sanitized="$(remote_sanitize_error "$(cat -- "$err_file")" 20)"
+    publish_architect_issue_blocked "$repo_slug" "$issue_number" "La ejecucion headless fallo (rc=$arch_rc)" "$sanitized" "$remove_base" ""
+    return 0
+  fi
+
+  local verdict_token="" verdict_rc=0
+  verdict_token="$(remote_extract_verdict_token_file architect "$out_file")" || verdict_rc=$?
+  if [[ "$verdict_rc" -ne 0 || "$verdict_token" == "BLOCKED" ]]; then
+    publish_architect_issue_blocked "$repo_slug" "$issue_number" "Veredicto invalido o BLOCKED" "el dictamen no cerro con un VERDICT: architect valido" "$remove_base" ""
+    return 0
+  fi
+
+  local sanitized_out=""
+  sanitized_out="$(remote_sanitize_output "$(cat -- "$out_file")")"
+
+  if [[ "$verdict_token" == "WAITING_HUMAN" ]]; then
+    local dirty=""
+    dirty="$(collect_engineer_touched_files "$clone_dir" "$base_sha")"
+    if [[ -n "$dirty" ]]; then
+      rm -rf "$clone_dir" "$baseline_file"
+      publish_architect_issue_blocked "$repo_slug" "$issue_number" "WAITING_HUMAN con cambios en disco" "el agente edito archivos sin READY_FOR_REVIEW" "$remove_base" ""
+      return 0
+    fi
+    {
+      printf '### [Arquitecto] — Gobernanza Remota\n\n'
+      printf 'Issue #%s\n\n' "$issue_number"
+      printf '%s\n\n' "$sanitized_out"
+      remote_architect_turn_marker issue "$issue_number" "$turn_hash" || true
+    } >"$comment_file"
+    if ! post_surface_comment issue "$repo_slug" "$issue_number" "$comment_file"; then
+      publish_architect_issue_blocked "$repo_slug" "$issue_number" "No se pudo publicar la respuesta" "gh issue comment fallo" "$remove_base" ""
+      return 0
+    fi
+    if ! apply_surface_state issue "$repo_slug" "$issue_number" "state:waiting-human" "$remove_base"; then
+      log "respuesta publicada pero la transicion de labels fallo; $repo_slug#$issue_number queda en state:running"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
+    return 0
+  fi
+
+  if [[ "$verdict_token" == "READY_FOR_REVIEW" ]]; then
+    if [[ "$branch" == "$default_branch" ]]; then
+      architect_issue_block "$repo_slug" "$issue_number" "La rama del arquitecto no puede ser default" "$branch" "$remove_base"
+      return 0
+    fi
+    local fallback_msg="docs(sprint): architect update for issue #$issue_number"
+    if ! validate_architect_output_and_commit "$clone_dir" "$base_sha" "$out_file" "$fallback_msg"; then
+      rm -rf "$clone_dir" "$baseline_file"
+      publish_architect_issue_blocked "$repo_slug" "$issue_number" "Salida del arquitecto rechazada" "$ARCHITECT_VALIDATION_REASON" "$remove_base" ""
+      return 0
+    fi
+    if ! git_push_trusted "$clone_dir" "$trusted_url" "HEAD:refs/heads/$branch" >/dev/null 2>&1; then
+      rm -rf "$clone_dir" "$baseline_file"
+      publish_architect_issue_blocked "$repo_slug" "$issue_number" "Push rechazado (non-fast-forward o remoto)" "git_push_trusted fallo" "$remove_base" ""
+      return 0
+    fi
+
+    local new_head="" pr_num=""
+    new_head="$(git_safe "$clone_dir" rev-parse HEAD 2>/dev/null)" || new_head=""
+    if [[ -n "$existing_pr_num" ]]; then
+      pr_num="$existing_pr_num"
+      {
+        printf '### [Arquitecto] — Gobernanza Remota\n\n'
+        printf 'PR #%s\n' "$pr_num"
+        printf 'head_sha: %s\n\n' "$new_head"
+        printf '%s\n\n' "$sanitized_out"
+      } >"$comment_file"
+      post_surface_comment pr "$repo_slug" "$pr_num" "$comment_file" || log "no se pudo comentar en $repo_slug#$pr_num"
+      apply_surface_state pr "$repo_slug" "$pr_num" "state:waiting-human" "" || log "no se pudo aplicar state:waiting-human en $repo_slug#$pr_num"
+    else
+      local pr_body_file="$TMP_WORK/arch_pr_body"
+      {
+        printf 'Refs #%s\n\n' "$issue_number"
+        printf '### [Arquitecto] — Gobernanza Remota\n\n'
+        printf 'Issue #%s\n\n' "$issue_number"
+        printf '%s\n\n' "$sanitized_out"
+        remote_architect_turn_marker issue "$issue_number" "$turn_hash" || true
+      } >"$pr_body_file"
+      local pr_url="" pr_rc=0
+      pr_url="$(gh pr create --repo "$repo_slug" --head "$branch" --base "$default_branch" --title "docs(sprint): architect update for issue #$issue_number" --body-file "$pr_body_file" 2>/dev/null)" || pr_rc=$?
+      if [[ "$pr_rc" -ne 0 || -z "$pr_url" ]]; then
+        local rb_detail="gh pr create fallo; rama $branch eliminada por rollback"
+        if ! git_push_trusted "$clone_dir" "$trusted_url" ":refs/heads/$branch" >/dev/null 2>&1; then
+          rb_detail="gh pr create fallo; la rama $branch quedo huerfana y requiere limpieza manual"
+        fi
+        publish_architect_issue_blocked "$repo_slug" "$issue_number" "No se pudo crear el PR" "$rb_detail" "$remove_base" ""
+        return 0
+      fi
+      pr_url="${pr_url%%$'\n'*}"
+      if [[ "$pr_url" =~ /pull/([0-9]+) ]]; then
+        pr_num="${BASH_REMATCH[1]}"
+      else
+        pr_num="$(gh pr list --repo "$repo_slug" --head "$branch" --state open --json number --jq '.[0].number' 2>/dev/null)" || pr_num=""
+      fi
+      if [[ -z "$pr_num" || ! "$pr_num" =~ ^[1-9][0-9]*$ ]]; then
+        publish_architect_issue_blocked "$repo_slug" "$issue_number" "PR creado pero no se pudo resolver su numero" "verificar $branch manualmente" "$remove_base" ""
+        return 0
+      fi
+      apply_surface_state pr "$repo_slug" "$pr_num" "state:waiting-human" "" || log "no se pudo aplicar state:waiting-human al PR $repo_slug#$pr_num"
+    fi
+
+    {
+      printf '### [Arquitecto] — Gobernanza Remota\n\n'
+      printf 'PR creado: #%s\n\n' "$pr_num"
+      printf '%s\n\n' "$sanitized_out"
+      remote_architect_turn_marker issue "$issue_number" "$turn_hash" || true
+    } >"$comment_file"
+    if ! post_surface_comment issue "$repo_slug" "$issue_number" "$comment_file"; then
+      publish_architect_issue_blocked "$repo_slug" "$issue_number" "No se pudo comentar el PR creado" "gh issue comment fallo" "$remove_base" ""
+      return 0
+    fi
+    if ! apply_surface_state issue "$repo_slug" "$issue_number" "state:waiting-human" "$remove_base"; then
+      log "PR creado pero la transicion de labels del Issue fallo; $repo_slug#$issue_number queda en state:running"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
+    return 0
+  fi
+
+  publish_architect_issue_blocked "$repo_slug" "$issue_number" "Veredicto invalido" "estado no reconocido" "$remove_base" ""
+  return 0
+}
+
+# process_pr_architect <repo_slug> <pr_number> <head_before> <labels_csv>
+# M1: any PR can host docs iteration; the human run:arquitecto label is the gate
+# (no arch/ prefix restriction).
+process_pr_architect() {
+  local repo_slug="$1"
+  local pr_number="$2"
+  local head_before="$3"
+  local labels_csv="$4"
+
+  local remove_base="run:arquitecto,state:running,state:needs-changes,state:blocked"
+
+  local label_out="" label_rc=0
+  label_out="$(remote_validate_labels "$labels_csv")" || label_rc=$?
+  if [[ "$label_rc" -ne 0 ]]; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "Conflicto de labels" "$label_out" "$remove_base"
+    return 0
+  fi
+  if ! architect_cmd_validate; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "ARCHITECT_CMD invalido" "revisar configuracion ARCHITECT_CMD" "$remove_base"
+    return 0
+  fi
+  local skill_md=""
+  if ! skill_md="$(architect_skill_resolve)"; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo resolver el skill arquitecto-sprint" "remote_resolve_architect_skill fallo" "$remove_base"
+    return 0
+  fi
+
+  local pr_meta="" meta_rc=0
+  pr_meta="$(gh pr view "$pr_number" --repo "$repo_slug" --json title,body,baseRefName,headRefName,isCrossRepository --jq '[((.title // "") | @base64), ((.body // "") | @base64), ((.baseRefName // "") | @base64), ((.headRefName // "") | @base64), (if .isCrossRepository then "true" else "false" end)] | join("\u001f")' 2>/dev/null)" || meta_rc=$?
+  if [[ "$meta_rc" -ne 0 ]]; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo leer metadata del PR" "gh pr view fallo" "$remove_base"
+    return 0
+  fi
+  local t64="" b64="" base64_field="" head64="" cross_flag=""
+  IFS=$'\x1f' read -r t64 b64 base64_field head64 cross_flag <<<"$pr_meta" || true
+  local pr_title="" pr_body="" base_ref="" pr_head_ref="" is_cross=""
+  pr_title="$(printf '%s' "$t64" | base64 -d 2>/dev/null)" || pr_title=""
+  pr_body="$(printf '%s' "$b64" | base64 -d 2>/dev/null)" || pr_body=""
+  base_ref="$(printf '%s' "$base64_field" | base64 -d 2>/dev/null)" || base_ref=""
+  pr_head_ref="$(printf '%s' "$head64" | base64 -d 2>/dev/null)" || pr_head_ref=""
+  is_cross="${cross_flag:-false}"
+
+  if [[ "$is_cross" == "true" ]]; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "PR cross-repository no soportado" "isCrossRepository=true" "$remove_base"
+    return 0
+  fi
+
+  local default_branch=""
+  default_branch="$(gh repo view "$repo_slug" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null)" || default_branch=""
+  if [[ -z "$default_branch" ]]; then
+    default_branch="main"
+  fi
+  if [[ "$pr_head_ref" == "$default_branch" ]]; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "El PR apunta a la rama default" "headRefName=$pr_head_ref" "$remove_base"
+    return 0
+  fi
+
+  if ! fetch_comments_split pr "$repo_slug" "$pr_number"; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "Error consultando comentarios" "gh pr view fallo" "$remove_base"
+    return 0
+  fi
+  local last_id="$LAST_TRUSTED_COMMENT_ID"
+  local turn_hash=""
+  turn_hash="$(remote_architect_turn_hash "$pr_title" "$pr_body" "$last_id" "$head_before")"
+
+  local marker=""
+  marker="$(remote_architect_turn_marker pr "$pr_number" "$turn_hash" 2>/dev/null)" || marker=""
+
+  if [[ -n "$marker" ]] && grep -Fq -- "$marker" "$trusted_comments_file"; then
+    if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+      printf '[DRY-RUN] IDEMPOTENT-SKIP-ARCH-PR %s#%s (turn=%s)\n' "$repo_slug" "$pr_number" "$turn_hash"
+    else
+      apply_surface_state pr "$repo_slug" "$pr_number" "" "run:arquitecto,state:running" || log "no se pudo limpiar labels idempotentes en $repo_slug#$pr_number"
+    fi
+    return 0
+  fi
+
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] ARCHITECT-PR %s#%s (head_sha=%s, turn=%s)\n' "$repo_slug" "$pr_number" "$head_before" "$turn_hash"
+    return 0
+  fi
+
+  local clone_dir="$DATA_DIR/repos/${repo_slug//\//__}"
+  local baseline_file="$DATA_DIR/repos/${repo_slug//\//__}.integrity.sha256"
+
+  if ! ensure_clean_clone "$repo_slug" "$clone_dir" "$baseline_file"; then
+    rm -rf "$clone_dir" "$baseline_file"
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo clonar/verificar el repositorio" "ensure_clean_clone fallo" "$remove_base"
+    return 0
+  fi
+  local trusted_url=""
+  if ! trusted_url="$(capture_trusted_remote_url "$clone_dir")"; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo capturar TRUSTED_REMOTE_URL" "remote.origin.url vacio" "$remove_base"
+    return 0
+  fi
+  if ! git -C "$clone_dir" fetch --force origin "pull/${pr_number}/head" >/dev/null 2>&1; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo obtener pull/${pr_number}/head" "git fetch fallo" "$remove_base"
+    return 0
+  fi
+  local fetch_sha=""
+  fetch_sha="$(git -C "$clone_dir" rev-parse FETCH_HEAD 2>/dev/null)" || fetch_sha=""
+  if [[ -z "$fetch_sha" || "$fetch_sha" != "$head_before" ]]; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "FETCH_HEAD no coincide con head_sha" "head_before=$head_before fetch_sha=$fetch_sha" "$remove_base"
+    return 0
+  fi
+  if ! git_safe "$clone_dir" checkout --detach --force "$fetch_sha" >/dev/null 2>&1; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "Checkout efimero fallo" "git checkout fallo" "$remove_base"
+    return 0
+  fi
+  if ! git_safe "$clone_dir" clean -fdx >/dev/null 2>&1; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo limpiar el clon" "git clean fallo" "$remove_base"
+    return 0
+  fi
+  local base_sha="$head_before"
+
+  local diff_stat=""
+  if git -C "$clone_dir" fetch --force origin "$base_ref" >/dev/null 2>&1; then
+    diff_stat="$(git_safe "$clone_dir" diff --stat "origin/$base_ref...HEAD" 2>/dev/null)" || diff_stat=""
+  fi
+
+  local snap_file="$TMP_WORK/arch_integrity.snapshot"
+  if ! git_snapshot_integrity "$clone_dir" "$snap_file"; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo tomar snapshot de integridad" "git_snapshot_integrity fallo" "$remove_base"
+    return 0
+  fi
+
+  if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:running" ""; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo marcar state:running" "gh pr edit fallo" "$remove_base"
+    return 0
+  fi
+
+  local gov_notes=""
+  gov_notes="$(read_repo_governance_notes "$clone_dir")"
+  local comments_text=""
+  comments_text="$(cat -- "$context_comments_file")"
+  if ! remote_build_architect_prompt pr "$skill_md" "$repo_slug" "$pr_number" "$pr_title" "$pr_body" "$comments_text" "$gov_notes" "$diff_stat" >"$prompt_file"; then
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo ensamblar el prompt" "remote_build_architect_prompt fallo" "$remove_base"
+    return 0
+  fi
+
+  local arch_rc=0
+  run_agent_headless "$clone_dir" "$ARCHITECT_TIMEOUT_SEC" "$prompt_file" "$out_file" "$err_file" "$ARCHITECT_CMD" || arch_rc=$?
+
+  if ! git_verify_integrity "$clone_dir" "$snap_file"; then
+    rm -rf "$clone_dir" "$baseline_file"
+    publish_architect_pr_blocked "$repo_slug" "$pr_number" "$head_before" "Integridad .git alterada" "git_verify_integrity fallo" "$remove_base" ""
+    return 0
+  fi
+
+  if [[ "$arch_rc" -ne 0 ]]; then
+    local sanitized=""
+    sanitized="$(remote_sanitize_error "$(cat -- "$err_file")" 20)"
+    publish_architect_pr_blocked "$repo_slug" "$pr_number" "$head_before" "La ejecucion headless fallo (rc=$arch_rc)" "$sanitized" "$remove_base" ""
+    return 0
+  fi
+
+  local verdict_token="" verdict_rc=0
+  verdict_token="$(remote_extract_verdict_token_file architect "$out_file")" || verdict_rc=$?
+  if [[ "$verdict_rc" -ne 0 || "$verdict_token" == "BLOCKED" ]]; then
+    publish_architect_pr_blocked "$repo_slug" "$pr_number" "$head_before" "Veredicto invalido o BLOCKED" "el dictamen no cerro con un VERDICT: architect valido" "$remove_base" ""
+    return 0
+  fi
+
+  local sanitized_out=""
+  sanitized_out="$(remote_sanitize_output "$(cat -- "$out_file")")"
+
+  if [[ "$verdict_token" == "WAITING_HUMAN" ]]; then
+    local dirty=""
+    dirty="$(collect_engineer_touched_files "$clone_dir" "$base_sha")"
+    if [[ -n "$dirty" ]]; then
+      rm -rf "$clone_dir" "$baseline_file"
+      publish_architect_pr_blocked "$repo_slug" "$pr_number" "$head_before" "WAITING_HUMAN con cambios en disco" "el agente edito archivos sin READY_FOR_REVIEW" "$remove_base" ""
+      return 0
+    fi
+    {
+      printf '### [Arquitecto] — Gobernanza Remota\n\n'
+      printf 'PR #%s\n' "$pr_number"
+      printf 'head_sha: %s\n\n' "$head_before"
+      printf '%s\n\n' "$sanitized_out"
+      remote_architect_turn_marker pr "$pr_number" "$turn_hash" || true
+    } >"$comment_file"
+    if ! post_surface_comment pr "$repo_slug" "$pr_number" "$comment_file"; then
+      publish_architect_pr_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo publicar la respuesta" "gh pr comment fallo" "$remove_base" ""
+      return 0
+    fi
+    if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:waiting-human" "$remove_base"; then
+      log "respuesta publicada pero la transicion de labels fallo; $repo_slug#$pr_number queda en state:running"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
+    return 0
+  fi
+
+  if [[ "$verdict_token" == "READY_FOR_REVIEW" ]]; then
+    local fallback_msg="docs(sprint): architect update for PR #$pr_number"
+    if ! validate_architect_output_and_commit "$clone_dir" "$base_sha" "$out_file" "$fallback_msg"; then
+      rm -rf "$clone_dir" "$baseline_file"
+      publish_architect_pr_blocked "$repo_slug" "$pr_number" "$head_before" "Salida del arquitecto rechazada" "$ARCHITECT_VALIDATION_REASON" "$remove_base" ""
+      return 0
+    fi
+    local head_after=""
+    head_after="$(gh pr view "$pr_number" --repo "$repo_slug" --json headRefOid --jq '.headRefOid' 2>/dev/null)" || head_after=""
+    if [[ -z "$head_after" || "$head_after" != "$head_before" ]]; then
+      rm -rf "$clone_dir" "$baseline_file"
+      publish_architect_pr_blocked "$repo_slug" "$pr_number" "$head_before" "Cambio concurrente de head_sha" "head_before=$head_before head_after=$head_after" "$remove_base" ""
+      return 0
+    fi
+    if ! git_push_trusted "$clone_dir" "$trusted_url" "HEAD:refs/heads/$pr_head_ref" >/dev/null 2>&1; then
+      rm -rf "$clone_dir" "$baseline_file"
+      publish_architect_pr_blocked "$repo_slug" "$pr_number" "$head_before" "Push rechazado (non-fast-forward o remoto)" "git_push_trusted fallo" "$remove_base" ""
+      return 0
+    fi
+    local new_head=""
+    new_head="$(git_safe "$clone_dir" rev-parse HEAD 2>/dev/null)" || new_head=""
+    if [[ -z "$new_head" ]]; then
+      publish_architect_pr_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo resolver el nuevo head_sha" "git rev-parse fallo" "$remove_base" ""
+      return 0
+    fi
+    {
+      printf '### [Arquitecto] — Gobernanza Remota\n\n'
+      printf 'PR #%s\n' "$pr_number"
+      printf 'head_sha: %s\n' "$new_head"
+      printf 'previous_head_sha: %s\n\n' "$head_before"
+      printf '%s\n\n' "$sanitized_out"
+      remote_architect_turn_marker pr "$pr_number" "$turn_hash" || true
+    } >"$comment_file"
+    if ! post_surface_comment pr "$repo_slug" "$pr_number" "$comment_file"; then
+      publish_architect_pr_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo publicar el resultado" "gh pr comment fallo" "$remove_base" ""
+      return 0
+    fi
+    if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:waiting-human" "$remove_base"; then
+      log "commit pusheado pero la transicion de labels fallo; $repo_slug#$pr_number queda en state:running"
+      blocked_count=$((blocked_count + 1))
+      return 0
+    fi
+    return 0
+  fi
+
+  publish_architect_pr_blocked "$repo_slug" "$pr_number" "$head_before" "Veredicto invalido" "estado no reconocido" "$remove_base" ""
+  return 0
+}
+
 # Preflight environment before touching the loop.
 for tool in gh git flock timeout base64 sha256sum realpath; do
   command -v "$tool" >/dev/null 2>&1 || { log "$tool no esta instalado"; exit 1; }
@@ -2012,9 +2789,10 @@ for repo_slug in "${repos[@]}"; do
   repo_slug="${repo_slug%"${repo_slug##*[![:space:]]}"}"
   [[ -z "$repo_slug" ]] && continue
 
-  # M2: one process per surface item per tick even when both run:* labels are set.
+  # M2: one process per surface item per tick even when multiple run:* labels are set.
   declare -A seen_items=()
 
+  # (1) PRs run:revisor
   list_rc=0
   list_out="$(gh pr list --repo "$repo_slug" --label "run:revisor" --state open --limit 50 --json number,headRefOid,labels --jq '.[] | [(.number|tostring), .headRefOid, ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || list_rc=$?
   if [[ "$list_rc" -ne 0 ]]; then
@@ -2037,28 +2815,7 @@ for repo_slug in "${repos[@]}"; do
     done <<<"$list_out"
   fi
 
-  eng_pr_rc=0
-  eng_pr_out="$(gh pr list --repo "$repo_slug" --label "run:ingeniero" --state open --limit 50 --json number,headRefOid,labels --jq '.[] | [(.number|tostring), .headRefOid, ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || eng_pr_rc=$?
-  if [[ "$eng_pr_rc" -ne 0 ]]; then
-    log "gh pr list (ingeniero) fallo para $repo_slug"
-    exit 1
-  fi
-
-  if [[ -n "$eng_pr_out" ]]; then
-    while IFS= read -r eng_pr_line; do
-      [[ -z "$eng_pr_line" ]] && continue
-      eng_pr_number=""
-      eng_head=""
-      eng_labels=""
-      IFS=$'\x1f' read -r eng_pr_number eng_head eng_labels <<<"$eng_pr_line" || true
-      [[ -z "$eng_pr_number" ]] && continue
-      item_key="pr:$eng_pr_number"
-      if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
-      seen_items[$item_key]=1
-      process_pr_engineer "$repo_slug" "$eng_pr_number" "$eng_head" "$eng_labels"
-    done <<<"$eng_pr_out"
-  fi
-
+  # (2) Issues run:revisor
   issue_rc=0
   issue_out="$(gh issue list --repo "$repo_slug" --state open --label "run:revisor" --limit 50 --json number,labels --jq '.[] | [(.number|tostring), ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || issue_rc=$?
   if [[ "$issue_rc" -ne 0 ]]; then
@@ -2085,6 +2842,30 @@ for repo_slug in "${repos[@]}"; do
     done <<<"$issue_out"
   fi
 
+  # (3) PRs run:ingeniero
+  eng_pr_rc=0
+  eng_pr_out="$(gh pr list --repo "$repo_slug" --label "run:ingeniero" --state open --limit 50 --json number,headRefOid,labels --jq '.[] | [(.number|tostring), .headRefOid, ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || eng_pr_rc=$?
+  if [[ "$eng_pr_rc" -ne 0 ]]; then
+    log "gh pr list (ingeniero) fallo para $repo_slug"
+    exit 1
+  fi
+
+  if [[ -n "$eng_pr_out" ]]; then
+    while IFS= read -r eng_pr_line; do
+      [[ -z "$eng_pr_line" ]] && continue
+      eng_pr_number=""
+      eng_head=""
+      eng_labels=""
+      IFS=$'\x1f' read -r eng_pr_number eng_head eng_labels <<<"$eng_pr_line" || true
+      [[ -z "$eng_pr_number" ]] && continue
+      item_key="pr:$eng_pr_number"
+      if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
+      seen_items[$item_key]=1
+      process_pr_engineer "$repo_slug" "$eng_pr_number" "$eng_head" "$eng_labels"
+    done <<<"$eng_pr_out"
+  fi
+
+  # (4) Issues run:ingeniero
   eng_issue_rc=0
   eng_issue_out="$(gh issue list --repo "$repo_slug" --state open --label "run:ingeniero" --limit 50 --json number,labels --jq '.[] | [(.number|tostring), ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || eng_issue_rc=$?
   if [[ "$eng_issue_rc" -ne 0 ]]; then
@@ -2108,6 +2889,55 @@ for repo_slug in "${repos[@]}"; do
       fi
       process_issue_engineer "$repo_slug" "$eng_issue_number" "$eng_issue_labels"
     done <<<"$eng_issue_out"
+  fi
+
+  # (5) PRs run:arquitecto
+  arch_pr_rc=0
+  arch_pr_out="$(gh pr list --repo "$repo_slug" --label "run:arquitecto" --state open --limit 50 --json number,headRefOid,labels --jq '.[] | [(.number|tostring), .headRefOid, ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || arch_pr_rc=$?
+  if [[ "$arch_pr_rc" -ne 0 ]]; then
+    log "gh pr list (arquitecto) fallo para $repo_slug"
+    exit 1
+  fi
+
+  if [[ -n "$arch_pr_out" ]]; then
+    while IFS= read -r arch_pr_line; do
+      [[ -z "$arch_pr_line" ]] && continue
+      arch_pr_number=""
+      arch_head=""
+      arch_labels=""
+      IFS=$'\x1f' read -r arch_pr_number arch_head arch_labels <<<"$arch_pr_line" || true
+      [[ -z "$arch_pr_number" ]] && continue
+      item_key="pr:$arch_pr_number"
+      if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
+      seen_items[$item_key]=1
+      process_pr_architect "$repo_slug" "$arch_pr_number" "$arch_head" "$arch_labels"
+    done <<<"$arch_pr_out"
+  fi
+
+  # (6) Issues run:arquitecto
+  arch_issue_rc=0
+  arch_issue_out="$(gh issue list --repo "$repo_slug" --state open --label "run:arquitecto" --limit 50 --json number,labels --jq '.[] | [(.number|tostring), ([.labels[].name] | join(","))] | join("\u001f")' 2>/dev/null)" || arch_issue_rc=$?
+  if [[ "$arch_issue_rc" -ne 0 ]]; then
+    log "gh issue list (arquitecto) fallo para $repo_slug"
+    exit 1
+  fi
+
+  if [[ -n "$arch_issue_out" ]]; then
+    while IFS= read -r arch_issue_line; do
+      [[ -z "$arch_issue_line" ]] && continue
+      arch_issue_number=""
+      arch_issue_labels=""
+      IFS=$'\x1f' read -r arch_issue_number arch_issue_labels <<<"$arch_issue_line" || true
+      [[ -z "$arch_issue_number" ]] && continue
+      item_key="issue:$arch_issue_number"
+      if [[ -n "${seen_items[$item_key]:-}" ]]; then continue; fi
+      seen_items[$item_key]=1
+      if gh pr view "$arch_issue_number" --repo "$repo_slug" --json number >/dev/null 2>&1; then
+        log "ignorando #$arch_issue_number del flujo de Issues: es un PR"
+        continue
+      fi
+      process_issue_architect "$repo_slug" "$arch_issue_number" "$arch_issue_labels"
+    done <<<"$arch_issue_out"
   fi
 done
 

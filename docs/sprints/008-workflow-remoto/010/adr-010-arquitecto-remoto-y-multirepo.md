@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-010 |
 | **Título** | Iteración Remota de PDR/ADR (`run:arquitecto`) y Soporte Multi-Repo *Opt-In* |
-| **Estado** | `en implementación — MS1 registrado; pendiente MS2–MS4` |
+| **Estado** | `en implementación — MS1–MS2 registrados; pendiente MS3–MS4` |
 | **Fecha** | 2026-12-08 |
 | **PDR de origen** | [`pdr-010-arquitecto-remoto-y-multirepo.md`](pdr-010-arquitecto-remoto-y-multirepo.md), aprobado tras re-auditoría `v1` e integración `v1.1` (`C1`–`C4`, `I1`–`I4`, `M1`–`M6`, `N1`–`N2`) |
 | **Decisiones relacionadas** | [`../pdr-workflow-remoto.md`](../pdr-workflow-remoto.md) (`v4.2`, `aprobado limpio`); [`../009/adr-009-loop-minisprints-y-certificacion-adr.md`](../009/adr-009-loop-minisprints-y-certificacion-adr.md) (`implementado`, sin cambios) |
@@ -51,6 +51,23 @@ Se extiende `remote/lib.sh` y `remote/poller.sh` preservando 100% de compatibili
 
 **Estado tras MS1:** librería extendida y certificada; pendientes `MS2`–`MS4`. `ADR-010` permanece `en implementación`.
 
+### 3.2. MS2 — Motor `run:arquitecto` (Issue/PR) + `fetch_comments_split` 3 campos (2026-12-08)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el `git diff --cached` de MS2 (`2` archivos: `remote/poller.sh` y `tests/test_remote_poller.sh`). Evidencia determinista del reporte de `@Ingeniero`, validada estáticamente (sin ejecutar suites ni builds).
+
+**3.2.1 Construido:**
+
+- `remote/poller.sh` (`+1006/−92`): `fetch_comments_split` a `<id>\x1f<author.login>\x1f<body_b64>` (`N1`) con `LAST_TRUSTED_COMMENT_ID` que excluye los comentarios propios del poller (`<!-- remote-triad:`, `C4`), preservando `trusted_comments_file`, `trusted_last_comments_file` y `context_comments_file`; `architect_cmd_validate`/`architect_skill_resolve` (resolución perezosa); `validate_architect_output_and_commit` (`C1` sellado contra `git show "$base_sha:<p>"`, cubriendo edición/“des-sellado”/borrado/renombre; `C2` frontera; `C4` secret-scan multi-commit + *untracked*; `Co-Authored-By`; commit con identidad fallback); `process_issue_architect` y `process_pr_architect` (`WAITING_HUMAN`/`READY_FOR_REVIEW`, rama `arch/issue-<N>` + PR `Refs #<N>` **sin `ADR:`** `I1`, rollback `N2`, sin push a `default_branch`, idempotencia por turno `C4`/`I3`); retiro de `state:waiting-human` en `process_pr` (ambas ramas de aprobación, cierre `MS6`); loop de 6 superficies con dedup por repo y `usage()`.
+- `tests/test_remote_poller.sh` (`+411`): `+75` tests (`806` totales) cubriendo feedback del ingeniero (`trusted_last_comments_file`), `WAITING_HUMAN`/`READY_FOR_REVIEW` (Issue/PR), idempotencia + “Turno 2” + attacker, dirty tree, ADR sellado (editar/borrar), frontera, symlink, rollback `N2`, actualización de PR existente, default/cross, dry-run y retiro de `state:waiting-human`.
+
+**3.2.2 Cobertura y evidencia (auditada estáticamente):**
+
+- Reporte: `bash -n` OK; `./tests/test_remote_poller.sh` `806/806`; `validate_skills.sh` `3` paquetes; `43/43`; `39/39`; `38/38`; `/tmp`; `worktree == index`; `0` untracked; `remote/lib.sh`/`README.md`/`docs/sprints/**`/`skills/**`/`install.sh` intactos.
+- Verificación: `C4`/`N1` (3 campos, ids `cid_<n>` deterministas/únicos, exclusión de marcadores), `C1` (blob base; editar/borrar/renombrar sellado → `SEALED_ADR`), `C2` (solo `.md` bajo `docs/sprints/`), `I1` (PR `Refs #<N>` sin `ADR:` → auditoría comment-only), `N2` (rollback), `fetch_comments_split` preserva `trusted_last_comments_file` (test `FEEDBACK_MARKER_XYZ`), loop 6 superficies, `state:waiting-human` retirado en aprobación.
+- Observación no bloqueante (advisory para MS4/PDR): el hash de turno del PR incluye `head_before`; el push propio de `READY_FOR_REVIEW` cambia el head, por lo que un re-add sin nuevo input no hace `IDEMPOTENT-SKIP` en el PR (el flujo de Issue sí es idempotente). Fiel al PDR `v1.1`; se difiere su evaluación a MS4.
+
+**Estado tras MS2:** motor `run:arquitecto` (Issue/PR) y migración a 3 campos certificados; pendientes `MS3`–`MS4`. `ADR-010` permanece `en implementación`.
+
 ---
 
 ## 4. Motivo y alternativas descartadas
@@ -79,8 +96,8 @@ Se extiende `remote/lib.sh` y `remote/poller.sh` preservando 100% de compatibili
 | Módulo | Tipo de cambio |
 |---|---|
 | `remote/lib.sh` | Implementado (`MS1`) — `ARCHITECT_*`, `remote_extract_verdict_token*`, frontera `docs/sprints/**/*.md` (exención `adr-*.md`), `remote_is_sealed_adr_file`, `arch_turn_hash`/`marker`, `remote_build_architect_prompt` |
-| `remote/poller.sh` | Pendiente (`MS2`–`MS3`) — `fetch_comments_split` 3 campos (`C4`/`N1`), `process_issue_architect`, `process_pr_architect`, `process_repo` multi-repo y retiro de `state:waiting-human` en aprobación |
-| `tests/test_remote_poller.sh` | Pendiente (`MS1`–`MS3`) — cobertura sociable completa de `architect`, sellado `$base_sha`, idempotencia `C4` y multi-repo (2 bare repos) |
+| `remote/poller.sh` | Implementado (`MS2`; `MS3` pendiente multi-repo) — `fetch_comments_split` 3 campos (`C4`/`N1`), `validate_architect_output_and_commit`, `process_issue_architect`, `process_pr_architect`, retiro de `state:waiting-human` y loop de 6 superficies; pendiente `process_repo` multi-repo |
+| `tests/test_remote_poller.sh` | Implementado (`MS1`–`MS2`, `806` tests); pendiente cobertura multi-repo (`MS3`) |
 | `README.md` | Pendiente (`MS3`) — documentación de `run:arquitecto`, `ARCHITECT_CMD` y `REMOTE_REPOS` multi-repo (preservando `T7`/`#36`) |
 
 ---
@@ -88,7 +105,7 @@ Se extiende `remote/lib.sh` y `remote/poller.sh` preservando 100% de compatibili
 ## 7. Criterio de implementación completa
 
 - [x] `MS1`: `remote/lib.sh` pura ampliada y suite sociable verificadas en verde.
-- [ ] `MS2`: `run:arquitecto` en Issues y PRs (`C1`/`C4`/`I1`–`I3`/`N1`) + retiro de `state:waiting-human` en aprobación verificados en verde.
+- [x] `MS2`: `run:arquitecto` en Issues y PRs (`C1`/`C4`/`I1`–`I3`/`N1`) + retiro de `state:waiting-human` en aprobación verificados en verde.
 - [ ] `MS3`: multi-repo *opt-in* (`process_repo` aislado + 2 bare repos simultáneos) y `README.md` (`T7`/`#36`) verificados en verde.
 - [ ] `MS4`: validación real en caliente (`opencode` headless: `remote-arquitecto` + `remote-revisor`) de iteración remota de PDR y tick multi-repo *opt-in* + aislamiento verificado.
 - [ ] Las 4 suites previas (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`) y `tests/test_remote_poller.sh` pasan al 100% desde raíz y `/tmp`.
@@ -100,7 +117,7 @@ Se extiende `remote/lib.sh` y `remote/poller.sh` preservando 100% de compatibili
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
 | MS1 | Extensión de librería pura `remote/lib.sh` (`architect` + `verdict_token`) + suite sociable | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
-| MS2 | Motor `remote/poller.sh` (`fetch_comments_split` 3 campos + `run:arquitecto` Issue/PR + retiro `state:waiting-human`) + tests | Pendiente de implementación y registro |
+| MS2 | Motor `remote/poller.sh` (`fetch_comments_split` 3 campos + `run:arquitecto` Issue/PR + retiro `state:waiting-human`) + tests | Implementado; auditado `APROBADO para merge`; registrado en `## 3.2` |
 | MS3 | Multi-repo *opt-in* (`process_repo` aislado + 2 bare repos) + `README.md` | Pendiente de implementación y registro |
 | MS4 | Validación real en caliente (`remote-arquitecto` + `remote-revisor` + multi-repo) y cierre | Pendiente de implementación y registro |
 
@@ -108,11 +125,15 @@ Se extiende `remote/lib.sh` y `remote/poller.sh` preservando 100% de compatibili
 
 ## 9. Features resueltos en este incremento
 
-*(Pendiente de certificación incremental por `@Revisor Técnico` en `MS2`–`MS4`.)*
+*(Pendiente de certificación incremental por `@Revisor Técnico` en `MS3`–`MS4`.)*
 
 **MS1 (registrado):**
 
 - `remote/lib.sh`: config `ARCHITECT_SKILL_DIR`/`ARCHITECT_TIMEOUT_SEC` (18 claves), `remote_extract_verdict_token*` (`architect` + delegación con `rc=0/1/2`), `remote_resolve_architect_skill`, `remote_check_architect_boundary` (exención `adr-*.md` `C2`), `remote_is_sealed_adr_file` (`C1`), `remote_architect_turn_hash`/`marker` (NUL `A1`) y `remote_build_architect_prompt` (`I4`); `731` tests sociables.
+
+**MS2 (registrado):**
+
+- `remote/poller.sh`: `fetch_comments_split` 3 campos `<id>\x1f<author>\x1f<body>` con `LAST_TRUSTED_COMMENT_ID` excluyendo marcadores del poller (`C4`); `validate_architect_output_and_commit` (`C1` sellado base-blob, `C2`, `C4`); `process_issue_architect`/`process_pr_architect` (`WAITING_HUMAN`/`READY_FOR_REVIEW`, PR `Refs #<N>` sin `ADR:` `I1`, rollback `N2`, sin push a `default_branch`); retiro de `state:waiting-human` en aprobación (cierre `MS6`); loop de 6 superficies; `806` tests sociables. Advisory: idempotencia PR tras `READY_FOR_REVIEW` (self-push en el hash) para MS4/PDR.
 
 ---
 
@@ -127,3 +148,4 @@ Se extiende `remote/lib.sh` y `remote/poller.sh` preservando 100% de compatibili
 
 - **2026-12-08 — `Arquitecto`**: inicialización de `ADR-010` tras aprobar `PDR-010` `v1.1` (con `C1`–`C4`, `I1`–`I4`, `M1`–`M6` y `N1`–`N2` integrados); estado `en implementación`.
 - **2026-12-08 — `Revisor Técnico`**: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`2` archivos; `731/731`, `43/43`, `39/39`, `38/38`, `3` paquetes; `worktree == index`; `0` untracked). Verificados `C3`/`N2` (delegación preserva `state:*` y `rc=0/1/2`), `C2` (exención `adr-*.md` solo en `remote_check_architect_boundary`; `remote_is_denied_path` intacto para `@Ingeniero`), `C1` (`remote_is_sealed_adr_file` case/space), `A1` (hash NUL anti-`\n`), `A2` (`_token_file` ausente→`BLOCKED`/`rc=1`), `M1`/`M3` y `I1`/`I4`; pureza preservada. Observaciones no bloqueantes: regex de sellado con celda exacta; test e2e `C4` en `MS2`. `ADR-010` permanece `en implementación` (pendientes MS2–MS4).
+- **2026-12-08 — `Revisor Técnico`**: certificación `## 3.2` de **MS2** tras `APROBADO para merge` del `git diff --cached` (`2` archivos; `806/806`, `43/43`, `39/39`, `38/38`, `3` paquetes; `worktree == index`; `0` untracked). Verificados `C4`/`N1` (3 campos, ids `cid_<n>` deterministas/únicos, exclusión de marcadores), `C1` (sellado base-blob; editar/borrar/renombrar → `SEALED_ADR`), `C2` (frontera), `I1` (PR `Refs #<N>` sin `ADR:`), `N2` (rollback), preservación de `trusted_last_comments_file` (test de feedback), loop de 6 superficies y retiro de `state:waiting-human`. Observación advisory para MS4/PDR: idempotencia de PR tras `READY_FOR_REVIEW` (el push propio cambia `head_before`). `ADR-010` permanece `en implementación` (pendientes MS3–MS4).
