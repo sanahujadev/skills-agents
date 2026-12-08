@@ -1913,7 +1913,7 @@ process_issue_engineer() {
   if [[ "$pr_url" =~ /pull/([0-9]+) ]]; then
     created_pr="${BASH_REMATCH[1]}"
   else
-    created_pr="$(gh pr list --repo "$repo_slug" --head "$branch" --state open --json number --jq '.[0].number' 2>/dev/null)" || created_pr=""
+    created_pr="$(gh pr list --repo "$repo_slug" --head "$branch" --state open --json number --jq '(.[0].number // empty)' 2>/dev/null)" || created_pr=""
   fi
   if [[ -z "$created_pr" || ! "$created_pr" =~ ^[1-9][0-9]*$ ]]; then
     publish_engineer_issue_blocked "$repo_slug" "$issue_number" "PR creado pero no se pudo resolver su numero" "verificar $branch manualmente" "$remove_base" "$marker"
@@ -2271,9 +2271,20 @@ process_issue_architect() {
   fi
 
   local existing_pr="" existing_pr_num="" existing_head=""
-  existing_pr="$(gh pr list --repo "$repo_slug" --head "$branch" --state open --json number,headRefOid --jq '.[0] | [(.number|tostring), .headRefOid] | join("\u001f")' 2>/dev/null)" || existing_pr=""
+  existing_pr="$(gh pr list --repo "$repo_slug" --head "$branch" --state open --json number,headRefOid --jq '(.[0] // empty) | [(.number|tostring), (.headRefOid // "")] | join("\u001f")' 2>/dev/null)" || existing_pr=""
   if [[ -n "$existing_pr" ]]; then
     IFS=$'\x1f' read -r existing_pr_num existing_head <<<"$existing_pr" || true
+    if [[ "$existing_pr_num" == "null" && -z "$existing_head" ]]; then
+      existing_pr=""
+      existing_pr_num=""
+      existing_head=""
+    fi
+  fi
+  if [[ -n "$existing_pr" ]]; then
+    if [[ ! "$existing_pr_num" =~ ^[1-9][0-9]*$ || -z "$existing_head" ]]; then
+      architect_issue_block "$repo_slug" "$issue_number" "PR existente malformado" "existing_pr_num/head invalidos" "$remove_base"
+      return 0
+    fi
     if ! git -C "$clone_dir" fetch --force origin "pull/$existing_pr_num/head" >/dev/null 2>&1; then
       architect_issue_block "$repo_slug" "$issue_number" "No se pudo obtener pull/$existing_pr_num/head" "git fetch fallo" "$remove_base"
       return 0
@@ -2432,7 +2443,7 @@ process_issue_architect() {
       if [[ "$pr_url" =~ /pull/([0-9]+) ]]; then
         pr_num="${BASH_REMATCH[1]}"
       else
-        pr_num="$(gh pr list --repo "$repo_slug" --head "$branch" --state open --json number --jq '.[0].number' 2>/dev/null)" || pr_num=""
+        pr_num="$(gh pr list --repo "$repo_slug" --head "$branch" --state open --json number --jq '(.[0].number // empty)' 2>/dev/null)" || pr_num=""
       fi
       if [[ -z "$pr_num" || ! "$pr_num" =~ ^[1-9][0-9]*$ ]]; then
         publish_architect_issue_blocked "$repo_slug" "$issue_number" "PR creado pero no se pudo resolver su numero" "verificar $branch manualmente" "$remove_base" ""

@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-010 |
 | **Título** | Iteración Remota de PDR/ADR (`run:arquitecto`) y Soporte Multi-Repo *Opt-In* |
-| **Estado** | `en implementación — MS1–MS3 registrados; pendiente MS4` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-12-08 |
 | **PDR de origen** | [`pdr-010-arquitecto-remoto-y-multirepo.md`](pdr-010-arquitecto-remoto-y-multirepo.md), aprobado tras re-auditoría `v1` e integración `v1.1` (`C1`–`C4`, `I1`–`I4`, `M1`–`M6`, `N1`–`N2`) |
 | **Decisiones relacionadas** | [`../pdr-workflow-remoto.md`](../pdr-workflow-remoto.md) (`v4.2`, `aprobado limpio`); [`../009/adr-009-loop-minisprints-y-certificacion-adr.md`](../009/adr-009-loop-minisprints-y-certificacion-adr.md) (`implementado`, sin cambios) |
@@ -86,6 +86,24 @@ Se extiende `remote/lib.sh` y `remote/poller.sh` preservando 100% de compatibili
 
 **Estado tras MS3:** multi-repo aislado y `README.md` certificados; pendiente `MS4`. `ADR-010` permanece `en implementación`.
 
+### 3.4. MS5 — Fix del defecto de MS4 (`jq .[0] // empty` + guarda) + validación real en caliente y cierre (2026-12-08)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el `git diff --cached` de MS5 (`2` archivos: `remote/poller.sh` y `tests/test_remote_poller.sh`) + evidencia de la corrida real. **`MS4`** había quedado **bloqueado** (defecto real: `gh pr list --jq '.[0] | …'` devolvía `null\x1f` ante lista vacía y se ejecutaba `git fetch pull/null/head`); `MS5` corrige ese defecto y completa la validación en caliente. **Sellado final de `ADR-010`.**
+
+**3.4.1 Construido (fix):**
+
+- `remote/poller.sh`: `process_issue_architect` usa `'(.[0] // empty) | [(.number|tostring), (.headRefOid // "")] | join("\u001f")'` y **normaliza `existing_pr`/`existing_pr_num`/`existing_head` antes de ramificar** (`A1`): `null`/vacío → `existing_pr=""` → cae a `elif` (rama huérfana fail-closed) / `else` (checkout desde `origin/$default_branch`); tras normalizar, guarda `^[1-9][0-9]*$ && -n head` → malformado **fail-closed** sin `git fetch`. Fallbacks de `gh pr create` en `process_issue_engineer`/`process_issue_architect` cambiados a `'(.[0].number // empty)'`.
+- `tests/test_remote_poller.sh` (`+8` → `840`): `ms5_arch_null_pr` (payload real `null\x1f` → procede desde `default`, `rc=0`, `state:waiting-human`, sin `pull/null`) y `ms5_arch_malformed_pr` (`abc\x1fdeadbeef` → `state:blocked` “PR existente malformado”, sin agente). Camino primario (lista vacía → `// empty`) cubierto por el mock vacío existente (`M2`).
+
+**3.4.2 Validación real en caliente (auditada):**
+
+- Perfiles: `remote-revisor` (sin tools, `steps: 2`, `VERDICT: APPROVED` limpio) y `remote-arquitecto` (`read/edit/write/glob/grep/list`, deny `bash`/red/`external_directory`, `steps: 20`); `AGENT_CONFIG_SEED` agente + `auth.json`; modelo `opencode-go/deepseek-v4.1-flash`.
+- Ciclo en `sanahujadev/sanahuja-dev-web`: Issue #4 `WAITING_HUMAN` (`turn=47dcddd91378`) + idempotencia (`IDEMPOTENT-SKIP`) → `READY_FOR_REVIEW` (rama `arch/issue-4`, PR #5 head `a4f6cbb`, 1 `.md` bajo `docs/sprints/`, `Refs #4`, sin `ADR:` `I1`, sin `Co-Authored-By`) → auditoría *comment-only* (`APPROVED`, `state:waiting-human` retirado) → ajuste en PR (head `3af3262`, ambos marcadores `558bad24b1e2` [head_before] + `66026510822d` [new_head], `A2`) → re-auditoría `state:approved` (sin `state:waiting-human`) → squash `fb46111` (1 commit `pdr-010-smoke.md`), PR #5 MERGED, Issue #4 CLOSED, rama borrada.
+- Tick multi-repo (mismo tick): `[REPO sanahujadev/sanahuja-dev-web] processed=1 blocked=0` + `[REPO sanahujadev/skills-agents] processed=0 blocked=0`; `skills-agents` sin labels `run:*`/`state:*` y sin mutaciones.
+- Honestidad `I2`: transitorios (`rc=137` timeout con `TURN_TIMEOUT_SEC=600` y reintento; `rc=1` UnknownError del proveedor con reintento) resueltos sin fabricar éxito.
+
+**Estado tras MS5:** defecto de `MS4` corregido y validación real completa (ciclo + multi-repo); **`ADR-010` sellado `implementado`**.
+
 ---
 
 ## 4. Motivo y alternativas descartadas
@@ -114,8 +132,8 @@ Se extiende `remote/lib.sh` y `remote/poller.sh` preservando 100% de compatibili
 | Módulo | Tipo de cambio |
 |---|---|
 | `remote/lib.sh` | Implementado (`MS1`) — `ARCHITECT_*`, `remote_extract_verdict_token*`, frontera `docs/sprints/**/*.md` (exención `adr-*.md`), `remote_is_sealed_adr_file`, `arch_turn_hash`/`marker`, `remote_build_architect_prompt` |
-| `remote/poller.sh` | Implementado (`MS2`–`MS3`) — `fetch_comments_split` 3 campos (`C4`/`N1`), `validate_architect_output_and_commit`, `process_issue_architect`, `process_pr_architect` (doble marcador de turno), retiro de `state:waiting-human`, y `process_repo` multi-repo aislado |
-| `tests/test_remote_poller.sh` | Implementado (`MS1`–`MS3`, `832` tests) — incluye 2 bare repos simultáneos y fallos aislados |
+| `remote/poller.sh` | Implementado (`MS2`–`MS3` + `MS5`) — `fetch_comments_split` 3 campos, `validate_architect_output_and_commit`, `process_issue_architect` (lookup `.[0] // empty` + guarda), `process_pr_architect` (doble marcador), retiro de `state:waiting-human`, `process_repo` multi-repo |
+| `tests/test_remote_poller.sh` | Implementado (`MS1`–`MS3` + `MS5`, `840` tests) — incluye 2 bare repos, fallos aislados y `null\x1f`/malformado |
 | `README.md` | Implementado (`MS3`) — documentación de `run:arquitecto`, `ARCHITECT_CMD` y `REMOTE_REPOS` multi-repo (preservando `T7`/`#36`) |
 
 ---
@@ -125,8 +143,9 @@ Se extiende `remote/lib.sh` y `remote/poller.sh` preservando 100% de compatibili
 - [x] `MS1`: `remote/lib.sh` pura ampliada y suite sociable verificadas en verde.
 - [x] `MS2`: `run:arquitecto` en Issues y PRs (`C1`/`C4`/`I1`–`I3`/`N1`) + retiro de `state:waiting-human` en aprobación verificados en verde.
 - [x] `MS3`: multi-repo *opt-in* (`process_repo` aislado + 2 bare repos simultáneos) y `README.md` (`T7`/`#36`) verificados en verde.
-- [ ] `MS4`: validación real en caliente (`opencode` headless: `remote-arquitecto` + `remote-revisor`) de iteración remota de PDR y tick multi-repo *opt-in* + aislamiento verificado.
-- [ ] Las 4 suites previas (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`) y `tests/test_remote_poller.sh` pasan al 100% desde raíz y `/tmp`.
+- [x] `MS4`: validación real en caliente (`opencode` headless: `remote-arquitecto` + `remote-revisor`) de iteración remota de PDR y tick multi-repo *opt-in* + aislamiento verificado. *(Intento bloqueado por el defecto `.[0]`; objetivo completado en `MS5`.)*
+- [x] `MS5`: fix del lookup `.[0] // empty` + guarda malformado, y validación real en caliente + cierre verificados en verde (`840/840`).
+- [x] Las 4 suites previas (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`) y `tests/test_remote_poller.sh` pasan al 100% desde raíz y `/tmp`.
 
 ---
 
@@ -137,13 +156,14 @@ Se extiende `remote/lib.sh` y `remote/poller.sh` preservando 100% de compatibili
 | MS1 | Extensión de librería pura `remote/lib.sh` (`architect` + `verdict_token`) + suite sociable | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
 | MS2 | Motor `remote/poller.sh` (`fetch_comments_split` 3 campos + `run:arquitecto` Issue/PR + retiro `state:waiting-human`) + tests | Implementado; auditado `APROBADO para merge`; registrado en `## 3.2` |
 | MS3 | Multi-repo *opt-in* (`process_repo` aislado + 2 bare repos) + `README.md` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.3` |
-| MS4 | Validación real en caliente (`remote-arquitecto` + `remote-revisor` + multi-repo) y cierre | Pendiente de implementación y registro |
+| MS4 | Validación real en caliente (`remote-arquitecto` + `remote-revisor` + multi-repo) y cierre | **Bloqueado** en la corrida real (bug `gh pr list --jq '.[0] | …'` → `null\x1f` → `git fetch pull/null/head`); corregido y completado en `MS5` |
+| MS5 | Fix del defecto de `MS4` (`.[0] // empty` + guarda) + validación real en caliente y cierre | Implementado; auditado `APROBADO para merge`; registrado en `## 3.4`; `ADR-010` sellado `implementado` |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-*(Pendiente de certificación incremental por `@Revisor Técnico` en `MS4`.)*
+*(Todos los mini-sprints (`MS1`–`MS3` + `MS5`; `MS4` bloqueado y cubierto por `MS5`) certificados por `@Revisor Técnico`.)*
 
 **MS1 (registrado):**
 
@@ -156,6 +176,10 @@ Se extiende `remote/lib.sh` y `remote/poller.sh` preservando 100% de compatibili
 **MS3 (registrado):**
 
 - `remote/poller.sh`: `process_repo` multi-repo aislado (`seen_items` local por repo, orden de 6 superficies, aislamiento de fallos list/intra-superficie sin abortar el tick, `[REPO ...]` resumen) y doble marcador de turno en `process_pr_architect READY_FOR_REVIEW` (`head_before`+`new_head_sha`, cierre advisory MS2). `README.md`: docs de `run:arquitecto` + `REMOTE_REPOS` (preservando `T7`/`#36`). `832` tests sociables (2 bare repos, fallos aislados, idempotencia PR tras push).
+
+**MS5 (registrado):**
+
+- `remote/poller.sh`: fix del defecto de `MS4` — lookup de PR existente con `.[0] // empty` + normalización `null`/vacío antes de ramificar (`A1`) y guarda `^[1-9][0-9]*$ && head` (malformado → fail-closed); fallbacks `.[0].number // empty`. `tests/test_remote_poller.sh`: regresión `null\x1f` (procede desde `default`) y malformado (blocked); `840` tests. Validación real completa (Issue #4 → PR #5: `a4f6cbb` → ajuste `3af3262` → squash `fb46111`; `state:approved` sin `state:waiting-human`) y tick multi-repo; `ADR-010` sellado `implementado`.
 
 ---
 
@@ -172,3 +196,5 @@ Se extiende `remote/lib.sh` y `remote/poller.sh` preservando 100% de compatibili
 - **2026-12-08 — `Revisor Técnico`**: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`2` archivos; `731/731`, `43/43`, `39/39`, `38/38`, `3` paquetes; `worktree == index`; `0` untracked). Verificados `C3`/`N2` (delegación preserva `state:*` y `rc=0/1/2`), `C2` (exención `adr-*.md` solo en `remote_check_architect_boundary`; `remote_is_denied_path` intacto para `@Ingeniero`), `C1` (`remote_is_sealed_adr_file` case/space), `A1` (hash NUL anti-`\n`), `A2` (`_token_file` ausente→`BLOCKED`/`rc=1`), `M1`/`M3` y `I1`/`I4`; pureza preservada. Observaciones no bloqueantes: regex de sellado con celda exacta; test e2e `C4` en `MS2`. `ADR-010` permanece `en implementación` (pendientes MS2–MS4).
 - **2026-12-08 — `Revisor Técnico`**: certificación `## 3.2` de **MS2** tras `APROBADO para merge` del `git diff --cached` (`2` archivos; `806/806`, `43/43`, `39/39`, `38/38`, `3` paquetes; `worktree == index`; `0` untracked). Verificados `C4`/`N1` (3 campos, ids `cid_<n>` deterministas/únicos, exclusión de marcadores), `C1` (sellado base-blob; editar/borrar/renombrar → `SEALED_ADR`), `C2` (frontera), `I1` (PR `Refs #<N>` sin `ADR:`), `N2` (rollback), preservación de `trusted_last_comments_file` (test de feedback), loop de 6 superficies y retiro de `state:waiting-human`. Observación advisory para MS4/PDR: idempotencia de PR tras `READY_FOR_REVIEW` (el push propio cambia `head_before`). `ADR-010` permanece `en implementación` (pendientes MS3–MS4).
 - **2026-12-08 — `Revisor Técnico`**: certificación `## 3.3` de **MS3** tras `APROBADO para merge` del `git diff --cached` (`3` archivos; `832/832`, `43/43`, `39/39`, `38/38`, `3` paquetes; `worktree == index`; `0` untracked). Verificados `process_repo` (seen_items local por repo, orden 6 superficies), `A1` (fallos list/intra-superficie aislados + contención `set -e`), `A2` (doble marcador de turno; `IDEMPOTENT-SKIP` sin segundo push/comentario/agente), `M1`/`M2` (resumen por repo; README con `T7`/`#36` intactos). Observaciones no bloqueantes: resumen `[REPO ...]` omitido si falla el primer `list`; `errexit` desactivado dentro de `process_repo`. `ADR-010` permanece `en implementación` (pendiente MS4).
+- **2026-12-08 — `Revisor Técnico`**: **MS4 bloqueado** por un defecto real descubierto en la validación en caliente (`gh pr list --jq '.[0] | …'` → `null\x1f` ante lista vacía → `git fetch pull/null/head`); conforme a `I2` no se fabricó éxito ni se selló. `MS5` (fix + cierre) emitido.
+- **2026-12-08 — `Revisor Técnico`**: certificación `## 3.4` de **MS5** tras `APROBADO para merge` del `git diff --cached` (`2` archivos; `840/840`, `43/43`, `39/39`, `38/38`, `3` paquetes; `worktree == index`; `0` untracked). Verificados el fix (`.[0] // empty` en `:2274`/`:1916`/`:2435`, normalización `null`/vacío antes de ramificar → `elif`/`else`, malformado → fail-closed sin `git fetch`) y los tests `null\x1f`/malformado. Validación real en caliente auditada: Issue #4 → PR #5 (`a4f6cbb` → ajuste `3af3262` con ambos marcadores → squash `fb46111`; `state:approved` sin `state:waiting-human`), Issue #4 CLOSED; tick multi-repo con `skills-agents` intacto; transitorios (`rc=137`, `rc=1`) resueltos sin fabricar. **`ADR-010` sellado `implementado`.**

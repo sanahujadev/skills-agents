@@ -4001,6 +4001,50 @@ if [[ "$(wc -l <"$MOCK_GH_DIR/engineer_runs.log")" -ne "$agent_before" ]]; then
 fi
 unset MOCK_ENG_VERDICT MOCK_ENG_FILE
 
+# ==========================================================================
+# PDR-010 MS5 — existing-PR lookup null/malformed regression
+# ==========================================================================
+
+# GIVEN gh pr list returns the real empty-list shape "null\x1f"
+# WHEN the architect Issue flow resolves an existing PR
+# THEN it normalizes to "no PR", checks out the default branch and proceeds (rc=0)
+# WHY the MS4 hot run hit `git fetch pull/null/head` on this exact payload (A1)
+prepare_case "ms5_arch_null_pr"
+set_arch_issue 60 "run:arquitecto"
+printf '%s' 'Null title' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'Null body' >"$MOCK_GH_DIR/issue_body.txt"
+printf 'null\x1f' >"$MOCK_GH_DIR/arch_pr.txt"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: WAITING_HUMAN"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms5 arch null pr rc" 0
+assert_path_contains "ms5 arch null pr waiting" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:waiting-human"
+assert_path_not_contains "ms5 arch null pr no block" "$MOCK_GH_DIR/issue_last_comment_body" "pull/null"
+assert_bare_ref_absent "ms5 arch null pr no branch" "refs/heads/arch/issue-60"
+unset MOCK_ENG_VERDICT
+
+# GIVEN gh pr list returns a malformed non-numeric PR number
+# WHEN the architect Issue flow parses it
+# THEN it fails closed without invoking git fetch or the agent
+# WHY A1 requires malformed existing-PR payloads to fail closed
+prepare_case "ms5_arch_malformed_pr"
+set_arch_issue 61 "run:arquitecto"
+printf '%s' 'Malformed title' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'Malformed body' >"$MOCK_GH_DIR/issue_body.txt"
+printf 'abc\x1fdeadbeef' >"$MOCK_GH_DIR/arch_pr.txt"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_ENG_VERDICT="VERDICT: WAITING_HUMAN"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "ms5 arch malformed pr rc" 0
+assert_path_contains "ms5 arch malformed pr blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_path_contains "ms5 arch malformed pr reason" "$MOCK_GH_DIR/issue_last_comment_body" "PR existente malformado"
+assert_path_missing "ms5 arch malformed pr no agent" "$MOCK_GH_DIR/engineer_runs.log"
+unset MOCK_ENG_VERDICT
+
+# NOTE (M2): the primary empty-list path is already covered by ms2_arch_issue_waiting
+# (empty arch_pr.txt -> jq // empty -> existing_pr="" -> checkout from default), and the
+# .[0].number // empty fallbacks are covered by the existing create-PR tests.
+
 # __MS3PART2__
 
 # --- Result summary --------------------------------------------------------
