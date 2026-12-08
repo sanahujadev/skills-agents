@@ -108,7 +108,7 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
 - **n8n, VPS externos o LLMs dentro de GitHub Actions:** descartados por costo y complejidad operativa frente a la ejecución local desatendida.
 - **Dependencia de Jules (Plan A):** deprecado tras `ADR-008` `M4` (solo lectura `2026-11-11`, apagado `2026-12-31`, reportado por el autor).
 - **Almacenar estado en email o bases de datos externas:** GitHub es la única fuente de verdad del plano de coordinación.
-- **Identidad bot separada y branch protection con `APPROVE` obligatorio desde el día uno:** diferidos a la fase evolutiva (`Sprint 011`).
+- **Identidad bot separada y branch protection con `APPROVE` obligatorio desde el día uno:** diferidos a la fase evolutiva (ver roadmap vivo [`docs/roadmap.md`](../../roadmap.md)).
 - **Colaboración multi-usuario y plataformas no Linux:** fuera de alcance, consistente con la postura *personal-first* y Linux-only de `skills-agents`.
 
 ---
@@ -122,7 +122,8 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
 | **`008`** | `docs/sprints/008-workflow-remoto/008/` | **Contrato remoto + spike mínimo:** definir en PDR técnico el contrato exacto de labels (`run:*`/`state:*`), aislamiento local, frontera de confianza y validar **una sola transición desatendida** (`@Revisor Técnico` auditando un PR en un repo *opt-in*) más la verificación empírica `M4` de cuota Google AI Pro / Jules. | `implementado` (`ADR-008`, `bdbeb09`) |
 | **`009`** | `docs/sprints/008-workflow-remoto/009/` | **Loop completo de mini-sprints (`run:ingeniero` primario + certificación de ADR):** 1 Issue por `MSx`, auditoría remota de orden (`run:revisor` en Issue), ejecución local desatendida `run:ingeniero` en clon aislado (rama + PR con evidencia determinista y presupuesto ≤ 2 corridas), certificación controlada de `ADR-<NNN>` (`## 3.X`) con `head_sha` verificado para `Squash & Merge`, más endurecimientos del ejecutor headless (`opencode`). | `implementado` (`ADR-009`, `b2de35e`) |
 | **`010`** | `docs/sprints/008-workflow-remoto/010/` | **Iteración remota de PDR/ADR (Issue + PR) y multi-repo *opt-in*:** `@Arquitecto` abriendo/actualizando PRs en `docs/sprints/`, auditoría remota de PDR/ADR por `@Revisor Técnico` y soporte a múltiples repositorios habilitados. | `implementado` (`ADR-010`, `0f6ce52`) |
-| **`011`** | `docs/sprints/008-workflow-remoto/011/` | **Automatización local (`systemd --user` timers), notificaciones ligeras e identidad evolutiva (opcional):** disparo periódico desatendido en Linux, aviso al móvil al finalizar turnos locales (sin estado fuera de GitHub) y, si aporta valor real, identidad bot separada para notificaciones nativas y `APPROVE` formal. | `opcional / pendiente de decisión` |
+
+> **Sprints futuros / ideas no aprobadas:** `Sprint 011` (automatización local, notificaciones, identidad bot) y demás propuestas diferidas viven en el **roadmap vivo** [`docs/roadmap.md`](../../roadmap.md) (no normativo). La iniciativa `008-workflow-remoto` queda cerrada en `008`–`010`.
 
 ---
 
@@ -157,7 +158,7 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
 - [x] **Validación empírica de cuota Google AI Pro / Jules (`M4`):** resuelta en `ADR-008` `§3.3.3` (100 tareas/día, 15 concurrentes, ventana móvil 24 h; cierre anunciado de Jules solo lectura `2026-11-11` / apagado `2026-12-31` reportado por el autor). Decisión: **Plan B (`run:ingeniero`) primario**, Plan A (Jules) deprecado.
 - [x] **Ejecución desatendida y política de errores/timeouts:** resuelta en `ADR-008` (`opencode` headless restringido con `env -u`, `timeout`, `stdin`, fail-closed a `state:blocked`). Queda como mejora para `Sprint 009` endurecer la tasa de `VERDICT:` válido tras el fallo transitorio de la corrida 1.
 - [x] **Presupuesto de contexto al leer hilos de GitHub:** resuelto en `ADR-008` mediante ventana acotada de últimos comentarios relevantes y truncado seguro de diffs por líneas (detalles de parámetros en los PDR técnicos).
-- [ ] **Aviso ligero al móvil en v1:** definir si conviene incorporar un aviso mínimo sin estado desde `Sprint 009` o mantenerlo en `Sprint 011`.
+- [x] **Aviso ligero al móvil:** diferido al roadmap vivo (`docs/roadmap.md` `R-001`); no bloquea el cierre de la iniciativa.
 
 ---
 
@@ -171,4 +172,4 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
 - **2026-12-07 — v4.1 (`Arquitecto`)**: integración de observaciones `I1`, `I2` y `M1` de `.minisprints/pdr-009-review.md`: reformulación de `RF-09` (el sistema `poller.sh` valida y publica el commit del ADR en nombre de `@Revisor Técnico`, sin dar `push` al agente), alineación del techo máximo de 2 corridas (`RF-07`) con `PDR-009` `v1` (`1..2`), y purga de nombres de claves técnicas en `§8`.
 - **2026-12-07 — v4.1 (`Revisor Técnico` + `Arquitecto`)**: `Aprobado limpio` (`.minisprints/pdr-009-review.md`, Re-auditoría); ajuste editorial `M-a` aplicado en `§6` y `RF-02`.
 - **2026-12-07 — v4.2 (`Arquitecto`)**: actualización post-cierre de `ADR-009` (`implementado`, `b2de35e`, `638/638` tests y validación real completa Issue → PR → certificación `ADR` → `Squash & Merge`): Sprint `009` marcado `implementado`, criterios `§6` tildados y Sprint `010` pasado a `en planificación`.
-- **2026-12-08 — v4.3 (`Arquitecto`)**: actualización post-cierre de `ADR-010` (`implementado`, `0f6ce52`, `840/840` tests y validación real completa `run:arquitecto` + multi-repo *opt-in*): Sprint `010` marcado `implementado`, los `6/6` criterios de éxito de `§6` completados, y `Sprint 011` (timers `systemd --user`, notificaciones e identidad bot) dejado pendiente de decisión de alcance.
+- **2026-12-08 — v4.3 (`Arquitecto`)**: actualización post-cierre de `ADR-010` (`implementado`, `0f6ce52`, `840/840` tests y validación real completa `run:arquitecto` + multi-repo *opt-in*): Sprint `010` marcado `implementado`, los `6/6` criterios de éxito de `§6` completados, y `Sprint 011` movido al roadmap vivo [`docs/roadmap.md`](../../roadmap.md) (no aprobado) por decisión de producto. Iniciativa `008-workflow-remoto` cerrada operativamente.
