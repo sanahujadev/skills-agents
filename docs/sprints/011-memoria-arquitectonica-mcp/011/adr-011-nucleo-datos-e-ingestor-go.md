@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-011 |
 | **Título** | Núcleo de Datos, 3 Capas e Ingestor Determinista (`memory/` en Go + SQLite FTS5) |
-| **Estado** | `en implementación — MS1–MS3 registrados; pendiente MS4` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-12-09 |
 | **PDR de origen** | [`pdr-011-nucleo-datos-e-ingestor-go.md`](pdr-011-nucleo-datos-e-ingestor-go.md), aprobado tras auditoría `v0` e integración `v1` (`C1`–`C6`, `M1`–`M7`) |
 | **Decisiones relacionadas** | [`../pdr-memoria-arquitectonica-mcp.md`](../pdr-memoria-arquitectonica-mcp.md) (`v2`, `aprobado limpio`) |
@@ -92,6 +92,24 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 
 **Estado tras MS3:** servicios de consulta y CLI certificados; pendiente `MS4`. `ADR-011` permanece `en implementación`.
 
+### 3.4. MS4 — `memory/README.md` + validación real sobre `skills-agents` y cierre (2026-12-09)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el `git diff --cached` de MS4 (`1` archivo: `memory/README.md`) + evidencia de la validación real. **Sellado final de `ADR-011`.**
+
+**3.4.1 Construido:**
+
+- `memory/README.md` (inglés profesional, único archivo versionado): frontera de ownership (opt-in, no-skill, fuera de `install.sh`/5 suites/`T7`/`#36`/poller), modelo de 3 capas + matriz de roles (`--role` obligatorio, `engineer` rechazado), build `CGO_ENABLED=0`, DB/flags (`--db`/`SKILLS_MEMORY_DB`, `--role`/`SKILLS_MEMORY_ROLE`, `--json`, flags antes/después del subcomando), ejemplos de todos los subcomandos (`remember --applies-to` solo L2, L3 vía `link`, `repo remove` no destructivo), exit codes y roadmap (`Sprint 012` MCP / `Sprint 013` skills).
+
+**3.4.2 Validación real (auditada):**
+
+- `skills-agents` con DB temporal `/tmp/skills-memory-ms4.db` (`M4`): `repo add "$(pwd)"` (slug `sanahujadev/skills-agents`, ruta absoluta `M1`); `ingest --max-commits 1000` → `51` commits, `223` files, `22` docs, `Incomplete=false`, `HeadSHA=6c88bf1…`; re-ingesta `CommitsProcessed=0` (`M2`); nodo `file:${SLUG}:remote/poller.sh` existe antes de `remember` (`A2`).
+- Escritura por rol: `reviewer` invariant con `--applies-to` (L2) y `architect` contract (L3) → `exit 0`; guardrails `engineer recall`, `reviewer` en L3, sin `--role`, `human status` sobre L1 → los cuatro `exit 2`.
+- Proyecciones reales: `reviewer impact/context-pack remote/poller.sh` → `9` commits + `10` docs + “Invariantes de Capa 2” (`I2`); `architect impact/context-pack` → `target=null`, L1/L2 vacíos, L3-only con `0` fugas (`M2`); `recall GH_TOKEN` halla el invariante; `architect roadmap` `exit 0`.
+- DB real `~/.local/share/skills-agents-memory/memory.db` ausente antes/después (`M3`); `/tmp/skills-memory*` eliminados; `README.md` raíz/`T7`/`#36` intactos (`M4`).
+- No regresión: `CGO_ENABLED=0 go test ./...` + `go vet`; 5 suites Bash (`3`/`43/43`/`39/39`/`38/38`/`840/840`) desde raíz y `/tmp`.
+
+**Estado tras MS4:** subpaquete `memory/`, ingestor, query/CLI y documentación certificados; validación real completa sobre `skills-agents`; **`ADR-011` sellado `implementado`**.
+
 ---
 
 ## 4. Motivo y alternativas descartadas
@@ -119,7 +137,7 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 
 | Módulo | Tipo de cambio |
 |---|---|
-| `memory/` | Implementado (`MS1`–`MS3`; pendiente `MS4`) — `go.mod`, `internal/domain`, `internal/store`, `internal/ingest`, `internal/query`, `cmd/skills-memory`; pendiente `memory/README.md` y validación real |
+| `memory/` | Implementado (`MS1`–`MS4`) — `go.mod`, `internal/domain`, `internal/store`, `internal/ingest`, `internal/query`, `cmd/skills-memory`, `README.md` |
 
 ---
 
@@ -128,7 +146,7 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 - [x] `MS1`: scaffolding `memory/`, `modernc.org/sqlite` + FTS5 verificados (`CGO_ENABLED=0`), `internal/domain` (matriz de roles `C5`/`C6`/`M6`) e `internal/store` (`001_init.sql`, CRUD, `repo remove` no destructivo `C6`, FTS5) en verde.
 - [x] `MS2`: `internal/ingest` (incremental `C1`, rebase `C2`, drift por ancestría `C3`, renames/deletes `--name-status -M` `C4`, parser `docs/sprints/`) verificado en verde.
 - [x] `MS3`: `internal/query` (`recall`, `impact`, `context-pack`, `roadmap` con proyecciones por rol) y CLI `cmd/skills-memory` verificados en verde.
-- [ ] `MS4`: validación real sobre `skills-agents` con DB temporal (`M4`), `memory/README.md`, y `0` regresiones en las 5 suites Bash.
+- [x] `MS4`: validación real sobre `skills-agents` con DB temporal (`M4`), `memory/README.md`, y `0` regresiones en las 5 suites Bash.
 
 ---
 
@@ -139,13 +157,13 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 | MS1 | Scaffolding `memory/`, `internal/domain` (roles/capas) e `internal/store` (SQLite FTS5 + `repos`) + tests Go | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
 | MS2 | `internal/ingest` (Git incremental + `docs/sprints/` + drift por ancestría `C1`–`C4`) + tests sociables | Implementado; auditado `APROBADO para merge`; registrado en `## 3.2` |
 | MS3 | `internal/query` (proyecciones por rol) + CLI `cmd/skills-memory` + tests E2E | Implementado; auditado `APROBADO para merge`; registrado en `## 3.3` |
-| MS4 | Validación real sobre `skills-agents` (DB temporal) + `memory/README.md` + cierre | Pendiente de implementación y registro |
+| MS4 | Validación real sobre `skills-agents` (DB temporal) + `memory/README.md` + cierre | Implementado; auditado `APROBADO para merge`; registrado en `## 3.4`; `ADR-011` sellado `implementado` |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-*(Pendiente de certificación incremental por `@Revisor Técnico` en `MS4`.)*
+*(Todos los mini-sprints (`MS1`–`MS4`) certificados por `@Revisor Técnico`.)*
 
 **MS1 (registrado):**
 
@@ -158,6 +176,10 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 **MS3 (registrado):**
 
 - `memory/internal/query`: `Recall`/`Impact`/`ContextPack`/`Roadmap` con proyecciones estrictas (`architect` solo L3 sin fuga `M2`; `reviewer`/`human` L1–L3 + bloque “Invariantes de Capa 2” `I2`) y resolución `id`/`file`/`repo`. `memory/cmd/skills-memory`: CLI completa con `--db`/`--role`/`--json` en cualquier posición (`A3`), `--role` obligatorio salvo `ingest` (`C5`), `edgeLayerFor` para `supersedes` (`A2`), `remember` (`M3`), exit codes (`M4`). `store`: `UpdateNodeStatusAs` id-based (`A1`) + `ListNodesByFilter`/`ListEdgesByTarget`/`ListEdgesBySource`. `ingest`: `IsGitRepo`/`RepoRemoteURL` exportados. Tests de proyección + E2E del binario estático.
+
+**MS4 (registrado):**
+
+- `memory/README.md`: documentación de ownership (opt-in/no-skill, fuera de `install.sh`/suites/`T7`/`#36`), 3 capas + matriz de roles, build `CGO_ENABLED=0`, DB/flags, CLI, exit codes y roadmap (`Sprint 012`/`013`). Validación real sobre `skills-agents` (DB temporal): ingesta `51` commits (`Incomplete=false`, idempotente), `reviewer` L1+L2 (“Invariantes de Capa 2”)+L3 vs `architect` L3-only sin fuga, guardrails `exit 2`, DB real intacta, Go+5 suites verdes. **`ADR-011` sellado `implementado`.**
 
 ---
 
@@ -175,3 +197,4 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 - **2026-12-09 — `Revisor Técnico`**: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`7` archivos, todos bajo `memory/`; `CGO_ENABLED=0 go test ./...` + `go vet` OK; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked). Verificados `A1` (store estructural vs matriz de rol en `*As`; ingestor escribe L1), `A2` (`RemoveRepo` preserva `applies_to`, no pisa `superseded`), `M1`–`M4` y `C5`/`C6`/`M6`. Advisory no bloqueante: test de sync FTS5 en update/upsert; menores (`repo add/remove` trusted L1, split de migraciones, `last_ingested_sha` en re-add). `ADR-011` permanece `en implementación` (pendientes MS2–MS4).
 - **2026-12-09 — `Revisor Técnico`**: certificación `## 3.2` de **MS2** tras `APROBADO para merge` del `git diff --cached` (`6` archivos, todos bajo `memory/`; `CGO_ENABLED=0 go test ./...` + `go vet` OK; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked). Verificados `A1` (solo PDR numerados, exclusión documentada), `A2` (docs desde HEAD), `A3` (repo-vacío vs no-repo), `A4` (two-phase + `-z` rename validado con `git mv` real), `C1`–`C4`, `I3`, `M4`/`M5`; advisory MS1 cerrado (`TestFTS5SyncOnUpdate`, `AddRepo` preserva cursor). Observaciones no bloqueantes: rename conserva `applies_to` viejo; placeholder superador con `source="git:"`; `FilesTouched` cuenta entries; atomicidad eventual-consistente y coste `merge-base` aceptados. `ADR-011` permanece `en implementación` (pendientes MS3–MS4).
 - **2026-12-09 — `Revisor Técnico`**: certificación `## 3.3` de **MS3** tras `APROBADO para merge` del `git diff --cached` (`7` archivos, todos bajo `memory/`; `CGO_ENABLED=0 go build/test/vet` OK, binario `9.8 MB`; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked). Verificados `A1` (`UpdateNodeStatusAs` id-based sin colisión; Capa 1 inmutable), `A2` (capa por endpoints en `supersedes`), `A3` (`--db/--role/--json` antes/después), `C5` (rol obligatorio), `I2`/`I5`/`C6`/`M6`, `M1`–`M5`; proyección `architect` sin fuga L1/L2 (`M2`). Observaciones no bloqueantes: `remember --applies-to` solo L2; `relatedDocs` sobre-incluye; `layer1`/`layer2` vacíos en JSON architect; `layer3Context` global cross-repo. `ADR-011` permanece `en implementación` (pendiente MS4).
+- **2026-12-09 — `Revisor Técnico`**: certificación `## 3.4` de **MS4** tras `APROBADO para merge` del `git diff --cached` (`1` archivo versionado: `memory/README.md`; validación real sobre `skills-agents` con DB temporal: ingesta `51` commits/`223` files/`22` docs `Incomplete=false` e idempotente; `reviewer` L1+L2+“Invariantes de Capa 2”+L3 vs `architect` L3-only sin fuga; guardrails `exit 2`; DB real intacta; Go+5 suites `3`/`43/43`/`39/39`/`38/38`/`840/840` verdes). **`ADR-011` sellado `implementado`.**
