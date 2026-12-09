@@ -1,9 +1,9 @@
 # PDR Funcional — Memoria Arquitectónica Relacional con MCP (`memory/`)
 
 > **Tipo de documento:** PDR Funcional / Producto (vivo, iterativo, no técnico)
-> **Estado:** `en iteración` (`v1` — levantamiento inicial tras sesión *grill-me*; pendiente auditoría de `@Revisor Técnico`)
+> **Estado:** `aprobado limpio` (`v2` — auditado por `@Revisor Técnico` en `.minisprints/pdr-011-review.md`, `I1`–`I5` y `M1`/`M3` cerrados)
 > **Fecha de creación:** 2026-12-08
-> **Última actualización:** 2026-12-08
+> **Última actualización:** 2026-12-09
 > **Cliente / Product Owner:** `zitrojj` (`sanahujadev` en GitHub)
 > **Facilitador:** `Arquitecto`
 
@@ -55,17 +55,20 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
 - **[RF-02] Separación de capas de conocimiento:**
   1. **Capa 1 — Grafo duro (Ingestor determinista, sin IA):** aristas objetivas ingeridas desde Git y `docs/sprints/` (commits ↔ archivos tocados ↔ `ADR-NNN`/`PDR-NNN`, relaciones `implements` y `supersedes`). Cero juicio subjetivo.
   2. **Capa 2 — Capa granular de código y operación:** invariantes blandos por archivo/módulo, gotchas de OS/toolchain, recetas/runbooks de debugging, incidentes/postmortems y contradicciones detectadas.
-  3. **Capa 3 — Capa macro / conceptual:** contratos cross-repo (`dashboard ↔ web ↔ api`), topología/arquitectura de infraestructura, problemas y soluciones de alto nivel, glosario/lenguaje ubicuo, *dead-ends* de diseño e ideas diferidas (roadmap no aprobado con disparador).
-- **[RF-03] Proyecciones obligatorias de lectura y escritura por rol:**
-  - **Ingestor (script/comando determinista):** lee Git/`docs/sprints/` y escribe **solo Capa 1** (en cada merge/commit o bajo demanda).
+  3. **Capa 3 — Capa macro / conceptual:** contratos y aristas cross-repo (`dashboard ↔ web ↔ api`, `I4`), topología/arquitectura de infraestructura, problemas y soluciones de alto nivel, glosario/lenguaje ubicuo, *dead-ends* de diseño e ideas diferidas (roadmap no aprobado con disparador, `R-001`…).
+- **[RF-03] Proyecciones obligatorias de lectura/escritura y enforcement server-side por rol (`I1`, `I2`, `I5`, `M1`):**
+  - **Enforcement server-side (`I1`):** el rol **no** es un parámetro libre del LLM/cliente; se fija server-side en la configuración de invocación de cada agente (p. ej. perfil `architect` vs `reviewer`). El servidor rechaza roles desconocidos y rechaza explícitamente el rol `engineer`. Asimismo, el sandbox de `run:ingeniero` (`env -i`, `AGENT_HOME` efímero) **no expone** el MCP de memoria.
+  - **Ingestor (script/comando determinista):** lee Git/`docs/sprints/` de los repositorios registrados (`I4`) y escribe **solo Capa 1** (y transiciones automáticas a `needs_review` por señal de drift, `I3`).
   - **`@Arquitecto` (`arquitecto-sprint`):**
     - **Lee:** **exclusivamente Capa 3** (nunca recibe listas crudas de archivos/commits de Capa 1 ni micro-gotchas de línea de código).
-    - **Escribe:** **solo en gates de cierre/aprobación o descarte de PDR** — únicamente hechos y aristas de **Capa 3**.
+    - **Escribe:** **solo en gates de decisión** (aprobación, descarte o diferimiento de PDR/roadmap, `M1`) — únicamente hechos y aristas cross-repo de **Capa 3**.
   - **`@Revisor Técnico` (`arquitecto-revisor`):**
-    - **Lee:** **Capas 1 + 2 + 3** (conecta código real con arquitectura e infraestructura; al auditar órdenes `MSx`, inyecta los invariantes relevantes de Capa 2 en los ajustes hacia `@Ingeniero`).
+    - **Lee:** **Capas 1 + 2 + 3** (conecta código real con arquitectura e infraestructura).
+    - **Inyección garantizada hacia `@Ingeniero` (`I2`):** al auditar **toda** orden `MSx` (tanto en `GO con ajustes` como en **`GO` limpio**), `@Revisor Técnico` ejecuta `impact`/`context_pack` sobre los `ALLOWED_PATHS` e incluye un bloque obligatorio **“Invariantes de Capa 2”** (contexto no decisional) para que `@Ingeniero` nunca toque un archivo transversal sin ver sus invariantes.
     - **Escribe:** **solo al emitir `APROBADO para merge` (cierre de `MSx`) o al confirmar un bloqueo/incidente real** — únicamente hechos de **Capa 2**, contradicciones y marcado de hechos previos como `needs_review` / `superseded`.
+    - **Auditoría de PRs de documentación (`I5`):** al auditar PRs de PDR/ADR del arquitecto, `@Revisor Técnico` lee Capas 1–3 pero **no escribe** en la base (eleva sugerencias al arquitecto, quien consolida Capa 3 en el gate de cierre del PDR).
   - **`@Ingeniero` (`ingeniero-sprint`):** **nunca lee ni escribe** en `memory/` (ejecutor puro; si descubre un gotcha lo incluye en su reporte y `@Revisor Técnico` decide si se persiste).
-  - **Humano (`zitrojj`):** lectura total (Capas 1 + 2 + 3) y autoridad final para curar, corregir, marcar vigente o eliminar cualquier nodo o arista.
+  - **Humano (`zitrojj`):** lectura total (Capas 1 + 2 + 3) y autoridad final para curar, corregir, re-verificar o eliminar cualquier nodo o arista.
 
 ### 3.3 Capacidades Clave y Contrato MCP Acotado
 
@@ -75,14 +78,15 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
   - Ejemplo para `@Arquitecto` sobre `api`: contratos cross-repo con `dashboard`/`web`, arquitectura de infra, glosario, *dead-ends* e ideas diferidas (solo Capa 3).
 - **[RF-05] Superficie MCP mínima y tipada:**
   - Operaciones acotadas y tipadas (sin dumps de texto libre): registrar hecho tipado (`remember`), enlazar entidades (`link`), búsqueda textual con FTS (`recall`), análisis de impacto (`impact`), paquete de contexto por rol (`context_pack`), consulta de ideas diferidas (`roadmap`) e ingesta determinista (`ingest`).
-- **[RF-06] Procedencia y frescura obligatorias:**
-  - Todo hecho blando requiere procedencia explícita (`source`) y estado (`active`, `needs_review`, `superseded`). Los hechos `needs_review` se muestran marcados como contexto potencialmente obsoleto que debe verificarse antes de asumirlo como verdad.
+- **[RF-06] Procedencia, frescura y señal funcional de drift (`I3`):**
+  - Todo hecho blando requiere procedencia explícita (`source`) y estado (`active`, `needs_review`, `superseded`).
+  - **Señal de drift (`I3`):** cuando la ingesta de Capa 1 detecta que cambió el historial Git de un archivo enlazado desde la última verificación de un hecho de Capa 2, o que un `ADR` referenciado pasó a `superado`, los hechos `active` asociados pasan automáticamente a `needs_review`. Los hechos `needs_review` se presentan explícitamente como contexto potencialmente obsoleto que debe verificarse antes de asumirlo como verdad.
 
 ### 3.4 Frontera de Monorepo, Aislamiento y Degradación Elegante
 
-- **[RF-07] Subpaquete aislado y *opt-in* (`memory/`) dentro de `skills-agents`:**
-  - Vive bajo `memory/` con su propio toolchain, build, migraciones, tests y documentación (binario estático en Go + SQLite embebido + MCP stdio; sin Docker, sin `node_modules` y sin daemons).
-  - La base SQLite local vive centralizada bajo `${XDG_DATA_HOME:-$HOME/.local/share}/skills-agents-memory/` y atiende a múltiples repositorios registrados por ruta local.
+- **[RF-07] Subpaquete aislado y *opt-in* (`memory/`) con registro de repositorios (`I4`, `M3`):**
+  - Vive bajo `memory/` con su propio toolchain, build, migraciones, tests y `README.md` (binario estático en Go + SQLite embebido + MCP stdio; sin Docker, sin `node_modules` y sin daemons). `memory/` **no** es una skill (queda fuera de `install.sh`, del catálogo de `validate_skills.sh` y de los chequeos `bash -n`).
+  - Mantiene un **registro explícito de repositorios *opt-in*** (slug + ruta local) en la base SQLite centralizada bajo `${XDG_DATA_HOME:-$HOME/.local/share}/skills-agents-memory/`, sobre el cual corre la ingesta de Capa 1 y se anclan las aristas cross-repo de Capa 3 (`I4`).
 - **[RF-08] Cero contaminación sobre `install.sh`, `skills/` y `remote/`:**
   - `install.sh` base permanece 100% Bash puro sin dependencias nuevas; la instalación del binario/MCP es *opt-in* aparte.
   - Las skills consumen exclusivamente el contrato MCP (cero acoplamiento a código de `memory/`) y **degradan elegantemente** (no-op / operación normal sin bloqueo) cuando el MCP no está instalado o disponible.
@@ -94,7 +98,7 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
 
 - **Reemplazar `PDR`/`ADR`, Git o `AGENTS.md`:** la base es un índice relacional y capa blanda, nunca una segunda fuente de verdad.
 - **Dump libre de diarios de sesión o transcripciones completas:** descartado explícitamente para no repetir el problema de ruido de Engram.
-- **Embeddings / búsqueda vectorial en el MVP:** diferidos a etapa evolutiva (`Sprint 015`); el grafo tipado + búsqueda textual FTS5 cubre el 95% de los casos con latencia local instantánea y cero modelos externos.
+- **Embeddings / búsqueda vectorial en el MVP:** diferidos a etapa evolutiva (`Sprint 014`); el grafo tipado + búsqueda textual FTS5 cubre el 95% de los casos con latencia local instantánea y cero modelos externos.
 - **Docker, servidores HTTP multi-usuario, sincronización cloud o soporte no-Linux:** fuera de alcance (postura *personal-first* en Linux / Fedora).
 - **Lectura o escritura directa desde `@Ingeniero`:** descartado para preservar pureza de rol y disciplina de escritura.
 
@@ -102,14 +106,14 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
 
 ## 5. Mapa de Sprints Planificados
 
-> Convención de carpetas vigente en esta iniciativa: `docs/sprints/012-memoria-arquitectonica-mcp/<NNN>/` (numeración global continuando tras `Sprint 010` implementado y `Sprint 011` diferido en `008-workflow-remoto`).
+> Convención de carpetas vigente en esta iniciativa: `docs/sprints/011-memoria-arquitectonica-mcp/<NNN>/`. Numeración global única: el `011` de `008-workflow-remoto` quedó diferido como roadmap no materializado (`R-001`), por lo que esta iniciativa ocupa los sprints `011`–`014`.
 
 | Sprint | Ruta normativa | Objetivo funcional | Estado |
 |---|---|---|---|
-| **`012`** | `docs/sprints/012-memoria-arquitectonica-mcp/012/` | **Núcleo de datos, 3 capas e Ingestor determinista (`memory/` en Go + SQLite FTS5):** modelo tipado de nodos/aristas con procedencia y vigencia, ingestión automática de Git + `docs/sprints/` (Capa 1) y comandos CLI `ingest`, `remember`, `link`, `recall`, `impact`, `context-pack` y `roadmap` con proyecciones por rol. | `planificado` |
-| **`013`** | `docs/sprints/012-memoria-arquitectonica-mcp/013/` | **Servidor MCP stdio y curación humana:** exponer el contrato MCP acotado sobre el núcleo de `012` con validación estricta de rol (`architect` / `reviewer` / `human`), gestión de ciclo de vida (`needs_review`/`superseded`) y configuración *opt-in* en clientes locales (`opencode` / Antigravity). | `pendiente` |
-| **`014`** | `docs/sprints/012-memoria-arquitectonica-mcp/014/` | **Integración con la tríada (`arquitecto-sprint` / `arquitecto-revisor`) y validación cross-repo:** incorporar el contrato MCP con degradación elegante en ambas skills, validar el flujo real sobre `skills-agents` + repos del autor (`dashboard`/`web`/`api`) y documentar frontera de ownership. | `pendiente` |
-| **`015`** | `docs/sprints/012-memoria-arquitectonica-mcp/015/` | **Búsqueda semántica opcional y auditoría de vigencia (evolutivo / opcional):** embeddings locales como palanca sobre FTS5 solo si el volumen de hechos lo justifica, más flujo asistido de revisión de hechos `needs_review`. | `opcional` |
+| **`011`** | `docs/sprints/011-memoria-arquitectonica-mcp/011/` | **Núcleo de datos, 3 capas e Ingestor determinista (`memory/` en Go + SQLite FTS5):** modelo tipado de nodos/aristas con procedencia y vigencia, ingestión automática de Git + `docs/sprints/` (Capa 1) y comandos CLI `ingest`, `remember`, `link`, `recall`, `impact`, `context-pack` y `roadmap` con proyecciones por rol. | `planificado` |
+| **`012`** | `docs/sprints/011-memoria-arquitectonica-mcp/012/` | **Servidor MCP stdio y curación humana:** exponer el contrato MCP acotado sobre el núcleo de `011` con validación estricta de rol (`architect` / `reviewer` / `human`), gestión de ciclo de vida (`needs_review`/`superseded`) y configuración *opt-in* en clientes locales (`opencode` / Antigravity). | `pendiente` |
+| **`013`** | `docs/sprints/011-memoria-arquitectonica-mcp/013/` | **Integración con la tríada (`arquitecto-sprint` / `arquitecto-revisor`) y validación cross-repo:** incorporar el contrato MCP con degradación elegante en ambas skills, validar el flujo real sobre `skills-agents` + repos del autor (`dashboard`/`web`/`api`) y documentar frontera de ownership. | `pendiente` |
+| **`014`** | `docs/sprints/011-memoria-arquitectonica-mcp/014/` | **Búsqueda semántica opcional y auditoría de vigencia (evolutivo / opcional):** embeddings locales como palanca sobre FTS5 solo si el volumen de hechos lo justifica, más flujo asistido de revisión de hechos `needs_review`. | `opcional` |
 
 ---
 
@@ -130,16 +134,16 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
   - **Fricción de curación de Capa 2/3:** si registrar un invariante o contrato cross-repo toma demasiados pasos, se deja de usar.
   - **Obsolescencia silenciosa:** hechos blandos desactualizados que nadie marca como `needs_review` generan confianza falsa.
   - **Contaminación de `skills-agents`:** riesgo de que el segundo toolchain (Go) filtre dependencias o rompa contratos del instalador Bash.
-- **Kill Criterion (medible):** la iniciativa se detiene o simplifica drásticamente si, tras **3 semanas de uso real** después de `Sprint 014`:
+- **Kill Criterion (medible):** la iniciativa se detiene o simplifica drásticamente si, tras **3 semanas de uso real** después de `Sprint 013`:
   - Menos del **30%** de los diseños de PDR o auditorías de PR consultan `impact`/`context_pack` de forma útil.
   - Más del **25%** de los hechos devueltos en consultas activas resultan obsoletos o ruido que obliga a ignorarlos.
   - Mantener `memory/` introduce alguna regresión o fricción en el flujo base de `install.sh` o de la tríada local.
 
 ---
 
-## 8. Preguntas Abiertas para `PDR-012` (Técnico)
+## 8. Preguntas Abiertas para `PDR-011` (Técnico)
 
-- [ ] Definir en `PDR-012` la convención exacta de identificación de repositorios en la DB (p. ej. slug `owner/repo` derivado de `remote.origin.url` con fallback a nombre de carpeta) para mantener estabilidad si un repo se mueve de ruta local.
+- [ ] Definir en `PDR-011` la convención exacta de identificación de repositorios en la DB (p. ej. slug `owner/repo` derivado de `remote.origin.url` con fallback a nombre de carpeta) para mantener estabilidad si un repo se mueve de ruta local.
 - [ ] Definir si la ingesta de Capa 1 se dispara manualmente (`memory ingest`), vía hook git local *opt-in*, o automáticamente al invocar `context_pack`/`impact` cuando el `HEAD` del repo cambió desde la última ingesta.
 - [ ] Definir el nombre definitivo del binario CLI/MCP (p. ej. `skills-memory` o `triad-memory`).
 
@@ -147,4 +151,7 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
 
 ## 9. Historial de Iteraciones
 
-- **2026-12-08 — v1 (`Arquitecto` + `zitrojj`)**: levantamiento inicial tras *grill-me*: grafo relacional en 3 capas con proyecciones estrictas por rol (`Ingestor` Capa 1, `@Revisor Técnico` Capas 1–3 / escribe Capa 2 en cierre de `MSx`, `@Arquitecto` lee/escribe solo Capa 3 en cierre de PDR, `@Ingeniero` sin acceso), monorepo aislado `memory/` en Go + SQLite FTS5 + MCP stdio sin contaminar `install.sh` ni suites previas, mapa de Sprints `012`–`015`.
+- **2026-12-08 — v1 (`Arquitecto` + `zitrojj`)**: levantamiento inicial tras *grill-me*: grafo relacional en 3 capas con proyecciones estrictas por rol (`Ingestor` Capa 1, `@Revisor Técnico` Capas 1–3 / escribe Capa 2 en cierre de `MSx`, `@Arquitecto` lee/escribe solo Capa 3 en cierre de PDR, `@Ingeniero` sin acceso), monorepo aislado `memory/` en Go + SQLite FTS5 + MCP stdio sin contaminar `install.sh` ni suites previas, mapa de Sprints `011`–`014`.
+- **2026-12-09 — v1 (`Revisor Técnico`)**: `Aprobado con condiciones` (`.minisprints/pdr-memoria-arquitectonica-mcp-review.md`): `C1` (renumeración `011`–`014`) aplicado; condiciones funcionales `I1`–`I5` y menores `M1`–`M4`.
+- **2026-12-09 — v2 (`Arquitecto`)**: integración completa de `I1` (enforcement server-side del rol + rechazo de `engineer` + sandbox sin MCP), `I2` (inyección obligatoria de “Invariantes de Capa 2” por `@Revisor Técnico` incluso en `GO` limpio), `I3` (señal funcional de drift → `needs_review`), `I4` (registro explícito de repositorios *opt-in* + aristas cross-repo en Capa 3), `I5` (revisor solo-lectura en PRs de documentación) y `M1`/`M3`. Listo para re-auditoría junto a `PDR-011` `v0`.
+- **2026-12-09 — v2 (`Revisor Técnico`)**: `Aprobado limpio` (`.minisprints/pdr-011-review.md`). Luz verde para `PDR-011` y `ADR-011`.
