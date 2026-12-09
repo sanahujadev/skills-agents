@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-011 |
 | **Título** | Núcleo de Datos, 3 Capas e Ingestor Determinista (`memory/` en Go + SQLite FTS5) |
-| **Estado** | `en implementación` |
+| **Estado** | `en implementación — MS1 registrado; pendiente MS2–MS4` |
 | **Fecha** | 2026-12-09 |
 | **PDR de origen** | [`pdr-011-nucleo-datos-e-ingestor-go.md`](pdr-011-nucleo-datos-e-ingestor-go.md), aprobado tras auditoría `v0` e integración `v1` (`C1`–`C6`, `M1`–`M7`) |
 | **Decisiones relacionadas** | [`../pdr-memoria-arquitectonica-mcp.md`](../pdr-memoria-arquitectonica-mcp.md) (`v2`, `aprobado limpio`) |
@@ -34,6 +34,26 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 
 <!-- Los registros incrementales ## 3.1 .. ## 3.4 serán anexados por @Revisor Técnico tras cada APROBADO para merge. -->
 
+### 3.1. MS1 — Scaffolding `memory/`, `internal/domain` e `internal/store` SQLite FTS5 (2026-12-09)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el `git diff --cached` de MS1 (`7` archivos, todos bajo `memory/`). Evidencia determinista del reporte de `@Ingeniero`, validada estáticamente (sin ejecutar builds ni suites).
+
+**3.1.1 Construido:**
+
+- `memory/go.mod`/`go.sum`: módulo Go `1.24.0` + `toolchain go1.24.10`, `modernc.org/sqlite v1.34.5` (pin), `CGO_ENABLED=0`.
+- `memory/internal/domain`: `Role` (+`RoleIngestor` interno, no parseable), `ParseRole` (rechaza vacío/`engineer`/desconocido), `Layer`, `NodeKind`+`LayerForKind`, `EdgeRelation`+`ValidateEdgeLayer`/`ValidateEdgeEndpoints` (`supersedes` same-layer), matriz `CanRead/CanWrite/CanTransition/CanDelete` (`human` no L1, ingestor solo L1, `M6`), `ValidateNode` (kind↔layer, `body` L1 ≤240 `M2`) y `NormalizeRepoSlug`.
+- `memory/internal/store/migrations/001_init.sql`: `repos`, `nodes` (`CHECK` `kind↔layer`, `repo_slug ... ON DELETE RESTRICT` `C6`, `source` no vacío, `status` CHECK), `edges` (`CHECK` `relation↔layer` `M1`), índices y `nodes_fts` external-content + triggers `ai/ad/au`.
+- `memory/internal/store/store.go`: `Open` (WAL + `foreign_keys` + `busy_timeout`, conn única), migraciones `//go:embed` idempotentes (`schema_migrations`), CRUD, `RemoveRepo` no destructivo (`A2`/`C6`: retiene `file` L1 detachados para preservar `applies_to`; solo `active→needs_review`), `UpsertNode`/`UpsertEdge` estructurales + variantes `*As` con matriz de rol (`A1`), `SearchFTS` con `sanitizeFTSQuery` (`M2`).
+- Tests `domain_test.go`/`store_test.go`: migración idempotente + FTS5 + proyección por capas, `CHECK`s SQLite, `RemoveRepo` soft/purge (con `applies_to` preservado y `superseded` intacto), `verified_commit` (`M4`), matriz de roles (`A1`), `supersedes` cross-layer (`M3`) y sanitización FTS.
+
+**3.1.2 Cobertura y evidencia (auditada estáticamente):**
+
+- Reporte: `CGO_ENABLED=0 go test ./...` OK (domain + store), `go vet ./...` OK; 5 suites Bash verdes (`840`/`43`/`39`/`38`/`3`); `worktree == index`; `0` untracked; `0` cambios fuera de `memory/`.
+- Verificación: `A1` (store estructural vs rol en `*As`; ingestor escribe L1, human/reviewer/architect no donde corresponde), `A2` (`applies_to` y nodos `file` preservados; `superseded` no se pisa), `M1` (`CHECK` relation↔layer), `M2` (`body` L1 + sanitización FTS), `M3` (endpoints), `M4` (`verified_commit`), `C5`/`C6`/`M6`.
+- Observaciones no bloqueantes: falta test de sync FTS5 en **update/upsert** (advisory); `repo add/remove` como operación trusted de L1 (documentar); split de migraciones por línea en blanco (endurecer); `last_ingested_sha` en re-add; `needs_review→superseded` no permitido.
+
+**Estado tras MS1:** scaffolding Go, dominio de roles y store SQLite FTS5 certificados; pendientes `MS2`–`MS4`. `ADR-011` permanece `en implementación`.
+
 ---
 
 ## 4. Motivo y alternativas descartadas
@@ -61,13 +81,13 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 
 | Módulo | Tipo de cambio |
 |---|---|
-| `memory/` | Pendiente (`MS1`–`MS4`) — módulo Go aislado (`go.mod`, `cmd/skills-memory`, `internal/domain`, `internal/store`, `internal/ingest`, `internal/query`, `memory/README.md`) |
+| `memory/` | Implementado (`MS1`; pendiente `MS2`–`MS4`) — módulo Go aislado (`go.mod`, `internal/domain`, `internal/store`); pendientes `internal/ingest`, `internal/query`, `cmd/skills-memory`, `memory/README.md` |
 
 ---
 
 ## 7. Criterio de implementación completa
 
-- [ ] `MS1`: scaffolding `memory/`, `modernc.org/sqlite` + FTS5 verificados (`CGO_ENABLED=0`), `internal/domain` (matriz de roles `C5`/`C6`/`M6`) e `internal/store` (`001_init.sql`, CRUD, `repo remove` no destructivo `C6`, FTS5) en verde.
+- [x] `MS1`: scaffolding `memory/`, `modernc.org/sqlite` + FTS5 verificados (`CGO_ENABLED=0`), `internal/domain` (matriz de roles `C5`/`C6`/`M6`) e `internal/store` (`001_init.sql`, CRUD, `repo remove` no destructivo `C6`, FTS5) en verde.
 - [ ] `MS2`: `internal/ingest` (incremental `C1`, rebase `C2`, drift por ancestría `C3`, renames/deletes `--name-status -M` `C4`, parser `docs/sprints/`) verificado en verde.
 - [ ] `MS3`: `internal/query` (`recall`, `impact`, `context-pack`, `roadmap` con proyecciones por rol) y CLI `cmd/skills-memory` verificados en verde.
 - [ ] `MS4`: validación real sobre `skills-agents` con DB temporal (`M4`), `memory/README.md`, y `0` regresiones en las 5 suites Bash.
@@ -78,7 +98,7 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
-| MS1 | Scaffolding `memory/`, `internal/domain` (roles/capas) e `internal/store` (SQLite FTS5 + `repos`) + tests Go | Pendiente de implementación y registro |
+| MS1 | Scaffolding `memory/`, `internal/domain` (roles/capas) e `internal/store` (SQLite FTS5 + `repos`) + tests Go | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
 | MS2 | `internal/ingest` (Git incremental + `docs/sprints/` + drift por ancestría `C1`–`C4`) + tests sociables | Pendiente de implementación y registro |
 | MS3 | `internal/query` (proyecciones por rol) + CLI `cmd/skills-memory` + tests E2E | Pendiente de implementación y registro |
 | MS4 | Validación real sobre `skills-agents` (DB temporal) + `memory/README.md` + cierre | Pendiente de implementación y registro |
@@ -87,7 +107,11 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 
 ## 9. Features resueltos en este incremento
 
-*(Pendiente de certificación incremental por `@Revisor Técnico` en `MS1`–`MS4`.)*
+*(Pendiente de certificación incremental por `@Revisor Técnico` en `MS2`–`MS4`.)*
+
+**MS1 (registrado):**
+
+- `memory/`: módulo Go `1.24` aislado (`CGO_ENABLED=0`, `modernc.org/sqlite v1.34.5` FTS5); `internal/domain` (roles + `RoleIngestor` interno, matriz `C5`/`C6`/`M6`, `ValidateEdgeLayer`/`Endpoints` `M1`/`M3`, `NormalizeRepoSlug`); `internal/store` (WAL/FK, migraciones `//go:embed` idempotentes, esquema 3 capas con `CHECK`s + `RESTRICT`, `RemoveRepo` no destructivo `A2`/`C6`, `*As` por rol `A1`, `SearchFTS` sanitizado `M2`); tests Go verdes (`CGO_ENABLED=0`).
 
 ---
 
@@ -102,3 +126,4 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 ## Historial
 
 - **2026-12-09 — `Arquitecto`**: inicialización de `ADR-011` tras aprobar `PDR-011` `v1` (con `C1`–`C6` y `M1`–`M7` integrados) y sellar `pdr-memoria-arquitectonica-mcp.md` `v2` (`aprobado limpio`); estado `en implementación`.
+- **2026-12-09 — `Revisor Técnico`**: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`7` archivos, todos bajo `memory/`; `CGO_ENABLED=0 go test ./...` + `go vet` OK; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked). Verificados `A1` (store estructural vs matriz de rol en `*As`; ingestor escribe L1), `A2` (`RemoveRepo` preserva `applies_to`, no pisa `superseded`), `M1`–`M4` y `C5`/`C6`/`M6`. Advisory no bloqueante: test de sync FTS5 en update/upsert; menores (`repo add/remove` trusted L1, split de migraciones, `last_ingested_sha` en re-add). `ADR-011` permanece `en implementación` (pendientes MS2–MS4).
