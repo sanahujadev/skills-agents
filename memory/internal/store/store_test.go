@@ -284,3 +284,50 @@ func TestSearchFTSSanitizesPunctuation(t *testing.T) {
 		}
 	}
 }
+
+// GIVEN a stored node whose body changes
+// WHEN it is upserted again and FTS is queried
+// THEN the new term is found and the old term no longer is
+// WHY the external-content FTS triggers must stay in sync on UPDATE (MS1 advisory)
+func TestFTS5SyncOnUpdate(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	n := domain.Node{ID: "inv:update", Layer: domain.LayerGranular, Kind: domain.KindInvariant, Title: "t", Body: "foo", Source: "s", Status: domain.StatusActive}
+	mustNode(t, s, n)
+	n.Body = "bar"
+	mustNode(t, s, n)
+	bar, err := s.SearchFTS(ctx, "bar", []domain.Layer{domain.LayerGranular}, "", "", false, 10)
+	if err != nil || len(bar) != 1 || bar[0].ID != n.ID {
+		t.Fatalf("SearchFTS(bar) = %+v, %v", bar, err)
+	}
+	foo, err := s.SearchFTS(ctx, "foo", []domain.Layer{domain.LayerGranular}, "", "", false, 10)
+	if err != nil || len(foo) != 0 {
+		t.Fatalf("SearchFTS(foo) must be empty after update, got %+v, %v", foo, err)
+	}
+}
+
+// GIVEN a repo already tracked with a last_ingested_sha
+// WHEN AddRepo is called again with an empty sha
+// THEN the cursor is preserved (never reset by re-registration)
+// WHY re-running repo add must not rewind the ingestor
+func TestAddRepoPreservesLastIngestedSHA(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	if err := s.AddRepo(ctx, domain.Repo{Slug: "acme/site", RootPath: "/tmp/acme", LastIngestedSHA: "abc123"}); err != nil {
+		t.Fatalf("AddRepo: %v", err)
+	}
+	if err := s.AddRepo(ctx, domain.Repo{Slug: "acme/site", RootPath: "/tmp/acme", LastIngestedSHA: ""}); err != nil {
+		t.Fatalf("AddRepo second: %v", err)
+	}
+	repo, err := s.GetRepo(ctx, "acme/site")
+	if err != nil || repo.LastIngestedSHA != "abc123" {
+		t.Fatalf("last_ingested_sha = %q, %v; want abc123", repo.LastIngestedSHA, err)
+	}
+	if err := s.UpdateRepoLastIngestedSHA(ctx, "acme/site", "def456"); err != nil {
+		t.Fatalf("UpdateRepoLastIngestedSHA: %v", err)
+	}
+	repo, _ = s.GetRepo(ctx, "acme/site")
+	if repo.LastIngestedSHA != "def456" {
+		t.Fatalf("last_ingested_sha = %q, want def456", repo.LastIngestedSHA)
+	}
+}

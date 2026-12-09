@@ -163,7 +163,7 @@ func (s *Store) AddRepo(ctx context.Context, repo domain.Repo) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO repos(slug, root_path, last_ingested_sha, created_at, updated_at) VALUES(?,?,?,?,?)
-		ON CONFLICT(slug) DO UPDATE SET root_path = excluded.root_path, last_ingested_sha = excluded.last_ingested_sha, updated_at = excluded.updated_at`,
+		ON CONFLICT(slug) DO UPDATE SET root_path = excluded.root_path, last_ingested_sha = CASE WHEN excluded.last_ingested_sha = '' THEN repos.last_ingested_sha ELSE excluded.last_ingested_sha END, updated_at = excluded.updated_at`,
 		slug, repo.RootPath, repo.LastIngestedSHA, createdAt, now); err != nil {
 		return err
 	}
@@ -216,6 +216,47 @@ func (s *Store) GetRepo(ctx context.Context, slug string) (domain.Repo, error) {
 		return domain.Repo{}, err
 	}
 	return r, nil
+}
+
+// UpdateRepoLastIngestedSHA advances the incremental cursor for a repo.
+func (s *Store) UpdateRepoLastIngestedSHA(ctx context.Context, slug, sha string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE repos SET last_ingested_sha = ?, updated_at = ? WHERE slug = ?`, sha, nowString(), slug)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrRepoNotFound
+	}
+	return nil
+}
+
+// ListLayer2NodesApplyingTo returns every layer-2 node connected to targetNodeID via
+// an applies_to edge (active, needs_review and superseded alike; callers filter).
+func (s *Store) ListLayer2NodesApplyingTo(ctx context.Context, targetNodeID string) ([]domain.Node, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT n.id, n.layer, n.kind, n.repo_slug, n.title, n.body, n.source, n.status, n.verified_commit, n.created_at, n.updated_at
+		FROM edges e JOIN nodes n ON n.id = e.from_id
+		WHERE e.to_id = ? AND e.relation = 'applies_to' AND n.layer = 2
+		ORDER BY n.id`, targetNodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Node
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// DeleteLayer1CommitsForRepo removes the layer-1 commit nodes of a repo (used after a
+// rebase/force-push, C2). File/ADR/PDR anchors and layers 2-3 are preserved.
+func (s *Store) DeleteLayer1CommitsForRepo(ctx context.Context, slug string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM nodes WHERE repo_slug = ? AND layer = 1 AND kind = 'commit'`, slug)
+	return err
 }
 
 // RemoveRepo removes a repository without destroying soft knowledge (C6).

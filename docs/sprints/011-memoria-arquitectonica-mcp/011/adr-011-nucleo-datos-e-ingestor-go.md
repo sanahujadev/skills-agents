@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-011 |
 | **Título** | Núcleo de Datos, 3 Capas e Ingestor Determinista (`memory/` en Go + SQLite FTS5) |
-| **Estado** | `en implementación — MS1 registrado; pendiente MS2–MS4` |
+| **Estado** | `en implementación — MS1–MS2 registrados; pendiente MS3–MS4` |
 | **Fecha** | 2026-12-09 |
 | **PDR de origen** | [`pdr-011-nucleo-datos-e-ingestor-go.md`](pdr-011-nucleo-datos-e-ingestor-go.md), aprobado tras auditoría `v0` e integración `v1` (`C1`–`C6`, `M1`–`M7`) |
 | **Decisiones relacionadas** | [`../pdr-memoria-arquitectonica-mcp.md`](../pdr-memoria-arquitectonica-mcp.md) (`v2`, `aprobado limpio`) |
@@ -54,6 +54,24 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 
 **Estado tras MS1:** scaffolding Go, dominio de roles y store SQLite FTS5 certificados; pendientes `MS2`–`MS4`. `ADR-011` permanece `en implementación`.
 
+### 3.2. MS2 — Ingestor determinista de Capa 1 y detector de drift (`internal/ingest`) (2026-12-09)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el `git diff --cached` de MS2 (`6` archivos, todos bajo `memory/`). Evidencia determinista del reporte de `@Ingeniero`, validada estáticamente (sin ejecutar builds ni suites).
+
+**3.2.1 Construido:**
+
+- `memory/internal/ingest`: `git.go` (`runGit`; `isGitRepo`/`headSHA` = repo-vs-vacío `A3`; `revList --reverse --first-parent`; `commitMeta` NUL `%s%x00%b`; `nameStatusFor --first-parent -m --name-status -M -z`; `lsTreeHEAD`/`showHEAD` = docs desde HEAD `A2`); `ingest.go` (`IngestRepo`/`IngestAll`; `C1` slice del rev-list con cursor al último procesado e `Incomplete`; `C2` rebase → `DeleteLayer1CommitsForRepo` + re-ingesta preservando L2/L3; `C3` `isCommitAfter` por ancestría; `C4`/`M5` renames/deletes con anclas `file`; trailers `Implements:` → `implements`; `markDrift`); `docs.go` (parser de ADR/PDR **numerados** desde HEAD `A1`/`A2`, `Superado por` → `supersedes` + `needs_review` `I3`).
+- `memory/internal/store`: `AddRepo` preserva `last_ingested_sha` si vacío; helpers `UpdateRepoLastIngestedSHA`, `ListLayer2NodesApplyingTo`, `DeleteLayer1CommitsForRepo`.
+- Tests: `TestFTS5SyncOnUpdate` + `TestAddRepoPreservesLastIngestedSHA` (advisory MS1); `ingest_test.go` (11) sobre Git real en `t.TempDir()` (`C1` sin gaps 2→2→1, `C2` rebase conserva L2, `C3`/`TestIsCommitAfter`, `C4` rename/delete, `I3` ADR superado, `A1`–`A4`, `M2`/`M3`).
+
+**3.2.2 Cobertura y evidencia (auditada estáticamente):**
+
+- Reporte: `CGO_ENABLED=0 go test ./...` (domain/store/ingest) + `go vet` OK; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked; `0` cambios fuera de `memory/`.
+- Verificación: `A1` (solo PDR numerados; exclusión documentada + test), `A2` (docs desde HEAD), `A3` (repo vacío ≠ no-repo), `A4` (two-phase + parseo NUL; rename `-z` Old→New validado con `git mv` real), `C1`–`C4`, `I3`, `M4`/`M5`; advisory MS1 cerrado.
+- Observaciones no bloqueantes: el rename añade `applies_to` al path nuevo pero conserva el viejo (migración no pura); placeholder superador con `source="git:"`; `FilesTouched` cuenta entries; atomicidad eventual-consistente y coste `merge-base` por hecho×commit aceptados.
+
+**Estado tras MS2:** ingestor determinista y drift por ancestría certificados; pendientes `MS3`–`MS4`. `ADR-011` permanece `en implementación`.
+
 ---
 
 ## 4. Motivo y alternativas descartadas
@@ -81,14 +99,14 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 
 | Módulo | Tipo de cambio |
 |---|---|
-| `memory/` | Implementado (`MS1`; pendiente `MS2`–`MS4`) — módulo Go aislado (`go.mod`, `internal/domain`, `internal/store`); pendientes `internal/ingest`, `internal/query`, `cmd/skills-memory`, `memory/README.md` |
+| `memory/` | Implementado (`MS1`–`MS2`; pendiente `MS3`–`MS4`) — `go.mod`, `internal/domain`, `internal/store`, `internal/ingest`; pendientes `internal/query`, `cmd/skills-memory`, `memory/README.md` |
 
 ---
 
 ## 7. Criterio de implementación completa
 
 - [x] `MS1`: scaffolding `memory/`, `modernc.org/sqlite` + FTS5 verificados (`CGO_ENABLED=0`), `internal/domain` (matriz de roles `C5`/`C6`/`M6`) e `internal/store` (`001_init.sql`, CRUD, `repo remove` no destructivo `C6`, FTS5) en verde.
-- [ ] `MS2`: `internal/ingest` (incremental `C1`, rebase `C2`, drift por ancestría `C3`, renames/deletes `--name-status -M` `C4`, parser `docs/sprints/`) verificado en verde.
+- [x] `MS2`: `internal/ingest` (incremental `C1`, rebase `C2`, drift por ancestría `C3`, renames/deletes `--name-status -M` `C4`, parser `docs/sprints/`) verificado en verde.
 - [ ] `MS3`: `internal/query` (`recall`, `impact`, `context-pack`, `roadmap` con proyecciones por rol) y CLI `cmd/skills-memory` verificados en verde.
 - [ ] `MS4`: validación real sobre `skills-agents` con DB temporal (`M4`), `memory/README.md`, y `0` regresiones en las 5 suites Bash.
 
@@ -99,7 +117,7 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
 | MS1 | Scaffolding `memory/`, `internal/domain` (roles/capas) e `internal/store` (SQLite FTS5 + `repos`) + tests Go | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
-| MS2 | `internal/ingest` (Git incremental + `docs/sprints/` + drift por ancestría `C1`–`C4`) + tests sociables | Pendiente de implementación y registro |
+| MS2 | `internal/ingest` (Git incremental + `docs/sprints/` + drift por ancestría `C1`–`C4`) + tests sociables | Implementado; auditado `APROBADO para merge`; registrado en `## 3.2` |
 | MS3 | `internal/query` (proyecciones por rol) + CLI `cmd/skills-memory` + tests E2E | Pendiente de implementación y registro |
 | MS4 | Validación real sobre `skills-agents` (DB temporal) + `memory/README.md` + cierre | Pendiente de implementación y registro |
 
@@ -107,11 +125,15 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 
 ## 9. Features resueltos en este incremento
 
-*(Pendiente de certificación incremental por `@Revisor Técnico` en `MS2`–`MS4`.)*
+*(Pendiente de certificación incremental por `@Revisor Técnico` en `MS3`–`MS4`.)*
 
 **MS1 (registrado):**
 
 - `memory/`: módulo Go `1.24` aislado (`CGO_ENABLED=0`, `modernc.org/sqlite v1.34.5` FTS5); `internal/domain` (roles + `RoleIngestor` interno, matriz `C5`/`C6`/`M6`, `ValidateEdgeLayer`/`Endpoints` `M1`/`M3`, `NormalizeRepoSlug`); `internal/store` (WAL/FK, migraciones `//go:embed` idempotentes, esquema 3 capas con `CHECK`s + `RESTRICT`, `RemoveRepo` no destructivo `A2`/`C6`, `*As` por rol `A1`, `SearchFTS` sanitizado `M2`); tests Go verdes (`CGO_ENABLED=0`).
+
+**MS2 (registrado):**
+
+- `memory/internal/ingest`: ingestor determinista de Capa 1 (`C1` truncado→último procesado, `C2` rebase→re-ingesta preservando L2/L3, `C3` drift por ancestría `merge-base`, `C4`/`M5` renames/deletes con anclas `file`, trailers `Implements:`) y parser `docs/sprints/` numerados desde HEAD (`A1`/`A2`, `Superado por`→`supersedes`+`needs_review` `I3`); `A3` repo-vacío vs no-repo, `A4` two-phase; helpers de `store`; `11` tests sociables sobre Git real + advisory MS1 cerrado.
 
 ---
 
@@ -127,3 +149,4 @@ Se construye el subpaquete aislado `memory/` (`module github.com/sanahujadev/ski
 
 - **2026-12-09 — `Arquitecto`**: inicialización de `ADR-011` tras aprobar `PDR-011` `v1` (con `C1`–`C6` y `M1`–`M7` integrados) y sellar `pdr-memoria-arquitectonica-mcp.md` `v2` (`aprobado limpio`); estado `en implementación`.
 - **2026-12-09 — `Revisor Técnico`**: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`7` archivos, todos bajo `memory/`; `CGO_ENABLED=0 go test ./...` + `go vet` OK; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked). Verificados `A1` (store estructural vs matriz de rol en `*As`; ingestor escribe L1), `A2` (`RemoveRepo` preserva `applies_to`, no pisa `superseded`), `M1`–`M4` y `C5`/`C6`/`M6`. Advisory no bloqueante: test de sync FTS5 en update/upsert; menores (`repo add/remove` trusted L1, split de migraciones, `last_ingested_sha` en re-add). `ADR-011` permanece `en implementación` (pendientes MS2–MS4).
+- **2026-12-09 — `Revisor Técnico`**: certificación `## 3.2` de **MS2** tras `APROBADO para merge` del `git diff --cached` (`6` archivos, todos bajo `memory/`; `CGO_ENABLED=0 go test ./...` + `go vet` OK; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked). Verificados `A1` (solo PDR numerados, exclusión documentada), `A2` (docs desde HEAD), `A3` (repo-vacío vs no-repo), `A4` (two-phase + `-z` rename validado con `git mv` real), `C1`–`C4`, `I3`, `M4`/`M5`; advisory MS1 cerrado (`TestFTS5SyncOnUpdate`, `AddRepo` preserva cursor). Observaciones no bloqueantes: rename conserva `applies_to` viejo; placeholder superador con `source="git:"`; `FilesTouched` cuenta entries; atomicidad eventual-consistente y coste `merge-base` aceptados. `ADR-011` permanece `en implementación` (pendientes MS3–MS4).
