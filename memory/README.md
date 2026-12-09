@@ -4,7 +4,7 @@
 deterministic, role-projected index of architectural knowledge for this monorepo.
 It is **not** a skill and is not part of the hot path: `install.sh`, the five Bash
 test suites, `README.md` (root), `T7` and `#36` are untouched. Nothing here runs
-unless you build and invoke `skills-memory` explicitly.
+unless you build/install and invoke `skills-memory` explicitly.
 
 The binary is static (`CGO_ENABLED=0`) and uses the pure-Go `modernc.org/sqlite`
 driver with FTS5 (roughly 10 MB per platform build). The database is SQLite in WAL
@@ -33,11 +33,26 @@ mode with embedded, idempotent migrations.
 `repo add` / `repo remove` are trusted repository-registration operations gated by
 `--role human`; they manage the Layer-1 `repo` anchor and history cursor.
 
-## Build
+## Build & opt-in install
+
+The installer builds a static binary and installs it **outside `$PATH`** by design
+(engineer isolation). It is idempotent and atomic (`mktemp` + `mv`):
+
+```bash
+./memory/scripts/install-memory.sh
+# default target:
+#   ${XDG_DATA_HOME:-$HOME/.local/share}/skills-agents-memory/bin/skills-memory
+./memory/scripts/install-memory.sh --bin-dir /custom/dir   # override
+./memory/scripts/install-memory.sh --dry-run               # validate only
+```
+
+Equivalent manual build to the same out-of-`$PATH` location:
 
 ```bash
 cd memory
-CGO_ENABLED=0 go build -o ~/.local/bin/skills-memory ./cmd/skills-memory
+CGO_ENABLED=0 go build \
+  -o "${XDG_DATA_HOME:-$HOME/.local/share}/skills-agents-memory/bin/skills-memory" \
+  ./cmd/skills-memory
 ```
 
 ## Configuration
@@ -94,6 +109,68 @@ Notes:
   the full structured context, including an **Invariants of Layer 2** block with
   explicit `needs_review` markers.
 
+## MCP server (`skills-memory mcp`)
+
+`skills-memory mcp --role <architect|reviewer|human> [--db <path>]` serves the tool
+catalog over JSON-RPC 2.0 on stdin/stdout. `SKILLS_MEMORY_ROLE`/`SKILLS_MEMORY_DB`
+may be used instead of the flags. The role is immutable server-side:
+
+- `stdout` is reserved strictly for JSON-RPC frames; diagnostics go to `stderr`.
+- A missing, `engineer` or unknown role exits `2` **before** reading `stdin`.
+- `tools/call` arguments containing `role` are rejected (`isError: true`) without
+  invoking the tool.
+
+| Tool | architect | reviewer | human |
+| --- | --- | --- | --- |
+| `memory_recall` | yes | yes | yes |
+| `memory_impact` | yes | yes | yes |
+| `memory_context_pack` | yes | yes | yes |
+| `memory_roadmap` | yes | yes | yes |
+| `memory_repos` | yes (no `root_path`) | yes (no `root_path`) | yes (`root_path`) |
+| `memory_remember` | L3 only | L2 only | L2 + L3 |
+| `memory_link` | L3 relations | L2 relations | L2 + L3 relations |
+| `memory_status` | L3 | L2 | L2 + L3 |
+| `memory_ingest` | no | yes | yes |
+| `memory_delete` | no | no | yes (L2/L3) |
+
+`memory_repos` hides `root_path` from non-`human` roles. `memory_delete` is human
+only and rejects Layer 1.
+
+## Client setup (`opencode` & Antigravity)
+
+Copy the matching template and replace `/ABS/PATH/TO/...` with the absolute path
+printed by `install-memory.sh`:
+
+- `memory/examples/opencode-mcp.json` — two instances,
+  `skills-memory-architect` and `skills-memory-reviewer`, in the `opencode` `mcp`
+  object with `type: "local"` and `command: [...]`.
+- `memory/examples/antigravity-mcp.json` — the same two instances in the
+  `mcpServers` object with `command` + `args`.
+
+Notes:
+
+- The `opencode` template targets the **V1** schema (`mcp.<name>`, `enabled`,
+  `type: "local"`, `command: [...]`), as used by `opencode` 1.17.10. If you migrate
+  to a V2 schema (`mcp.servers` + `disabled`), adapt the template.
+- The Antigravity template uses the common `mcpServers` + `command`/`args` shape.
+  The installer test validates the JSON shape, not the Antigravity loader; confirm
+  your Antigravity version's config file path/version and adapt if needed.
+
+## Engineer isolation (`C1`)
+
+Three layers of defense keep the memory MCP away from `@Ingeniero`:
+
+1. **Out of `$PATH`:** the binary installs under the data directory, not `~/.local/bin`.
+2. **Never seed it:** do **not** register this MCP in the `AGENT_CONFIG_SEED` used by
+   `run:ingeniero`, nor in any `@Ingeniero` profile. In this repository the seed is
+   `~/.config/opencode`; registering the memory MCP in that live config would make the
+   engineer inherit it. Register it in a profile/file **excluded** from the seed, or
+   use a curated seed directory that does not contain it. Being out of `$PATH` is not
+   enough if the seeded config contains the server.
+3. **OS-level residual:** without `AGENT_SANDBOX_CMD` (e.g. `bwrap`/container), a
+   non-confined process with `bash` could still invoke absolute paths if it knows
+   them; `AGENT_SANDBOX_CMD` closes that residual vector at the OS level.
+
 ## Exit codes
 
 - `0` success.
@@ -106,7 +183,15 @@ Notes:
 cd memory
 CGO_ENABLED=0 go test ./...
 CGO_ENABLED=0 go vet ./...
+# from the repo root (or by absolute path from /tmp):
+./memory/scripts/test_install_memory.sh
 ```
 
-The MCP stdio transport is planned for Sprint 012 and the skill integration for
-Sprint 013. Local embeddings are out of scope for now.
+The installer test validates the opt-in install and both MCP templates. It requires
+`jq` for JSON validation and fails early with a clear message if `jq` is missing.
+
+## Roadmap
+
+The MCP `stdio` transport is implemented in Sprint 012. Integration with the
+`arquitecto-sprint` / `arquitecto-revisor` skills is planned for Sprint 013. Local
+embeddings are out of scope for now.

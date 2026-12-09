@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-012 |
 | **Título** | Servidor MCP `stdio`, Rol Inmutable Server-Side y Configuración *Opt-In* (`memory/`) |
-| **Estado** | `en implementación — MS2 registrado; pendiente MS3–MS4` |
+| **Estado** | `en implementación — MS3 registrado; pendiente MS4` |
 | **Fecha** | 2026-12-09 |
 | **PDR de origen** | [`pdr-012-servidor-mcp-stdio-y-curacion.md`](pdr-012-servidor-mcp-stdio-y-curacion.md), aprobado tras auditoría `v0` e integración `v1` (`C1`, `I1`, `I2`, `M1`–`M4`) |
 | **Decisiones relacionadas** | [`../pdr-memoria-arquitectonica-mcp.md`](../pdr-memoria-arquitectonica-mcp.md) (`v2.1`, `aprobado limpio`); [`../011/adr-011-nucleo-datos-e-ingestor-go.md`](../011/adr-011-nucleo-datos-e-ingestor-go.md) (`implementado`, sin cambios) |
@@ -72,6 +72,27 @@
 
 ---
 
+### 3.3. MS3 — Instalador *opt-in*, plantillas MCP y documentación (2026-12-09)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el `git diff --cached` de MS3 (`5` archivos, todos bajo `memory/`). Evidencia determinista del reporte de `@Ingeniero`, validada estáticamente (sin ejecutar builds ni suites).
+
+**3.3.1 Construido:**
+
+- `memory/scripts/install-memory.sh`: instalador *opt-in* atómico e idempotente (`mktemp` + `mv -f` + `trap`), compila `CGO_ENABLED=0` e instala por defecto en `${XDG_DATA_HOME:-$HOME/.local/share}/skills-agents-memory/bin/skills-memory` (fuera de `$PATH`, `C1`/`M2`); `--bin-dir`, `--dry-run`, `--help`; flags inválidos `exit 2`, sin `go` `exit 1`.
+- `memory/examples/opencode-mcp.json` (esquema **V1** `mcp.<nombre>` + `enabled` + `type:"local"` + `command:[...]`, verificado para opencode `1.17.10`) y `memory/examples/antigravity-mcp.json` (`mcpServers` + `command`/`args`): dos instancias `skills-memory-architect`/`skills-memory-reviewer`, sin `engineer`/`human`.
+- `memory/README.md`: build/instalación *opt-in*, `skills-memory mcp`, matriz de **10 tools** (8/9/10), client setup, aislamiento de `@Ingeniero` en 3 capas con la advertencia `C1` de que el seed es `~/.config/opencode` (registrar fuera del seed o seed curado), notas Antigravity/V1→V2 y dependencia `jq`.
+- `memory/scripts/test_install_memory.sh`: suite sociable (`GIVEN/WHEN/THEN/WHY`, `trap`) con 31 aserciones sobre ayuda, flags, `--dry-run` sin mutar, instalación real `0755` fuera de `$PATH`, `mcp --role engineer` → `exit 2`, sesión `initialize`+`tools/list` → 8 tools, reinstalación idempotente desde `/tmp` y validación de plantillas con `jq`.
+
+**3.3.2 Cobertura y evidencia (auditada estáticamente):**
+
+- Reporte: `bash -n` OK; suite del instalador `31/31` desde raíz y `/tmp` (ruta absoluta); `CGO_ENABLED=0 go test ./...` (6 paquetes) + `go vet` OK; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `git diff install.sh README.md memory/go.mod memory/go.sum` vacío; `worktree == index`; `0` untracked; `0` cambios fuera de `memory/`.
+- Verificación: `C1`/`M2` (fuera de `$PATH`, atómico, aislamiento con seed explícito), `I2` (dos instancias con roles fijos), `M1`–`M3` integrados (`jq`, `/tmp` por ruta absoluta, nota V1→V2); plantilla opencode V1 correcta para el entorno.
+- Observaciones no bloqueantes (opcionales): `mkdir -p` en el build manual del README; aseverar el token `--role` en las plantillas; no contar el preflight de `jq` como test.
+
+**Estado tras MS3:** instalador, plantillas y documentación certificados; pendiente `MS4`. `ADR-012` permanece `en implementación`.
+
+---
+
 ## 4. Motivo y alternativas descartadas
 
 - **SDK MCP Go externo:** descartado para evitar dependencias volátiles en un protocolo `stdio` JSON-RPC 2.0 simple y mantener `CGO_ENABLED=0` ligero.
@@ -100,7 +121,7 @@
 | `memory/cmd/skills-memory/` | Implementado (`MS1` nil-guard `cmdImpact` `I1`; `MS2` subcomando `mcp` + `runWithIO`) |
 | `memory/internal/domain/` | Implementado (`MS2`) — helper aditivo `EdgeLayerFor` (`I3`), sin cambio semántico en `ADR-011` |
 | `memory/internal/store/`, `ingest/`, `query/` | Implementado (`MS1`) — `DeleteEdge`, rename puro, `doc:placeholder`, `omitempty` L1/L2 y `relatedDocs` acotado |
-| `memory/scripts/`, `memory/examples/`, `memory/README.md` | Pendiente (`MS3`) — instalador *opt-in* fuera de `$PATH`, plantillas MCP y docs |
+| `memory/scripts/`, `memory/examples/`, `memory/README.md` | Implementado (`MS3`) — instalador *opt-in* fuera de `$PATH` (`C1`/`M2`), plantillas `opencode`/`antigravity` y docs |
 
 ---
 
@@ -108,7 +129,7 @@
 
 - [x] `MS1`: pulidos `ADR-011` (`DeleteEdge`, rename puro, `doc:placeholder`, `omitempty` L1/L2 + nil-guard `cmdImpact` `I1`, `relatedDocs` `M4`) y transporte JSON-RPC 2.0 `stdio` (`M1`/`M3`) verificados en verde.
 - [x] `MS2`: catálogo de tools MCP filtrado por rol (`I1`/`I2`, rechazo de `"role"` inyectado) y subcomando `skills-memory mcp` + tests E2E stdin/stdout verificados en verde.
-- [ ] `MS3`: `memory/scripts/install-memory.sh` (fuera de `$PATH` `C1`/`M2`), plantillas `opencode`/`antigravity` y `memory/README.md` verificados en verde.
+- [x] `MS3`: `memory/scripts/install-memory.sh` (fuera de `$PATH` `C1`/`M2`), plantillas `opencode`/`antigravity` y `memory/README.md` verificados en verde.
 - [ ] `MS4`: validación real en caliente de `skills-memory mcp` (`architect` y `reviewer` sobre `skills-agents` con DB temporal), aislamiento de `@Ingeniero` y `0` regresiones en Go + 5 suites Bash.
 
 ---
@@ -119,14 +140,14 @@
 |---|---|---|
 | MS1 | Pulidos `ADR-011` (`I1`/`M4`) + transporte JSON-RPC 2.0 `stdio` (`internal/mcp/server.go`) + tests | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
 | MS2 | Tools MCP por rol (`internal/mcp/tools.go`) + subcomando `skills-memory mcp` + tests E2E | Implementado; auditado `APROBADO para merge`; registrado en `## 3.2` |
-| MS3 | Instalador *opt-in* fuera de `$PATH` (`C1`), plantillas `opencode`/`antigravity` y `memory/README.md` | Pendiente de implementación y registro |
+| MS3 | Instalador *opt-in* fuera de `$PATH` (`C1`), plantillas `opencode`/`antigravity` y `memory/README.md` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.3` |
 | MS4 | Validación real en caliente MCP (`architect`/`reviewer`) + cierre | Pendiente de implementación y registro |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-*(Certificación incremental por `@Revisor Técnico`; pendiente `MS3`–`MS4`.)*
+*(Certificación incremental por `@Revisor Técnico`; pendiente `MS4`.)*
 
 **MS1 (registrado):**
 
@@ -135,6 +156,10 @@
 **MS2 (registrado):**
 
 - `memory/internal/domain`: `EdgeLayerFor` aditivo (`I3`). `memory/internal/mcp`: `RegisterMemoryTools` con catálogo por rol `8/9/10`, enums exactos (`C1`/`C2`/`C3`), sin propiedad `role`, `memory_repos` sin `root_path` a no-`human` (`I2`), `memory_ingest` (`M1`), ids `crypto/rand` (`I4`); `server.go` cierra `M2`. `cmd/skills-memory`: subcomando `mcp` + `runWithIO` + reutilización de `domain.EdgeLayerFor`. Tests sociables + E2E del binario. Sin deps nuevas.
+
+**MS3 (registrado):**
+
+- `memory/scripts/install-memory.sh`: instalador *opt-in* atómico/idempotente, `CGO_ENABLED=0`, fuera de `$PATH` por defecto (`C1`/`M2`). `memory/examples/opencode-mcp.json` (V1) y `antigravity-mcp.json` (`mcpServers`), instancias `architect`/`reviewer` sin `engineer`/`human`. `memory/README.md`: opt-in install, `skills-memory mcp`, matriz de 10 tools, client setup, aislamiento de `@Ingeniero` en 3 capas (seed `~/.config/opencode`), `jq`, notas Antigravity/V1→V2. `memory/scripts/test_install_memory.sh`: suite de 31 aserciones con E2E del binario instalado. Sin deps Go nuevas.
 
 ---
 
@@ -150,3 +175,4 @@
 - **2026-12-09 — `Arquitecto`**: inicialización de `ADR-012` tras aprobar `PDR-012` `v1` (con `C1`, `I1`, `I2` y `M1`–`M4` integrados); estado `en implementación`.
 - **2026-12-09 — `Revisor Técnico`**: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`11` archivos, todos bajo `memory/`; `CGO_ENABLED=0 go test ./...` (6 paquetes) + `go vet` OK; binario `9.8 MB`; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked; `go.mod`/`go.sum` intactos). Verificados `A1` (`*Layer1View`/`*Layer2View` `omitempty`), `A2` (`DeleteEdge` no-op + rename puro), `I1` (nil-guard `cmdImpact`), `M1`/`M3` (casos borde JSON-RPC + `-32002`), `M4` (`relatedDocs` acotado); transporte MCP con role injection rechazado sin invocar handler. Observaciones no bloqueantes: `Serve` secuencial, `tools/call` sin `id` ejecuta handler, `writeJSON` ignora encode error. `ADR-012` permanece `en implementación` (pendientes MS2–MS4).
 - **2026-12-09 — `Revisor Técnico`**: certificación `## 3.2` de **MS2** tras `APROBADO para merge` del `git diff --cached` (`8` archivos, todos bajo `memory/`; `CGO_ENABLED=0 go test ./...` (6 paquetes) + `go vet` OK; binario `10 MB`; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked; `go.mod`/`go.sum` intactos). Verificados `C1`/`C2`/`C3` (enums sin `contradiction`/`archived`, con `cross_repo_contract`), `I1` (`query.*Params`), `I2` (`memory_repos` sin `root_path` a no-`human`; `UpsertEdgeAs`/`DeleteNodeAs(layer)`), `I3` (`domain.EdgeLayerFor`), `I4` (ids `crypto/rand`), `M1` (`IngestAll`), `M2` (`tools/call` sin `id` sin efectos), `M3` (catálogo 8/9/10). Ajuste de trazabilidad: `memory/internal/domain/` incorporado a `§6` (aditivo; `ADR-011` sin cambio de contrato). `ADR-012` permanece `en implementación` (pendientes MS3–MS4).
+- **2026-12-09 — `Revisor Técnico`**: certificación `## 3.3` de **MS3** tras `APROBADO para merge` del `git diff --cached` (`5` archivos, todos bajo `memory/`; `bash -n` OK; suite del instalador `31/31` desde raíz y `/tmp` por ruta absoluta; `CGO_ENABLED=0 go test ./...` (6 paquetes) + `go vet` OK; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `install.sh`/`README.md` raíz y `go.mod`/`go.sum` intactos; `worktree == index`; `0` untracked). Verificados `C1`/`M2` (instalador atómico fuera de `$PATH`), plantillas `opencode` V1 (verificado para `1.17.10`) y Antigravity con dos instancias sin `engineer`/`human`; README con la advertencia `C1` de `AGENT_CONFIG_SEED` == `~/.config/opencode` y notas `jq`/V1→V2. Observaciones no bloqueantes (opcionales): `mkdir -p` en build manual, aseverar `--role`, preflight `jq` como test. `ADR-012` permanece `en implementación` (pendiente MS4).

@@ -1,0 +1,24 @@
+{
+  "mcp": {
+    "skills-memory-architect": {
+      "enabled": true,
+      "type": "local",
+      "command": [
+        "/ABS/PATH/TO/.local/share/skills-agents-memory/bin/skills-memory",
+        "mcp",
+        "--role",
+        "architect"
+      ]
+    },
+    "skills-memory-reviewer": {
+      "enabled": true,
+      "type": "local",
+      "command": [
+        "/ABS/PATH/TO/.local/share/skills-agents-memory/bin/skills-memory",
+        "mcp",
+        "--role",
+        "reviewer"
+      ]
+    }
+  }
+}
