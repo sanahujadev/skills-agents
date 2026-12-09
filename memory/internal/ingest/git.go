@@ -149,3 +149,15 @@ func splitNUL(s string) []string {
 	}
 	return parts
 }
+
+// IsGitRepo reports whether root is inside a Git work tree (exported for the CLI).
+func IsGitRepo(ctx context.Context, root string) bool { return isGitRepo(ctx, root) }
+
+// RepoRemoteURL returns the origin URL, or "" when the repo has no origin remote.
+func RepoRemoteURL(ctx context.Context, root string) (string, error) {
+	out, err := runGit(ctx, root, "remote", "get-url", "origin")
+	if err != nil {
+		return "", nil
+	}
+	return strings.TrimSpace(out), nil
+}

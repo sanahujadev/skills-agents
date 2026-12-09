@@ -378,9 +378,15 @@ func (s *Store) UpdateNodeStatus(ctx context.Context, id string, status domain.S
 	return nil
 }
 
-// UpdateNodeStatusAs enforces the lifecycle matrix before updating.
-func (s *Store) UpdateNodeStatusAs(ctx context.Context, role domain.Role, layer domain.Layer, from, to domain.Status, id, verifiedCommit string) error {
-	if err := domain.CanTransitionStatus(role, layer, from, to); err != nil {
+// UpdateNodeStatusAs resolves the node, enforces the lifecycle matrix from its current
+// layer/status and updates it. Layer 1 is never mutable by user roles (C6/M6). This
+// replaces the unused MS1 signature and is the role-aware entry point for the CLI.
+func (s *Store) UpdateNodeStatusAs(ctx context.Context, role domain.Role, id string, to domain.Status, verifiedCommit string) error {
+	node, err := s.GetNode(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := domain.CanTransitionStatus(role, node.Layer, node.Status, to); err != nil {
 		return err
 	}
 	return s.UpdateNodeStatus(ctx, id, to, verifiedCommit)
@@ -461,6 +467,97 @@ func (s *Store) nodeLayer(ctx context.Context, id string) (domain.Layer, error) 
 // ListEdgesForNode returns edges where the node is either endpoint.
 func (s *Store) ListEdgesForNode(ctx context.Context, nodeID string) ([]domain.Edge, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, from_id, to_id, relation, layer, source, note, created_at FROM edges WHERE from_id = ? OR to_id = ? ORDER BY id`, nodeID, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Edge
+	for rows.Next() {
+		var e domain.Edge
+		var rel string
+		var layer int
+		if err := rows.Scan(&e.ID, &e.FromID, &e.ToID, &rel, &layer, &e.Source, &e.Note, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		e.Relation = domain.EdgeRelation(rel)
+		e.Layer = domain.Layer(layer)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ListNodesByFilter returns nodes filtered by layer (required), optional repo/kinds,
+// superseded exclusion and an optional limit, ordered by id for determinism.
+func (s *Store) ListNodesByFilter(ctx context.Context, layers []domain.Layer, repoSlug string, kinds []domain.NodeKind, includeSuperseded bool, limit int) ([]domain.Node, error) {
+	if len(layers) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(layers)+len(kinds)+3)
+	placeholders := make([]string, len(layers))
+	for i, l := range layers {
+		placeholders[i] = "?"
+		args = append(args, int(l))
+	}
+	q := fmt.Sprintf(`SELECT id, layer, kind, repo_slug, title, body, source, status, verified_commit, created_at, updated_at FROM nodes WHERE layer IN (%s)`, strings.Join(placeholders, ","))
+	if repoSlug != "" {
+		q += " AND repo_slug = ?"
+		args = append(args, repoSlug)
+	}
+	if len(kinds) > 0 {
+		kph := make([]string, len(kinds))
+		for i, k := range kinds {
+			kph[i] = "?"
+			args = append(args, string(k))
+		}
+		q += fmt.Sprintf(" AND kind IN (%s)", strings.Join(kph, ","))
+	}
+	if !includeSuperseded {
+		q += " AND status <> 'superseded'"
+	}
+	q += " ORDER BY id"
+	if limit > 0 {
+		q += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Node
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// ListEdgesByTarget returns edges whose to_id is toID, optionally filtered by relation.
+func (s *Store) ListEdgesByTarget(ctx context.Context, toID string, relations []domain.EdgeRelation) ([]domain.Edge, error) {
+	return s.listEdges(ctx, "to_id", toID, relations)
+}
+
+// ListEdgesBySource returns edges whose from_id is fromID, optionally filtered.
+func (s *Store) ListEdgesBySource(ctx context.Context, fromID string, relations []domain.EdgeRelation) ([]domain.Edge, error) {
+	return s.listEdges(ctx, "from_id", fromID, relations)
+}
+
+func (s *Store) listEdges(ctx context.Context, column, id string, relations []domain.EdgeRelation) ([]domain.Edge, error) {
+	args := []any{id}
+	q := fmt.Sprintf(`SELECT id, from_id, to_id, relation, layer, source, note, created_at FROM edges WHERE %s = ?`, column)
+	if len(relations) > 0 {
+		ph := make([]string, len(relations))
+		for i, r := range relations {
+			ph[i] = "?"
+			args = append(args, string(r))
+		}
+		q += fmt.Sprintf(" AND relation IN (%s)", strings.Join(ph, ","))
+	}
+	q += " ORDER BY id"
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

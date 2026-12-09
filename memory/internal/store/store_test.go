@@ -331,3 +331,28 @@ func TestAddRepoPreservesLastIngestedSHA(t *testing.T) {
 		t.Fatalf("last_ingested_sha = %q, want def456", repo.LastIngestedSHA)
 	}
 }
+
+// GIVEN layer-1/2/3 nodes in various statuses
+// WHEN UpdateNodeStatusAs runs for different roles
+// THEN reviewer/architect obey their layers, human never mutates layer 1 (C6/M6)
+// WHY the role-aware transition helper is the security gate for the CLI
+func TestUpdateNodeStatusAsPermissions(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	mustNode(t, s, domain.Node{ID: "file:x", Layer: domain.LayerHard, Kind: domain.KindFile, Title: "x", Body: "", Source: "s", Status: domain.StatusActive})
+	mustNode(t, s, domain.Node{ID: "inv:x", Layer: domain.LayerGranular, Kind: domain.KindInvariant, Title: "i", Body: "b", Source: "s", Status: domain.StatusNeedsReview})
+	mustNode(t, s, domain.Node{ID: "contract:x", Layer: domain.LayerMacro, Kind: domain.KindContract, Title: "c", Body: "b", Source: "s", Status: domain.StatusNeedsReview})
+
+	if err := s.UpdateNodeStatusAs(ctx, domain.RoleReviewer, "inv:x", domain.StatusActive, "head"); err != nil {
+		t.Fatalf("reviewer needs_review->active: %v", err)
+	}
+	if err := s.UpdateNodeStatusAs(ctx, domain.RoleHuman, "file:x", domain.StatusNeedsReview, ""); err == nil {
+		t.Fatal("human must not transition layer 1")
+	}
+	if err := s.UpdateNodeStatusAs(ctx, domain.RoleArchitect, "contract:x", domain.StatusActive, "head"); err != nil {
+		t.Fatalf("architect needs_review->active on layer 3: %v", err)
+	}
+	if err := s.UpdateNodeStatusAs(ctx, domain.RoleReviewer, "contract:x", domain.StatusNeedsReview, ""); err == nil {
+		t.Fatal("reviewer must not transition layer 3")
+	}
+}

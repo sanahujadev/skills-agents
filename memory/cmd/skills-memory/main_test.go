@@ -1,0 +1,246 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sanahujadev/skills-agents/memory/internal/domain"
+	"github.com/sanahujadev/skills-agents/memory/internal/ingest"
+	"github.com/sanahujadev/skills-agents/memory/internal/query"
+)
+
+func gitRun(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func newGitRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	gitRun(t, dir, "init", "-q")
+	gitRun(t, dir, "config", "user.name", "test")
+	gitRun(t, dir, "config", "user.email", "test@example.invalid")
+	gitRun(t, dir, "config", "commit.gpgsign", "false")
+	return dir
+}
+
+func writeFile(t *testing.T, dir, rel, content string) {
+	t.Helper()
+	full := filepath.Join(dir, rel)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func commitAll(t *testing.T, dir, msg string) string {
+	t.Helper()
+	gitRun(t, dir, "add", "-A")
+	gitRun(t, dir, "commit", "-q", "-m", msg)
+	return gitRun(t, dir, "rev-parse", "HEAD")
+}
+
+func moduleRoot(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Clean(filepath.Join(wd, "..", ".."))
+}
+
+func buildBinary(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "skills-memory")
+	cmd := exec.Command("go", "build", "-o", bin, "./cmd/skills-memory")
+	cmd.Dir = moduleRoot(t)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	return bin
+}
+
+func runCLI(t *testing.T, bin string, args ...string) (string, string, int) {
+	t.Helper()
+	cmd := exec.Command(bin, args...)
+	var out, errb bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
+		} else {
+			t.Fatalf("run %v: %v", args, err)
+		}
+	}
+	return out.String(), errb.String(), code
+}
+
+func mustCode(t *testing.T, want int, stdout, stderr string, code int, args ...string) {
+	t.Helper()
+	if code != want {
+		t.Fatalf("args %v: exit=%d want=%d\nstdout=%s\nstderr=%s", args, code, want, stdout, stderr)
+	}
+}
+
+func TestCLIEndToEnd(t *testing.T) {
+	bin := buildBinary(t)
+	repoDir := newGitRepo(t)
+	writeFile(t, repoDir, "a.txt", "hola\n")
+	writeFile(t, repoDir, "docs/sprints/001/adr-001-demo.md", "# Demo\n\n| **Estado** | `implementado` |\n")
+	head := commitAll(t, repoDir, "init")
+	db := filepath.Join(t.TempDir(), "memory.db")
+
+	// repo add (human) + derive/override slug
+	stdout, stderr, code := runCLI(t, bin, "repo", "add", repoDir, "--slug", "acme/site", "--role", "human", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "repo add")
+
+	// ingest without --role, --json after the subcommand (A3)
+	stdout, stderr, code = runCLI(t, bin, "ingest", "--all", "--db", db, "--json")
+	mustCode(t, 0, stdout, stderr, code, "ingest")
+	var ingested []ingest.Result
+	if err := json.Unmarshal([]byte(stdout), &ingested); err != nil || len(ingested) != 1 || ingested[0].CommitsProcessed != 1 {
+		t.Fatalf("ingest json = %s (%v)", stdout, err)
+	}
+
+	// reviewer invariant with applies_to the ingested file
+	stdout, stderr, code = runCLI(t, bin, "remember", "--role", "reviewer", "--kind", "invariant",
+		"--title", "Nunca romper X", "--body", "idempotente", "--source", "session:1",
+		"--repo", "acme/site", "--applies-to", "file:acme/site:a.txt", "--db", db, "--json")
+	mustCode(t, 0, stdout, stderr, code, "remember invariant")
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &created); err != nil || created.ID == "" {
+		t.Fatalf("remember json = %s (%v)", stdout, err)
+	}
+	invID := created.ID
+
+	// second reviewer invariant + contradicts link
+	stdout, stderr, code = runCLI(t, bin, "remember", "--role", "reviewer", "--kind", "invariant",
+		"--title", "Otra invariante", "--body", "idempotente", "--source", "session:2", "--repo", "acme/site", "--db", db, "--json")
+	mustCode(t, 0, stdout, stderr, code, "remember invariant 2")
+	var created2 struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal([]byte(stdout), &created2)
+	stdout, stderr, code = runCLI(t, bin, "link", "--role", "reviewer", "--from", invID, "--to", created2.ID,
+		"--relation", "contradicts", "--source", "test", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "link contradicts")
+
+	// architect contract + roadmap_item
+	stdout, stderr, code = runCLI(t, bin, "remember", "--role", "architect", "--kind", "contract",
+		"--title", "Cross repo", "--body", "idempotente contrato", "--source", "session:3", "--repo", "acme/site", "--db", db, "--json")
+	mustCode(t, 0, stdout, stderr, code, "remember contract")
+	stdout, stderr, code = runCLI(t, bin, "remember", "--role", "architect", "--kind", "roadmap_item",
+		"--title", "Roadmap item", "--body", "", "--source", "session:4", "--repo", "acme/site", "--db", db, "--json")
+	mustCode(t, 0, stdout, stderr, code, "remember roadmap")
+
+	// recall: reviewer sees L1-L3, architect only L3; both flag positions (A3)
+	stdout, stderr, code = runCLI(t, bin, "recall", "idempotente", "--role", "reviewer", "--json", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "recall reviewer")
+	var revNodes []domain.Node
+	if err := json.Unmarshal([]byte(stdout), &revNodes); err != nil || len(revNodes) < 3 {
+		t.Fatalf("recall reviewer json = %s (%v)", stdout, err)
+	}
+	stdout, stderr, code = runCLI(t, bin, "--json", "recall", "idempotente", "--role", "architect", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "recall architect (global before subcommand)")
+	var archNodes []domain.Node
+	if err := json.Unmarshal([]byte(stdout), &archNodes); err != nil {
+		t.Fatalf("recall architect json = %s (%v)", stdout, err)
+	}
+	for _, n := range archNodes {
+		if n.Layer != domain.LayerMacro {
+			t.Fatalf("architect recall leaked %s", n.ID)
+		}
+	}
+
+	// impact reviewer vs architect (no L1/L2 leak in architect JSON, M2)
+	stdout, stderr, code = runCLI(t, bin, "impact", "file:acme/site:a.txt", "--role", "reviewer", "--json", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "impact reviewer")
+	var reviewerImpact query.ImpactResult
+	if err := json.Unmarshal([]byte(stdout), &reviewerImpact); err != nil || reviewerImpact.Target == nil || len(reviewerImpact.Layer2.Invariants) < 1 {
+		t.Fatalf("impact reviewer = %s (%v)", stdout, err)
+	}
+	stdout, stderr, code = runCLI(t, bin, "impact", "file:acme/site:a.txt", "--role", "architect", "--json", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "impact architect")
+	for _, bad := range []string{`"kind":"file"`, `"kind":"commit"`, `"kind":"adr"`, `"kind":"pdr"`, `"kind":"invariant"`, `"kind":"gotcha"`} {
+		if strings.Contains(stdout, bad) {
+			t.Fatalf("architect impact leaked %s:\n%s", bad, stdout)
+		}
+	}
+
+	// context-pack: reviewer invariants block, architect L3 only
+	stdout, stderr, code = runCLI(t, bin, "context-pack", "file:acme/site:a.txt", "--role", "reviewer", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "context-pack reviewer")
+	if !strings.Contains(stdout, "Invariantes de Capa 2") {
+		t.Fatalf("reviewer context-pack missing invariants:\n%s", stdout)
+	}
+	stdout, stderr, code = runCLI(t, bin, "context-pack", "file:acme/site:a.txt", "--role", "architect", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "context-pack architect")
+	if strings.Contains(stdout, "Invariantes") {
+		t.Fatalf("architect context-pack leaked invariants:\n%s", stdout)
+	}
+
+	// roadmap
+	stdout, stderr, code = runCLI(t, bin, "roadmap", "--role", "architect", "--json", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "roadmap")
+	var roadmap []domain.Node
+	if err := json.Unmarshal([]byte(stdout), &roadmap); err != nil || len(roadmap) != 1 {
+		t.Fatalf("roadmap = %s (%v)", stdout, err)
+	}
+
+	// status transitions: reviewer needs_review -> active
+	stdout, stderr, code = runCLI(t, bin, "status", "--role", "reviewer", "--id", invID, "--set", "needs_review", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "status -> needs_review")
+	stdout, stderr, code = runCLI(t, bin, "status", "--role", "reviewer", "--id", invID, "--set", "active",
+		"--verified-commit", head, "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "status -> active")
+
+	// --role enforcement (C5) and permission matrix (C6/M6)
+	for _, args := range [][]string{
+		{"recall", "x", "--db", db},
+		{"recall", "x", "--role", "engineer", "--db", db},
+		{"repo", "add", repoDir, "--role", "reviewer", "--db", db},
+		{"remember", "--role", "reviewer", "--kind", "contract", "--title", "t", "--source", "s", "--db", db},
+		{"remember", "--role", "architect", "--kind", "invariant", "--title", "t", "--source", "s", "--db", db},
+		{"status", "--role", "human", "--id", "file:acme/site:a.txt", "--set", "needs_review", "--db", db},
+	} {
+		stdout, stderr, code = runCLI(t, bin, args...)
+		mustCode(t, 2, stdout, stderr, code, args...)
+	}
+
+	// A2: supersedes across layers must fail closed
+	stdout, stderr, code = runCLI(t, bin, "link", "--role", "reviewer", "--from", invID, "--to", "contract:c",
+		"--relation", "supersedes", "--source", "test", "--db", db)
+	if code == 0 {
+		t.Fatalf("cross-layer supersedes should fail: %s", stdout)
+	}
+
+	// repo remove non-destructive: soft facts survive and remain recallable
+	stdout, stderr, code = runCLI(t, bin, "repo", "remove", "acme/site", "--role", "human", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "repo remove")
+	stdout, stderr, code = runCLI(t, bin, "recall", "idempotente", "--role", "reviewer", "--json", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "recall after remove")
+	var after []domain.Node
+	if err := json.Unmarshal([]byte(stdout), &after); err != nil || len(after) == 0 {
+		t.Fatalf("soft facts lost after remove: %s (%v)", stdout, err)
+	}
+}
