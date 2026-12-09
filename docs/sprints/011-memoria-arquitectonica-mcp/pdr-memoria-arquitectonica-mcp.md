@@ -1,7 +1,7 @@
 # PDR Funcional — Memoria Arquitectónica Relacional con MCP (`memory/`)
 
 > **Tipo de documento:** PDR Funcional / Producto (vivo, iterativo, no técnico)
-> **Estado:** `aprobado limpio` (`v2.1` — actualizado tras cierre de `ADR-011` `implementado`, `e2dd8f9`)
+> **Estado:** `aprobado limpio` (`v2.2` — actualizado tras cierre de `ADR-012` `implementado`, `05f2474`)
 > **Fecha de creación:** 2026-12-08
 > **Última actualización:** 2026-12-09
 > **Cliente / Product Owner:** `zitrojj` (`sanahujadev` en GitHub)
@@ -111,8 +111,8 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
 | Sprint | Ruta normativa | Objetivo funcional | Estado |
 |---|---|---|---|
 | **`011`** | `docs/sprints/011-memoria-arquitectonica-mcp/011/` | **Núcleo de datos, 3 capas e Ingestor determinista (`memory/` en Go + SQLite FTS5):** modelo tipado de nodos/aristas con procedencia y vigencia, ingestión automática de Git + `docs/sprints/` (Capa 1) y comandos CLI `ingest`, `remember`, `link`, `recall`, `impact`, `context-pack` y `roadmap` con proyecciones por rol. | `implementado` (`ADR-011`, `e2dd8f9`) |
-| **`012`** | `docs/sprints/011-memoria-arquitectonica-mcp/012/` | **Servidor MCP stdio y curación humana:** exponer el contrato MCP acotado sobre el núcleo de `011` con validación estricta de rol (`architect` / `reviewer` / `human`), gestión de ciclo de vida (`needs_review`/`superseded`) y configuración *opt-in* en clientes locales (`opencode` / Antigravity). | `en planificación` |
-| **`013`** | `docs/sprints/011-memoria-arquitectonica-mcp/013/` | **Integración con la tríada (`arquitecto-sprint` / `arquitecto-revisor`) y validación cross-repo:** incorporar el contrato MCP con degradación elegante en ambas skills, validar el flujo real sobre `skills-agents` + repos del autor (`dashboard`/`web`/`api`) y documentar frontera de ownership. | `pendiente` |
+| **`012`** | `docs/sprints/011-memoria-arquitectonica-mcp/012/` | **Servidor MCP stdio y curación humana:** exponer el contrato MCP acotado sobre el núcleo de `011` con validación estricta de rol (`architect` / `reviewer` / `human`), gestión de ciclo de vida (`needs_review`/`superseded`) y configuración *opt-in* en clientes locales (`opencode` / Antigravity). | `implementado` (`ADR-012`, `05f2474`) |
+| **`013`** | `docs/sprints/011-memoria-arquitectonica-mcp/013/` | **Integración con la tríada (`arquitecto-sprint` / `arquitecto-revisor`) y validación cross-repo:** incorporar el contrato MCP con degradación elegante en ambas skills, validar el flujo real sobre `skills-agents` + repos del autor (`dashboard`/`web`/`api`) y documentar frontera de ownership. | `en planificación` |
 | **`014`** | `docs/sprints/011-memoria-arquitectonica-mcp/014/` | **Búsqueda semántica opcional y auditoría de vigencia (evolutivo / opcional):** embeddings locales como palanca sobre FTS5 solo si el volumen de hechos lo justifica, más flujo asistido de revisión de hechos `needs_review`. | `opcional` |
 
 ---
@@ -141,11 +141,11 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
 
 ---
 
-## 8. Preguntas Abiertas para `PDR-011` (Técnico)
+## 8. Preguntas Abiertas para `PDR-011` (Técnico — cerradas en `ADR-011` / `ADR-012`)
 
-- [ ] Definir en `PDR-011` la convención exacta de identificación de repositorios en la DB (p. ej. slug `owner/repo` derivado de `remote.origin.url` con fallback a nombre de carpeta) para mantener estabilidad si un repo se mueve de ruta local.
-- [ ] Definir si la ingesta de Capa 1 se dispara manualmente (`memory ingest`), vía hook git local *opt-in*, o automáticamente al invocar `context_pack`/`impact` cuando el `HEAD` del repo cambió desde la última ingesta.
-- [ ] Definir el nombre definitivo del binario CLI/MCP (p. ej. `skills-memory` o `triad-memory`).
+- [x] Convención de identificación de repositorios: slug `owner/repo` derivado de `remote.origin.url` con fallback `local/<basename>` (`ADR-011`).
+- [x] Disparo de ingesta Capa 1: comando explícito determinista (`skills-memory ingest` y tool MCP `memory_ingest` para `reviewer`/`human`, `ADR-011` / `ADR-012`).
+- [x] Nombre definitivo del binario CLI/MCP: `skills-memory` instalado fuera de `$PATH` (`ADR-011` / `ADR-012`).
 
 ---
 
@@ -156,3 +156,4 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
 - **2026-12-09 — v2 (`Arquitecto`)**: integración completa de `I1` (enforcement server-side del rol + rechazo de `engineer` + sandbox sin MCP), `I2` (inyección obligatoria de “Invariantes de Capa 2” por `@Revisor Técnico` incluso en `GO` limpio), `I3` (señal funcional de drift → `needs_review`), `I4` (registro explícito de repositorios *opt-in* + aristas cross-repo en Capa 3), `I5` (revisor solo-lectura en PRs de documentación) y `M1`/`M3`. Listo para re-auditoría junto a `PDR-011` `v0`.
 - **2026-12-09 — v2 (`Revisor Técnico`)**: `Aprobado limpio` (`.minisprints/pdr-011-review.md`). Luz verde para `PDR-011` y `ADR-011`.
 - **2026-12-09 — v2.1 (`Arquitecto`)**: actualización post-cierre de `ADR-011` (`implementado`, `e2dd8f9`): Sprint `011` marcado `implementado`, criterios `§6` validados tildados y Sprint `012` pasado a `en planificación`.
+- **2026-12-09 — v2.2 (`Arquitecto`)**: actualización post-cierre de `ADR-012` (`implementado`, `05f2474`): Sprint `012` marcado `implementado`, preguntas abiertas `§8` cerradas y Sprint `013` pasado a `en planificación` (`PDR-013` `v0`).
