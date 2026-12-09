@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-012 |
 | **Título** | Servidor MCP `stdio`, Rol Inmutable Server-Side y Configuración *Opt-In* (`memory/`) |
-| **Estado** | `en implementación — MS3 registrado; pendiente MS4` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-12-09 |
 | **PDR de origen** | [`pdr-012-servidor-mcp-stdio-y-curacion.md`](pdr-012-servidor-mcp-stdio-y-curacion.md), aprobado tras auditoría `v0` e integración `v1` (`C1`, `I1`, `I2`, `M1`–`M4`) |
 | **Decisiones relacionadas** | [`../pdr-memoria-arquitectonica-mcp.md`](../pdr-memoria-arquitectonica-mcp.md) (`v2.1`, `aprobado limpio`); [`../011/adr-011-nucleo-datos-e-ingestor-go.md`](../011/adr-011-nucleo-datos-e-ingestor-go.md) (`implementado`, sin cambios) |
@@ -93,6 +93,26 @@
 
 ---
 
+### 3.4. MS4 — Validación en caliente y cierre (2026-12-09)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el reporte de validación en caliente de MS4 (`0` cambios de código). Evidencia determinista del reporte de `@Ingeniero`, validada estáticamente (sin ejecutar builds ni suites). `ADR-012` sellado `implementado`.
+
+**3.4.1 Construido (validación, sin código):**
+
+- Instalación *opt-in* aislada con `XDG_DATA_HOME` temporal y DB en `mktemp -d`; DB real (`~/.local/share/skills-agents-memory/memory.db`) ausente antes y después; binario `10 MB`, `0755`, fuera de `$PATH` (`C1`). Repo real registrado con slug canónico `sanahujadev/skills-agents`.
+- Sesión **reviewer** real (JSON-RPC 2.0): `initialize` (`skills-memory`/`0.2.0`) → `notifications/initialized` (sin respuesta) → `tools/list` 9 tools (sin propiedad `role`) → `memory_repos` sin `root_path` → `memory_ingest` 56 commits/255 files/24 docs `Incomplete=false` (1.0 s) e idempotente (0 en re-ingesta) → `memory_remember` `invariant-12f6fa64a762729e` con `applies_to` → `memory_context_pack` con invariante, bloque de Capa 2 y `related_docs` 6<12 (`M4`); `remember` L3 y `role` inyectado → `isError`.
+- Sesión **architect** real (misma DB): `tools/list` 8 tools (sin `memory_ingest`/`memory_delete`), `memory_remember` `contract-d94d03936967b283`, `memory_impact` sin `layer1`/`layer2`, `memory_context_pack` Capa 3-only, `memory_ingest {"all":true}` → `-32602`, `remember` L2 → `isError`.
+- Guardrails `C1`: `mcp` sin rol, `mcp --role engineer` y `--role engineer recall` → `exit 2`. `stdout` de ambas sesiones estrictamente JSON-RPC 2.0; sin fugas.
+
+**3.4.2 Cobertura y evidencia (auditada estáticamente):**
+
+- Reporte: Go `CGO_ENABLED=0 go test ./...` (6 paquetes) + `go vet` OK; instalador `31/31` desde raíz y `/tmp`; 5 suites Bash `840`/`43`/`39`/`38`/`3` desde raíz y `/tmp` (rutas absolutas); `/tmp` efímero eliminado; DB real ausente; `git status`/`git diff --cached` vacíos; `ADR-012` intacto por `@Ingeniero`; sin `commit`/`push`.
+- Verificación: `ADR-012 §7` completo (`MS1`–`MS4`); `C1`/`M2` (aislamiento e instalación fuera de `$PATH`), `I1`/`I2` (proyecciones), `M4` (`related_docs` acotado), defensa en profundidad (`role` inyectado / fuera de capa / tool no registrada) y `0` regresiones.
+
+**Estado tras MS4:** `ADR-012` **`implementado`** (Sprint 012 cerrado). Integración con las skills y embeddings opcionales quedan fuera del incremento (Sprints 013/014).
+
+---
+
 ## 4. Motivo y alternativas descartadas
 
 - **SDK MCP Go externo:** descartado para evitar dependencias volátiles en un protocolo `stdio` JSON-RPC 2.0 simple y mantener `CGO_ENABLED=0` ligero.
@@ -130,7 +150,7 @@
 - [x] `MS1`: pulidos `ADR-011` (`DeleteEdge`, rename puro, `doc:placeholder`, `omitempty` L1/L2 + nil-guard `cmdImpact` `I1`, `relatedDocs` `M4`) y transporte JSON-RPC 2.0 `stdio` (`M1`/`M3`) verificados en verde.
 - [x] `MS2`: catálogo de tools MCP filtrado por rol (`I1`/`I2`, rechazo de `"role"` inyectado) y subcomando `skills-memory mcp` + tests E2E stdin/stdout verificados en verde.
 - [x] `MS3`: `memory/scripts/install-memory.sh` (fuera de `$PATH` `C1`/`M2`), plantillas `opencode`/`antigravity` y `memory/README.md` verificados en verde.
-- [ ] `MS4`: validación real en caliente de `skills-memory mcp` (`architect` y `reviewer` sobre `skills-agents` con DB temporal), aislamiento de `@Ingeniero` y `0` regresiones en Go + 5 suites Bash.
+- [x] `MS4`: validación real en caliente de `skills-memory mcp` (`architect` y `reviewer` sobre `skills-agents` con DB temporal), aislamiento de `@Ingeniero` y `0` regresiones en Go + 5 suites Bash.
 
 ---
 
@@ -141,13 +161,13 @@
 | MS1 | Pulidos `ADR-011` (`I1`/`M4`) + transporte JSON-RPC 2.0 `stdio` (`internal/mcp/server.go`) + tests | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
 | MS2 | Tools MCP por rol (`internal/mcp/tools.go`) + subcomando `skills-memory mcp` + tests E2E | Implementado; auditado `APROBADO para merge`; registrado en `## 3.2` |
 | MS3 | Instalador *opt-in* fuera de `$PATH` (`C1`), plantillas `opencode`/`antigravity` y `memory/README.md` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.3` |
-| MS4 | Validación real en caliente MCP (`architect`/`reviewer`) + cierre | Pendiente de implementación y registro |
+| MS4 | Validación real en caliente MCP (`architect`/`reviewer`) + cierre | Implementado; auditado `APROBADO para merge`; registrado en `## 3.4`; ADR sellado `implementado` |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-*(Certificación incremental por `@Revisor Técnico`; pendiente `MS4`.)*
+*(Certificación incremental completa: `MS1`–`MS4`. `ADR-012` sellado `implementado`.)*
 
 **MS1 (registrado):**
 
@@ -160,6 +180,10 @@
 **MS3 (registrado):**
 
 - `memory/scripts/install-memory.sh`: instalador *opt-in* atómico/idempotente, `CGO_ENABLED=0`, fuera de `$PATH` por defecto (`C1`/`M2`). `memory/examples/opencode-mcp.json` (V1) y `antigravity-mcp.json` (`mcpServers`), instancias `architect`/`reviewer` sin `engineer`/`human`. `memory/README.md`: opt-in install, `skills-memory mcp`, matriz de 10 tools, client setup, aislamiento de `@Ingeniero` en 3 capas (seed `~/.config/opencode`), `jq`, notas Antigravity/V1→V2. `memory/scripts/test_install_memory.sh`: suite de 31 aserciones con E2E del binario instalado. Sin deps Go nuevas.
+
+**MS4 (registrado — cierre):**
+
+- Validación en caliente real y aislada de `skills-memory mcp` (`reviewer` 9 tools / `architect` 8 tools) sobre `sanahujadev/skills-agents` con DB/`XDG` temporales (DB real ausente antes/después); ingest 56 commits/255 files/24 docs `Incomplete=false` e idempotente (re-ingesta 0); `related_docs` 6<12 (`M4`); guardrails `C1` `2/2/2`; `0` regresiones (Go 6 paquetes + `go vet`; instalador `31/31`; 5 suites `840`/`43`/`39`/`38`/`3` raíz+`/tmp`). Cero cambios de código. **`ADR-012` sellado `implementado`.**
 
 ---
 
@@ -176,3 +200,4 @@
 - **2026-12-09 — `Revisor Técnico`**: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`11` archivos, todos bajo `memory/`; `CGO_ENABLED=0 go test ./...` (6 paquetes) + `go vet` OK; binario `9.8 MB`; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked; `go.mod`/`go.sum` intactos). Verificados `A1` (`*Layer1View`/`*Layer2View` `omitempty`), `A2` (`DeleteEdge` no-op + rename puro), `I1` (nil-guard `cmdImpact`), `M1`/`M3` (casos borde JSON-RPC + `-32002`), `M4` (`relatedDocs` acotado); transporte MCP con role injection rechazado sin invocar handler. Observaciones no bloqueantes: `Serve` secuencial, `tools/call` sin `id` ejecuta handler, `writeJSON` ignora encode error. `ADR-012` permanece `en implementación` (pendientes MS2–MS4).
 - **2026-12-09 — `Revisor Técnico`**: certificación `## 3.2` de **MS2** tras `APROBADO para merge` del `git diff --cached` (`8` archivos, todos bajo `memory/`; `CGO_ENABLED=0 go test ./...` (6 paquetes) + `go vet` OK; binario `10 MB`; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked; `go.mod`/`go.sum` intactos). Verificados `C1`/`C2`/`C3` (enums sin `contradiction`/`archived`, con `cross_repo_contract`), `I1` (`query.*Params`), `I2` (`memory_repos` sin `root_path` a no-`human`; `UpsertEdgeAs`/`DeleteNodeAs(layer)`), `I3` (`domain.EdgeLayerFor`), `I4` (ids `crypto/rand`), `M1` (`IngestAll`), `M2` (`tools/call` sin `id` sin efectos), `M3` (catálogo 8/9/10). Ajuste de trazabilidad: `memory/internal/domain/` incorporado a `§6` (aditivo; `ADR-011` sin cambio de contrato). `ADR-012` permanece `en implementación` (pendientes MS3–MS4).
 - **2026-12-09 — `Revisor Técnico`**: certificación `## 3.3` de **MS3** tras `APROBADO para merge` del `git diff --cached` (`5` archivos, todos bajo `memory/`; `bash -n` OK; suite del instalador `31/31` desde raíz y `/tmp` por ruta absoluta; `CGO_ENABLED=0 go test ./...` (6 paquetes) + `go vet` OK; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `install.sh`/`README.md` raíz y `go.mod`/`go.sum` intactos; `worktree == index`; `0` untracked). Verificados `C1`/`M2` (instalador atómico fuera de `$PATH`), plantillas `opencode` V1 (verificado para `1.17.10`) y Antigravity con dos instancias sin `engineer`/`human`; README con la advertencia `C1` de `AGENT_CONFIG_SEED` == `~/.config/opencode` y notas `jq`/V1→V2. Observaciones no bloqueantes (opcionales): `mkdir -p` en build manual, aseverar `--role`, preflight `jq` como test. `ADR-012` permanece `en implementación` (pendiente MS4).
+- **2026-12-09 — `Revisor Técnico`**: cierre `## 3.4` y **sellado `implementado`** de `ADR-012` tras `APROBADO para merge` de la validación en caliente de **MS4** (`0` cambios de código). Evidencia: `skills-memory mcp` reviewer/architect sobre `sanahujadev/skills-agents` con DB/`XDG` temporales (DB real ausente antes/después); ingest 56 commits/255 files/24 docs `Incomplete=false` + re-ingesta 0; `related_docs` 6<12 (`M4`); guardrails `C1` `2/2/2`; Go `go test` (6 paquetes) + `go vet` OK; instalador `31/31` (raíz+`/tmp`); 5 suites `840`/`43`/`39`/`38`/`3` (raíz+`/tmp`); `worktree`/índice limpios; sin `commit` de código. `ADR-012` **`implementado`** (`Sprint 012` cerrado).
