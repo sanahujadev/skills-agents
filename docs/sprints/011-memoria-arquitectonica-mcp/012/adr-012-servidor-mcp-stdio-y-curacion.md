@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-012 |
 | **Título** | Servidor MCP `stdio`, Rol Inmutable Server-Side y Configuración *Opt-In* (`memory/`) |
-| **Estado** | `en implementación — MS1 registrado; pendiente MS2–MS4` |
+| **Estado** | `en implementación — MS2 registrado; pendiente MS3–MS4` |
 | **Fecha** | 2026-12-09 |
 | **PDR de origen** | [`pdr-012-servidor-mcp-stdio-y-curacion.md`](pdr-012-servidor-mcp-stdio-y-curacion.md), aprobado tras auditoría `v0` e integración `v1` (`C1`, `I1`, `I2`, `M1`–`M4`) |
 | **Decisiones relacionadas** | [`../pdr-memoria-arquitectonica-mcp.md`](../pdr-memoria-arquitectonica-mcp.md) (`v2.1`, `aprobado limpio`); [`../011/adr-011-nucleo-datos-e-ingestor-go.md`](../011/adr-011-nucleo-datos-e-ingestor-go.md) (`implementado`, sin cambios) |
@@ -50,6 +50,28 @@
 
 ---
 
+### 3.2. MS2 — Catálogo de tools MCP por rol + subcomando `skills-memory mcp` (2026-12-09)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el `git diff --cached` de MS2 (`8` archivos, todos bajo `memory/`). Evidencia determinista del reporte de `@Ingeniero`, validada estáticamente (sin ejecutar builds ni suites).
+
+**3.2.1 Construido:**
+
+- `memory/internal/domain`: helper aditivo `EdgeLayerFor(rel, fromLayer, toLayer)` (`I3`) que deriva la capa de la relación y revalida con `ValidateEdgeEndpoints`; `supersedes` exige endpoints en la misma capa válida. Sin cambios semánticos en `ADR-011`.
+- `memory/internal/mcp` (nuevo `tools.go`): `RegisterMemoryTools` con catálogo filtrado por construcción (`architect` 8 / `reviewer` 9 / `human` 10), enums exactos (`C1`/`C2`/`C3`: 6/4/10 kinds, `cross_repo_contract` en L3, `active|needs_review|superseded`), sin propiedad `role`; `memory_repos` oculta `root_path` a no-`human` (`I2`); `memory_remember`/`memory_link`/`memory_status`/`memory_delete` delegan en `store.*As` con defensa en profundidad; ids `kind-<16 hex>` con `crypto/rand` (`I4`); `memory_ingest` (`repo`|`all:true`) sobre `ingest.IngestRepo`/`IngestAll` (`M1`).
+- `memory/internal/mcp/server.go`: cierra `M2` (`tools/call` sin `id` no invoca el handler).
+- `memory/cmd/skills-memory`: `runWithIO` (preserva `run`), subcomando `mcp` (`NewServer` `0.2.0` + `RegisterMemoryTools` + `Serve`, rol validado antes de abrir DB/leer `stdin`), reutiliza `domain.EdgeLayerFor` (elimina el helper local) y `usageText` actualizado.
+- Tests: `tools_test.go` (catálogo/enums/proyecciones/guardas/ingest/delete), `server_test.go` (`M2`), `domain_test.go` (`EdgeLayerFor`), `main_test.go` (E2E `stdin`/`stdout` del binario).
+
+**3.2.2 Cobertura y evidencia (auditada estáticamente):**
+
+- Reporte: `CGO_ENABLED=0 go test ./...` (cmd/domain/ingest/mcp/query/store) + `go vet` OK; binario estático `10 MB`; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked; `go.mod`/`go.sum` intactos; `0` cambios fuera de `memory/`.
+- Verificación: `C1`/`C2`/`C3` (enums sin `contradiction`/`archived`, con `cross_repo_contract`), `I1` (`query.*Params`), `I2` (`memory_repos` oculta `root_path`; `UpsertEdgeAs`/`DeleteNodeAs(layer)`), `I3` (`domain.EdgeLayerFor`), `I4` (ids `crypto/rand`), `M1` (`IngestAll`), `M2` (notificación `tools/call` sin efectos), `M3` (conteos 8/9/10).
+- Ajuste de trazabilidad: `memory/internal/domain/` incorporado a `§6` (aditivo; `ADR-011` sin cambio de contrato).
+
+**Estado tras MS2:** transporte y catálogo de tools MCP por rol certificados; pendientes `MS3`–`MS4`. `ADR-012` permanece `en implementación`.
+
+---
+
 ## 4. Motivo y alternativas descartadas
 
 - **SDK MCP Go externo:** descartado para evitar dependencias volátiles en un protocolo `stdio` JSON-RPC 2.0 simple y mantener `CGO_ENABLED=0` ligero.
@@ -74,8 +96,9 @@
 
 | Módulo | Tipo de cambio |
 |---|---|
-| `memory/internal/mcp/` | Implementado (`MS1` transporte; `MS2` pendiente tools) — servidor JSON-RPC 2.0 `stdio` con rol inmutable |
-| `memory/cmd/skills-memory/` | Implementado (`MS1` nil-guard `cmdImpact` `I1`; `MS2` pendiente subcomando `mcp`) |
+| `memory/internal/mcp/` | Implementado (`MS1` transporte; `MS2` tools por rol) — servidor JSON-RPC 2.0 `stdio` con rol inmutable y catálogo 8/9/10 |
+| `memory/cmd/skills-memory/` | Implementado (`MS1` nil-guard `cmdImpact` `I1`; `MS2` subcomando `mcp` + `runWithIO`) |
+| `memory/internal/domain/` | Implementado (`MS2`) — helper aditivo `EdgeLayerFor` (`I3`), sin cambio semántico en `ADR-011` |
 | `memory/internal/store/`, `ingest/`, `query/` | Implementado (`MS1`) — `DeleteEdge`, rename puro, `doc:placeholder`, `omitempty` L1/L2 y `relatedDocs` acotado |
 | `memory/scripts/`, `memory/examples/`, `memory/README.md` | Pendiente (`MS3`) — instalador *opt-in* fuera de `$PATH`, plantillas MCP y docs |
 
@@ -84,7 +107,7 @@
 ## 7. Criterio de implementación completa
 
 - [x] `MS1`: pulidos `ADR-011` (`DeleteEdge`, rename puro, `doc:placeholder`, `omitempty` L1/L2 + nil-guard `cmdImpact` `I1`, `relatedDocs` `M4`) y transporte JSON-RPC 2.0 `stdio` (`M1`/`M3`) verificados en verde.
-- [ ] `MS2`: catálogo de tools MCP filtrado por rol (`I1`/`I2`, rechazo de `"role"` inyectado) y subcomando `skills-memory mcp` + tests E2E stdin/stdout verificados en verde.
+- [x] `MS2`: catálogo de tools MCP filtrado por rol (`I1`/`I2`, rechazo de `"role"` inyectado) y subcomando `skills-memory mcp` + tests E2E stdin/stdout verificados en verde.
 - [ ] `MS3`: `memory/scripts/install-memory.sh` (fuera de `$PATH` `C1`/`M2`), plantillas `opencode`/`antigravity` y `memory/README.md` verificados en verde.
 - [ ] `MS4`: validación real en caliente de `skills-memory mcp` (`architect` y `reviewer` sobre `skills-agents` con DB temporal), aislamiento de `@Ingeniero` y `0` regresiones en Go + 5 suites Bash.
 
@@ -95,7 +118,7 @@
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
 | MS1 | Pulidos `ADR-011` (`I1`/`M4`) + transporte JSON-RPC 2.0 `stdio` (`internal/mcp/server.go`) + tests | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
-| MS2 | Tools MCP por rol (`internal/mcp/tools.go`) + subcomando `skills-memory mcp` + tests E2E | Pendiente de implementación y registro |
+| MS2 | Tools MCP por rol (`internal/mcp/tools.go`) + subcomando `skills-memory mcp` + tests E2E | Implementado; auditado `APROBADO para merge`; registrado en `## 3.2` |
 | MS3 | Instalador *opt-in* fuera de `$PATH` (`C1`), plantillas `opencode`/`antigravity` y `memory/README.md` | Pendiente de implementación y registro |
 | MS4 | Validación real en caliente MCP (`architect`/`reviewer`) + cierre | Pendiente de implementación y registro |
 
@@ -103,11 +126,15 @@
 
 ## 9. Features resueltos en este incremento
 
-*(Pendiente de certificación incremental por `@Revisor Técnico` en `MS2`–`MS4`.)*
+*(Certificación incremental por `@Revisor Técnico`; pendiente `MS3`–`MS4`.)*
 
 **MS1 (registrado):**
 
 - `memory/internal/{store,ingest,query}`: `DeleteEdge` idempotente, rename puro, `doc:placeholder`, `*Layer1View`/`*Layer2View` `omitempty` (nil en `architect`) y `relatedDocs` acotado (`M4`). `cmd/skills-memory`: nil-guard `cmdImpact` (`I1`). `memory/internal/mcp` (nuevo, stdlib): servidor JSON-RPC 2.0 `stdio` con rol inmutable, framing `4 MB`, `-32002`, casos borde `M1`, rechazo de `role` inyectado; tests. Sin deps nuevas.
+
+**MS2 (registrado):**
+
+- `memory/internal/domain`: `EdgeLayerFor` aditivo (`I3`). `memory/internal/mcp`: `RegisterMemoryTools` con catálogo por rol `8/9/10`, enums exactos (`C1`/`C2`/`C3`), sin propiedad `role`, `memory_repos` sin `root_path` a no-`human` (`I2`), `memory_ingest` (`M1`), ids `crypto/rand` (`I4`); `server.go` cierra `M2`. `cmd/skills-memory`: subcomando `mcp` + `runWithIO` + reutilización de `domain.EdgeLayerFor`. Tests sociables + E2E del binario. Sin deps nuevas.
 
 ---
 
@@ -122,3 +149,4 @@
 
 - **2026-12-09 — `Arquitecto`**: inicialización de `ADR-012` tras aprobar `PDR-012` `v1` (con `C1`, `I1`, `I2` y `M1`–`M4` integrados); estado `en implementación`.
 - **2026-12-09 — `Revisor Técnico`**: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`11` archivos, todos bajo `memory/`; `CGO_ENABLED=0 go test ./...` (6 paquetes) + `go vet` OK; binario `9.8 MB`; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked; `go.mod`/`go.sum` intactos). Verificados `A1` (`*Layer1View`/`*Layer2View` `omitempty`), `A2` (`DeleteEdge` no-op + rename puro), `I1` (nil-guard `cmdImpact`), `M1`/`M3` (casos borde JSON-RPC + `-32002`), `M4` (`relatedDocs` acotado); transporte MCP con role injection rechazado sin invocar handler. Observaciones no bloqueantes: `Serve` secuencial, `tools/call` sin `id` ejecuta handler, `writeJSON` ignora encode error. `ADR-012` permanece `en implementación` (pendientes MS2–MS4).
+- **2026-12-09 — `Revisor Técnico`**: certificación `## 3.2` de **MS2** tras `APROBADO para merge` del `git diff --cached` (`8` archivos, todos bajo `memory/`; `CGO_ENABLED=0 go test ./...` (6 paquetes) + `go vet` OK; binario `10 MB`; 5 suites Bash `840`/`43`/`39`/`38`/`3`; `worktree == index`; `0` untracked; `go.mod`/`go.sum` intactos). Verificados `C1`/`C2`/`C3` (enums sin `contradiction`/`archived`, con `cross_repo_contract`), `I1` (`query.*Params`), `I2` (`memory_repos` sin `root_path` a no-`human`; `UpsertEdgeAs`/`DeleteNodeAs(layer)`), `I3` (`domain.EdgeLayerFor`), `I4` (ids `crypto/rand`), `M1` (`IngestAll`), `M2` (`tools/call` sin `id` sin efectos), `M3` (catálogo 8/9/10). Ajuste de trazabilidad: `memory/internal/domain/` incorporado a `§6` (aditivo; `ADR-011` sin cambio de contrato). `ADR-012` permanece `en implementación` (pendientes MS3–MS4).

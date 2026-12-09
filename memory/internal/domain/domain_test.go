@@ -246,3 +246,37 @@ func TestValidateNode(t *testing.T) {
 		t.Fatal("layer-1 body over 240 chars must be rejected")
 	}
 }
+
+// GIVEN relation/endpoint-layer combinations
+// WHEN EdgeLayerFor runs
+// THEN single-layer relations map correctly, supersedes derives its layer from equal endpoints, and cross-layer endpoint mismatches fail (I3)
+// WHY the shared helper must replace the CLI-local mapping without semantic drift
+func TestEdgeLayerFor(t *testing.T) {
+	tests := []struct {
+		rel            domain.EdgeRelation
+		from, to       domain.Layer
+		want           domain.Layer
+		wantErr        bool
+	}{
+		{domain.RelTouches, domain.LayerHard, domain.LayerHard, domain.LayerHard, false},
+		{domain.RelAppliesTo, domain.LayerGranular, domain.LayerHard, domain.LayerGranular, false},
+		{domain.RelContradicts, domain.LayerGranular, domain.LayerGranular, domain.LayerGranular, false},
+		{domain.RelDependsOn, domain.LayerMacro, domain.LayerMacro, domain.LayerMacro, false},
+		{domain.RelCrossRepoContract, domain.LayerMacro, domain.LayerMacro, domain.LayerMacro, false},
+		{domain.RelSupersedes, domain.LayerGranular, domain.LayerGranular, domain.LayerGranular, false},
+		{domain.RelSupersedes, domain.LayerMacro, domain.LayerMacro, domain.LayerMacro, false},
+		{domain.RelSupersedes, domain.LayerGranular, domain.LayerMacro, 0, true},
+		{domain.RelAppliesTo, domain.LayerHard, domain.LayerGranular, 0, true},
+		{domain.RelTouches, domain.LayerGranular, domain.LayerGranular, 0, true},
+		{domain.EdgeRelation("unknown"), domain.LayerMacro, domain.LayerMacro, 0, true},
+	}
+	for _, tc := range tests {
+		got, err := domain.EdgeLayerFor(tc.rel, tc.from, tc.to)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("EdgeLayerFor(%q,%d,%d) err=%v, wantErr=%v", tc.rel, tc.from, tc.to, err, tc.wantErr)
+		}
+		if !tc.wantErr && got != tc.want {
+			t.Fatalf("EdgeLayerFor(%q,%d,%d) = %d, want %d", tc.rel, tc.from, tc.to, got, tc.want)
+		}
+	}
+}

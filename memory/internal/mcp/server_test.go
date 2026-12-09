@@ -218,7 +218,9 @@ func TestToolsCallErrors(t *testing.T) {
 // WHY JSON-RPC notifications must not produce output
 func TestToolsCallNotificationNoResponse(t *testing.T) {
 	s := newTestServer(t)
+	called := false
 	s.RegisterTool(ToolDef{Name: "t"}, func(context.Context, map[string]any) (ToolResult, error) {
+		called = true
 		return ToolResult{Content: []ContentItem{{Type: "text", Text: "ok"}}}, nil
 	})
 	responses := serve(t, s,
@@ -227,6 +229,9 @@ func TestToolsCallNotificationNoResponse(t *testing.T) {
 	)
 	if len(responses) != 1 {
 		t.Fatalf("responses = %d, want only the initialize response", len(responses))
+	}
+	if called {
+		t.Fatal("tools/call notification must not invoke the handler (M2)")
 	}
 }
 

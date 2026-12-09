@@ -172,6 +172,31 @@ func ValidateEdgeEndpoints(rel EdgeRelation, layer, fromLayer, toLayer Layer) er
 	return nil
 }
 
+// EdgeLayerFor derives the edge layer from the relation and both endpoint layers.
+// supersedes exists in all three layers, so the relation alone is insufficient (I3).
+func EdgeLayerFor(rel EdgeRelation, fromLayer, toLayer Layer) (Layer, error) {
+	var layer Layer
+	switch rel {
+	case RelTouches, RelImplements:
+		layer = LayerHard
+	case RelAppliesTo, RelContradicts:
+		layer = LayerGranular
+	case RelDependsOn, RelDefers, RelCrossRepoContract:
+		layer = LayerMacro
+	case RelSupersedes:
+		if !fromLayer.Valid() || fromLayer != toLayer {
+			return 0, fmt.Errorf("%w: supersedes endpoints must share a valid layer", ErrInvalidEdge)
+		}
+		layer = fromLayer
+	default:
+		return 0, fmt.Errorf("%w: unknown relation %q", ErrInvalidEdge, rel)
+	}
+	if err := ValidateEdgeEndpoints(rel, layer, fromLayer, toLayer); err != nil {
+		return 0, err
+	}
+	return layer, nil
+}
+
 // Status is the lifecycle of a node.
 type Status string
 

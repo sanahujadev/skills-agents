@@ -232,6 +232,10 @@ func (s *Server) handleLine(ctx context.Context, line string) {
 			}
 			return
 		}
+		// M2: a tools/call notification must not invoke the handler (no side effects).
+		if !hasID {
+			return
+		}
 		result, rpcErr := s.callTool(ctx, params)
 		if rpcErr != nil {
 			if hasID {

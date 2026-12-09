@@ -19,6 +19,7 @@ import (
 
 	"github.com/sanahujadev/skills-agents/memory/internal/domain"
 	"github.com/sanahujadev/skills-agents/memory/internal/ingest"
+	"github.com/sanahujadev/skills-agents/memory/internal/mcp"
 	"github.com/sanahujadev/skills-agents/memory/internal/query"
 	"github.com/sanahujadev/skills-agents/memory/internal/store"
 )
@@ -119,6 +120,10 @@ func parseArgs(args []string) (cliOptions, error) {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	return runWithIO(args, os.Stdin, stdout, stderr)
+}
+
+func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	opt, err := parseArgs(args)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -163,14 +168,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	defer func() { _ = st.Close() }()
 
-	if err := dispatch(context.Background(), opt, role, st, stdout); err != nil {
+	if err := dispatch(context.Background(), opt, role, st, stdin, stdout, stderr); err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitCode(err)
 	}
 	return 0
 }
 
-func dispatch(ctx context.Context, opt cliOptions, role domain.Role, st *store.Store, stdout io.Writer) error {
+func dispatch(ctx context.Context, opt cliOptions, role domain.Role, st *store.Store, stdin io.Reader, stdout, stderr io.Writer) error {
 	switch opt.subcommand {
 	case "ingest":
 		return cmdIngest(ctx, opt, st, stdout)
@@ -190,6 +195,18 @@ func dispatch(ctx context.Context, opt cliOptions, role domain.Role, st *store.S
 		return cmdContextPack(ctx, opt, role, st, stdout)
 	case "roadmap":
 		return cmdRoadmap(ctx, opt, role, st, stdout)
+	case "mcp":
+		if len(opt.positionals) != 0 {
+			return usagef("mcp takes no positional arguments")
+		}
+		srv, err := mcp.NewServer("skills-memory", "0.2.0", role)
+		if err != nil {
+			return err
+		}
+		if err := mcp.RegisterMemoryTools(srv, st, query.New(st), role); err != nil {
+			return err
+		}
+		return srv.Serve(ctx, stdin, stdout, stderr)
 	default:
 		return usagef("unknown subcommand %q", opt.subcommand)
 	}
@@ -353,7 +370,7 @@ func cmdLink(ctx context.Context, opt cliOptions, role domain.Role, st *store.St
 		return err
 	}
 	rel := domain.EdgeRelation(relStr)
-	layer, err := edgeLayerFor(rel, fromNode.Layer, toNode.Layer)
+	layer, err := domain.EdgeLayerFor(rel, fromNode.Layer, toNode.Layer)
 	if err != nil {
 		return err
 	}
@@ -368,30 +385,6 @@ func cmdLink(ctx context.Context, opt cliOptions, role domain.Role, st *store.St
 	return nil
 }
 
-// edgeLayerFor derives the edge layer from the endpoints (A2). supersedes exists in
-// all three layers, so the relation alone is not enough.
-func edgeLayerFor(rel domain.EdgeRelation, fromLayer, toLayer domain.Layer) (domain.Layer, error) {
-	switch rel {
-	case domain.RelTouches, domain.RelImplements:
-		return domain.LayerHard, nil
-	case domain.RelAppliesTo:
-		if fromLayer != domain.LayerGranular || toLayer != domain.LayerHard {
-			return 0, fmt.Errorf("%w: applies_to requires layer 2 -> layer 1", domain.ErrInvalidEdge)
-		}
-		return domain.LayerGranular, nil
-	case domain.RelContradicts:
-		return domain.LayerGranular, nil
-	case domain.RelDependsOn, domain.RelDefers, domain.RelCrossRepoContract:
-		return domain.LayerMacro, nil
-	case domain.RelSupersedes:
-		if fromLayer != toLayer {
-			return 0, fmt.Errorf("%w: supersedes endpoints must share a layer", domain.ErrInvalidEdge)
-		}
-		return fromLayer, nil
-	default:
-		return 0, fmt.Errorf("%w: unknown relation %q", domain.ErrInvalidEdge, rel)
-	}
-}
 
 func cmdStatus(ctx context.Context, opt cliOptions, role domain.Role, st *store.Store, stdout io.Writer) error {
 	id := opt.last("id")
@@ -565,6 +558,7 @@ Commands:
   impact <target> [--repo <slug>] [--limit N]
   context-pack <target> [--repo <slug>]
   roadmap [--repo <slug>] [--status <s>] [--include-superseded]
+  mcp [--db <path>] --role <architect|reviewer|human>   JSON-RPC 2.0 stdio server
 
 Exit codes: 0 success; 1 operational/not found; 2 invalid usage or forbidden role.
 `

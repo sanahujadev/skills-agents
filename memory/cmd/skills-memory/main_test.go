@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -249,4 +250,176 @@ func TestCLIEndToEnd(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &after); err != nil || len(after) == 0 {
 		t.Fatalf("soft facts lost after remove: %s (%v)", stdout, err)
 	}
+}
+
+// --- MCP E2E session helpers ------------------------------------------------
+
+type mcpSession struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	dec    *json.Decoder
+	stderr bytes.Buffer
+}
+
+func startMCP(t *testing.T, bin, role, db string) *mcpSession {
+	t.Helper()
+	cmd := exec.Command(bin, "mcp", "--role", role, "--db", db)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("StdinPipe: %v", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe: %v", err)
+	}
+	s := &mcpSession{cmd: cmd, stdin: stdin, dec: json.NewDecoder(stdout)}
+	cmd.Stderr = &s.stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start mcp: %v", err)
+	}
+	return s
+}
+
+func (s *mcpSession) request(t *testing.T, id int, method string, params any) map[string]any {
+	t.Helper()
+	req := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+	if params != nil {
+		req["params"] = params
+	}
+	b, _ := json.Marshal(req)
+	if _, err := s.stdin.Write(append(b, '\n')); err != nil {
+		t.Fatalf("write %s: %v", method, err)
+	}
+	var resp map[string]any
+	if err := s.dec.Decode(&resp); err != nil {
+		t.Fatalf("decode %s: %v (stderr=%s)", method, err, s.stderr.String())
+	}
+	return resp
+}
+
+func (s *mcpSession) notify(t *testing.T, method string) {
+	t.Helper()
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
+	if _, err := s.stdin.Write(append(b, '\n')); err != nil {
+		t.Fatalf("notify %s: %v", method, err)
+	}
+}
+
+func (s *mcpSession) close(t *testing.T) {
+	t.Helper()
+	_ = s.stdin.Close()
+	if err := s.cmd.Wait(); err != nil {
+		t.Fatalf("mcp wait: %v (stderr=%s)", err, s.stderr.String())
+	}
+}
+
+func rpcResult(t *testing.T, resp map[string]any) map[string]any {
+	t.Helper()
+	r, ok := resp["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected result, got %+v", resp)
+	}
+	return r
+}
+
+func rpcToolText(t *testing.T, resp map[string]any) string {
+	t.Helper()
+	content, ok := rpcResult(t, resp)["content"].([]any)
+	if !ok || len(content) == 0 {
+		t.Fatalf("tool content missing: %+v", resp)
+	}
+	text, _ := content[0].(map[string]any)["text"].(string)
+	return text
+}
+
+func rpcToolError(t *testing.T, resp map[string]any) bool {
+	t.Helper()
+	b, _ := rpcResult(t, resp)["isError"].(bool)
+	return b
+}
+
+// GIVEN the compiled binary and a registered temp repo
+// WHEN two real MCP sessions run (reviewer then architect)
+// THEN tools are role-filtered, ingestion/curation work, and architect output omits L1/L2 (I1/I2/M3)
+// WHY the transport must be exercised end-to-end over real pipes
+func TestMCPEndToEnd(t *testing.T) {
+	bin := buildBinary(t)
+	db := filepath.Join(t.TempDir(), "memory.db")
+	repoDir := newGitRepo(t)
+	writeFile(t, repoDir, "remote/poller.sh", "#!/bin/sh\n")
+	writeFile(t, repoDir, "docs/sprints/001/adr-001-demo.md", "# Demo\n\n| **Estado** | `implementado` |\n")
+	commitAll(t, repoDir, "init")
+	stdout, stderr, code := runCLI(t, bin, "repo", "add", repoDir, "--slug", "acme/site", "--role", "human", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "mcp repo add")
+
+	// C5: no role / engineer exits 2 before reading stdin and writes no stdout.
+	for _, args := range [][]string{
+		{"mcp", "--db", db},
+		{"mcp", "--role", "engineer", "--db", db},
+	} {
+		stdout, stderr, code = runCLI(t, bin, args...)
+		mustCode(t, 2, stdout, stderr, code, args...)
+		if strings.TrimSpace(stdout) != "" {
+			t.Fatalf("mcp %v wrote stdout: %q", args, stdout)
+		}
+	}
+
+	// Reviewer session.
+	rs := startMCP(t, bin, "reviewer", db)
+	if v := rpcResult(t, rs.request(t, 1, "initialize", map[string]any{"protocolVersion": "2024-11-05"}))["protocolVersion"]; v != "2024-11-05" {
+		t.Fatalf("reviewer protocol = %v", v)
+	}
+	rs.notify(t, "notifications/initialized")
+	tools := rpcResult(t, rs.request(t, 2, "tools/list", nil))["tools"].([]any)
+	if len(tools) != 9 {
+		t.Fatalf("reviewer tools = %d, want 9", len(tools))
+	}
+	if rpcToolError(t, rs.request(t, 3, "tools/call", map[string]any{"name": "memory_ingest", "arguments": map[string]any{"repo": "acme/site"}})) {
+		t.Fatal("reviewer memory_ingest failed")
+	}
+	remember := rs.request(t, 4, "tools/call", map[string]any{"name": "memory_remember", "arguments": map[string]any{
+		"kind": "invariant", "title": "Invariant X", "source": "adr:1", "repo": "acme/site",
+		"applies_to": []string{"file:acme/site:remote/poller.sh"},
+	}})
+	if rpcToolError(t, remember) {
+		t.Fatalf("reviewer memory_remember failed: %s", rpcToolText(t, remember))
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal([]byte(rpcToolText(t, remember)), &created)
+	pack := rs.request(t, 5, "tools/call", map[string]any{"name": "memory_context_pack", "arguments": map[string]any{"target": "remote/poller.sh", "repo": "acme/site"}})
+	if !strings.Contains(rpcToolText(t, pack), created.ID) {
+		t.Fatalf("reviewer context-pack missing invariant %s: %s", created.ID, rpcToolText(t, pack))
+	}
+	repos := rs.request(t, 6, "tools/call", map[string]any{"name": "memory_repos", "arguments": map[string]any{}})
+	if strings.Contains(rpcToolText(t, repos), "root_path") {
+		t.Fatal("reviewer memory_repos leaked root_path")
+	}
+	rs.close(t)
+
+	// Architect session (same DB).
+	as := startMCP(t, bin, "architect", db)
+	as.request(t, 1, "initialize", nil)
+	as.notify(t, "notifications/initialized")
+	tools = rpcResult(t, as.request(t, 2, "tools/list", nil))["tools"].([]any)
+	if len(tools) != 8 {
+		t.Fatalf("architect tools = %d, want 8", len(tools))
+	}
+	remember = as.request(t, 3, "tools/call", map[string]any{"name": "memory_remember", "arguments": map[string]any{
+		"kind": "contract", "title": "Remote contract", "source": "adr:10", "repo": "acme/site",
+	}})
+	if rpcToolError(t, remember) {
+		t.Fatalf("architect memory_remember failed: %s", rpcToolText(t, remember))
+	}
+	impact := as.request(t, 4, "tools/call", map[string]any{"name": "memory_impact", "arguments": map[string]any{"target": "remote/poller.sh", "repo": "acme/site"}})
+	impactText := rpcToolText(t, impact)
+	if strings.Contains(impactText, `"layer1"`) || strings.Contains(impactText, `"layer2"`) {
+		t.Fatalf("architect impact leaked layer1/layer2: %s", impactText)
+	}
+	repos = as.request(t, 5, "tools/call", map[string]any{"name": "memory_repos", "arguments": map[string]any{}})
+	if strings.Contains(rpcToolText(t, repos), "root_path") {
+		t.Fatal("architect memory_repos leaked root_path")
+	}
+	as.close(t)
 }
