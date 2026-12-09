@@ -2,6 +2,7 @@ package query_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -96,8 +97,15 @@ func TestImpactArchitectOnlyLayer3(t *testing.T) {
 	if res.Target != nil {
 		t.Fatalf("architect target leaked: %+v", res.Target)
 	}
-	if len(res.Layer1.Commits) != 0 || len(res.Layer1.Docs) != 0 || len(res.Layer2.Invariants) != 0 {
+	if res.Layer1 != nil || res.Layer2 != nil {
 		t.Fatalf("architect leaked L1/L2 data: %+v", res)
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal architect impact: %v", err)
+	}
+	if strings.Contains(string(raw), `"layer1"`) || strings.Contains(string(raw), `"layer2"`) {
+		t.Fatalf("architect JSON must omit layer1/layer2: %s", raw)
 	}
 	if len(res.Layer3.Nodes) == 0 {
 		t.Fatal("architect should see the layer-3 context")
@@ -211,5 +219,59 @@ func TestImpactTargetResolution(t *testing.T) {
 	}
 	if _, err := svc.Impact(ctx, domain.RoleReviewer, query.ImpactParams{Target: "nope"}); !errors.Is(err, query.ErrNotFound) {
 		t.Fatalf("unknown target error = %v, want ErrNotFound", err)
+	}
+}
+
+// GIVEN two repo ADRs where only ADR-001 was implemented by a commit touching a.go
+// WHEN reviewer Impact runs on a.go
+// THEN related docs contain ADR-001 and exclude the unrelated ADR-002 (M4)
+// WHY file context must not leak every ADR in the repository
+func TestRelatedDocsBounded(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "memory.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	const slug = "acme/site"
+	if err := st.AddRepo(ctx, domain.Repo{Slug: slug, RootPath: "/tmp/acme"}); err != nil {
+		t.Fatalf("AddRepo: %v", err)
+	}
+	nodes := []domain.Node{
+		{ID: "file:acme/site:a.go", Layer: domain.LayerHard, Kind: domain.KindFile, RepoSlug: pstr(slug), Title: "a.go", Source: "git:c1", Status: domain.StatusActive},
+		{ID: "commit:acme/site:c1", Layer: domain.LayerHard, Kind: domain.KindCommit, RepoSlug: pstr(slug), Title: "c1", Body: "c1", Source: "git:c1", Status: domain.StatusActive},
+		{ID: "adr:acme/site:001", Layer: domain.LayerHard, Kind: domain.KindADR, RepoSlug: pstr(slug), Title: "ADR 1", Source: "doc:a", Status: domain.StatusActive},
+		{ID: "adr:acme/site:002", Layer: domain.LayerHard, Kind: domain.KindADR, RepoSlug: pstr(slug), Title: "ADR 2", Source: "doc:b", Status: domain.StatusActive},
+	}
+	for _, n := range nodes {
+		if err := st.UpsertNode(ctx, n); err != nil {
+			t.Fatalf("UpsertNode(%s): %v", n.ID, err)
+		}
+	}
+	edges := []domain.Edge{
+		{FromID: "commit:acme/site:c1", ToID: "file:acme/site:a.go", Relation: domain.RelTouches, Layer: domain.LayerHard, Source: "git:c1"},
+		{FromID: "commit:acme/site:c1", ToID: "adr:acme/site:001", Relation: domain.RelImplements, Layer: domain.LayerHard, Source: "git:c1"},
+	}
+	for _, e := range edges {
+		if err := st.UpsertEdge(ctx, e); err != nil {
+			t.Fatalf("UpsertEdge(%s->%s): %v", e.FromID, e.ToID, err)
+		}
+	}
+	res, err := query.New(st).Impact(ctx, domain.RoleReviewer, query.ImpactParams{Target: "a.go", RepoSlug: slug})
+	if err != nil {
+		t.Fatalf("Impact: %v", err)
+	}
+	if res.Layer1 == nil {
+		t.Fatal("reviewer layer1 must be present")
+	}
+	ids := map[string]bool{}
+	for _, d := range res.Layer1.Docs {
+		ids[d.ID] = true
+	}
+	if !ids["adr:acme/site:001"] {
+		t.Fatalf("related ADR-001 missing: %+v", ids)
+	}
+	if ids["adr:acme/site:002"] {
+		t.Fatalf("unrelated ADR-002 leaked into file context: %+v", ids)
 	}
 }

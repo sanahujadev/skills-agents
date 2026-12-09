@@ -77,8 +77,8 @@ type Layer3View struct {
 // ImpactResult is the role-projected impact view.
 type ImpactResult struct {
 	Target *domain.Node `json:"target,omitempty"`
-	Layer1 Layer1View   `json:"layer1"`
-	Layer2 Layer2View   `json:"layer2"`
+	Layer1 *Layer1View  `json:"layer1,omitempty"`
+	Layer2 *Layer2View  `json:"layer2,omitempty"`
 	Layer3 Layer3View   `json:"layer3"`
 }
 
@@ -299,8 +299,8 @@ func (s *Service) fullImpact(ctx context.Context, target domain.Node, limit int)
 	if err != nil {
 		return res, err
 	}
-	res.Layer1 = Layer1View{Commits: commits, Docs: docs}
-	res.Layer2 = l2
+	res.Layer1 = &Layer1View{Commits: commits, Docs: docs}
+	res.Layer2 = &l2
 	res.Layer3 = l3
 	return res, nil
 }
@@ -346,7 +346,26 @@ func (s *Service) recentCommits(ctx context.Context, target domain.Node, limit i
 
 func (s *Service) relatedDocs(ctx context.Context, target domain.Node, limit int) ([]domain.Node, error) {
 	var docs []domain.Node
-	if target.RepoSlug != nil {
+	if target.Kind == domain.KindFile {
+		// M4: for a file, only link ADRs/PDRs through commits that touched it
+		// (touches -> commit -> implements -> adr/pdr) plus docs linked directly to
+		// the file node. Unrelated repo docs must not leak into the file context.
+		touches, err := s.st.ListEdgesByTarget(ctx, target.ID, []domain.EdgeRelation{domain.RelTouches})
+		if err != nil {
+			return nil, err
+		}
+		for _, te := range touches {
+			impls, err := s.st.ListEdgesBySource(ctx, te.FromID, []domain.EdgeRelation{domain.RelImplements})
+			if err != nil {
+				return nil, err
+			}
+			for _, ie := range impls {
+				if n, err := s.st.GetNode(ctx, ie.ToID); err == nil && (n.Kind == domain.KindADR || n.Kind == domain.KindPDR) {
+					docs = append(docs, n)
+				}
+			}
+		}
+	} else if target.RepoSlug != nil {
 		d, err := s.st.ListNodesByFilter(ctx, []domain.Layer{domain.LayerHard}, *target.RepoSlug,
 			[]domain.NodeKind{domain.KindADR, domain.KindPDR}, false, 0)
 		if err != nil {

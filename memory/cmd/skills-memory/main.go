@@ -452,7 +452,16 @@ func cmdImpact(ctx context.Context, opt cliOptions, role domain.Role, st *store.
 	if opt.has("json") {
 		return writeJSON(stdout, res)
 	}
-	fmt.Fprintf(stdout, "target=%s layer1=%d layer2=%d layer3=%d\n", opt.positionals[0], len(res.Layer1.Commits)+len(res.Layer1.Docs), len(res.Layer2.Invariants)+len(res.Layer2.Gotchas)+len(res.Layer2.Runbooks)+len(res.Layer2.Incidents), len(res.Layer3.Nodes))
+	// I1: architect results have nil Layer1/Layer2; guard before formatting text.
+	layer1 := 0
+	if res.Layer1 != nil {
+		layer1 = len(res.Layer1.Commits) + len(res.Layer1.Docs)
+	}
+	layer2 := 0
+	if res.Layer2 != nil {
+		layer2 = len(res.Layer2.Invariants) + len(res.Layer2.Gotchas) + len(res.Layer2.Runbooks) + len(res.Layer2.Incidents)
+	}
+	fmt.Fprintf(stdout, "target=%s layer1=%d layer2=%d layer3=%d\n", opt.positionals[0], layer1, layer2, len(res.Layer3.Nodes))
 	return nil
 }
 

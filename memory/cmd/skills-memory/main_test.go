@@ -186,6 +186,12 @@ func TestCLIEndToEnd(t *testing.T) {
 			t.Fatalf("architect impact leaked %s:\n%s", bad, stdout)
 		}
 	}
+	// I1: architect text-mode impact must not panic on the nil Layer1/Layer2 views.
+	stdout, stderr, code = runCLI(t, bin, "impact", "file:acme/site:a.txt", "--role", "architect", "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "architect impact text")
+	if !strings.Contains(stdout, "layer1=0") || !strings.Contains(stdout, "layer2=0") {
+		t.Fatalf("architect text impact = %q", stdout)
+	}
 
 	// context-pack: reviewer invariants block, architect L3 only
 	stdout, stderr, code = runCLI(t, bin, "context-pack", "file:acme/site:a.txt", "--role", "reviewer", "--db", db)

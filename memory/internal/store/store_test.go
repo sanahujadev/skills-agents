@@ -356,3 +356,15 @@ func TestUpdateNodeStatusAsPermissions(t *testing.T) {
 		t.Fatal("reviewer must not transition layer 3")
 	}
 }
+
+// GIVEN an edge that does not exist
+// WHEN DeleteEdge runs
+// THEN it is a no-op (A2)
+// WHY rename ingestion must not fail when the old relation is absent
+func TestDeleteEdgeNoOp(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	if err := s.DeleteEdge(ctx, "missing-from", "missing-to", domain.RelAppliesTo); err != nil {
+		t.Fatalf("DeleteEdge on missing edge = %v, want nil", err)
+	}
+}

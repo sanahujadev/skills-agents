@@ -75,7 +75,7 @@ func parseDocs(ctx context.Context, st *store.Store, slug, root string) (int, er
 		if kind == domain.KindADR && strings.Contains(strings.ToLower(status), "superado") {
 			if m := superadoRe.FindStringSubmatch(content); m != nil && m[1] != id {
 				otherID := "adr:" + slug + ":" + m[1]
-				if err := ensurePlaceholder(ctx, st, slug, domain.KindADR, m[1], ""); err != nil {
+				if err := ensurePlaceholder(ctx, st, slug, domain.KindADR, m[1], "doc:placeholder"); err != nil {
 					return count, err
 				}
 				if err := st.UpsertEdge(ctx, domain.Edge{FromID: otherID, ToID: nodeID, Relation: domain.RelSupersedes, Layer: domain.LayerHard, Source: "doc:" + rel}); err != nil {

@@ -196,6 +196,10 @@ func ingestCommit(ctx context.Context, st *store.Store, root, slug, sha, head st
 					if err := st.UpsertEdge(ctx, domain.Edge{FromID: n.ID, ToID: newID, Relation: domain.RelAppliesTo, Layer: domain.LayerGranular, Source: "git:" + sha}); err != nil {
 						return 0, 0, err
 					}
+					// Pure migration: the old applies_to must not survive (A2 no-op safe).
+					if err := st.DeleteEdge(ctx, n.ID, oldID, domain.RelAppliesTo); err != nil {
+						return 0, 0, err
+					}
 					if n.Status == domain.StatusActive {
 						if err := st.UpdateNodeStatus(ctx, n.ID, domain.StatusNeedsReview, n.VerifiedCommit); err != nil {
 							return 0, 0, err
@@ -316,7 +320,7 @@ var (
 func ingestImplements(ctx context.Context, st *store.Store, slug, sha, commitID, body string) error {
 	for _, line := range implementsRe.FindAllString(body, -1) {
 		for _, ref := range pdrRefRe.FindAllStringSubmatch(line, -1) {
-			if err := ensurePlaceholder(ctx, st, slug, domain.KindPDR, ref[1], sha); err != nil {
+			if err := ensurePlaceholder(ctx, st, slug, domain.KindPDR, ref[1], "git:"+sha); err != nil {
 				return err
 			}
 			if err := linkImplements(ctx, st, commitID, domain.KindPDR, slug, ref[1], sha); err != nil {
@@ -324,7 +328,7 @@ func ingestImplements(ctx context.Context, st *store.Store, slug, sha, commitID,
 			}
 		}
 		for _, ref := range adrRefRe.FindAllStringSubmatch(line, -1) {
-			if err := ensurePlaceholder(ctx, st, slug, domain.KindADR, ref[1], sha); err != nil {
+			if err := ensurePlaceholder(ctx, st, slug, domain.KindADR, ref[1], "git:"+sha); err != nil {
 				return err
 			}
 			if err := linkImplements(ctx, st, commitID, domain.KindADR, slug, ref[1], sha); err != nil {
@@ -335,7 +339,7 @@ func ingestImplements(ctx context.Context, st *store.Store, slug, sha, commitID,
 	return nil
 }
 
-func ensurePlaceholder(ctx context.Context, st *store.Store, slug string, kind domain.NodeKind, nnn, sha string) error {
+func ensurePlaceholder(ctx context.Context, st *store.Store, slug string, kind domain.NodeKind, nnn, source string) error {
 	id := string(kind) + ":" + slug + ":" + nnn
 	if _, err := st.GetNode(ctx, id); err == nil {
 		return nil
@@ -349,7 +353,7 @@ func ensurePlaceholder(ctx context.Context, st *store.Store, slug string, kind d
 		RepoSlug: &slug,
 		Title:    strings.ToUpper(string(kind)) + " " + nnn,
 		Body:     "",
-		Source:   "git:" + sha,
+		Source:   source,
 		Status:   domain.StatusActive,
 	}
 	return st.UpsertNodeAs(ctx, domain.RoleIngestor, node)

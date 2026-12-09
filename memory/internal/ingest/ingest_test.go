@@ -318,6 +318,9 @@ func TestIngestRenameAndDelete(t *testing.T) {
 	if !hasEdge(t, st, emailInv.ID, domain.RelAppliesTo, "file:acme/site:EmailService.java") {
 		t.Fatal("applies_to was not migrated to the renamed file")
 	}
+	if hasEdge(t, st, emailInv.ID, domain.RelAppliesTo, "file:acme/site:Email.java") {
+		t.Fatal("old applies_to edge must be removed by the pure rename")
+	}
 	if got, _ := st.GetNode(ctx, emailInv.ID); got.Status != domain.StatusNeedsReview {
 		t.Fatalf("email invariant status = %q, want needs_review", got.Status)
 	}
@@ -467,3 +470,50 @@ func TestIngestEmptyRepo(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// GIVEN a rename with no attached layer-2 fact
+// WHEN the rename commit is ingested
+// THEN it succeeds (DeleteEdge on a missing edge is a no-op, A2)
+// WHY a pure rename or a double rename must never break ingestion
+func TestIngestRenameWithoutInvariant(t *testing.T) {
+	ctx := context.Background()
+	dir := newGitRepo(t)
+	writeRepoFile(t, dir, "Email.java", "class Email {}\n")
+	commitAll(t, dir, "c1")
+	st := newMemStore(t)
+	addRepo(t, st, "acme/site", dir)
+	if _, err := IngestRepo(ctx, st, "acme/site", Options{}); err != nil {
+		t.Fatalf("ingest c1: %v", err)
+	}
+	runGitTest(t, dir, "mv", "Email.java", "EmailService.java")
+	commitAll(t, dir, "rename without invariant")
+	if _, err := IngestRepo(ctx, st, "acme/site", Options{}); err != nil {
+		t.Fatalf("ingest rename without invariant: %v", err)
+	}
+	if !nodeExists(t, st, "file:acme/site:EmailService.java") {
+		t.Fatal("renamed file node missing")
+	}
+}
+
+// GIVEN adr-001 marked superado por adr-002 where adr-002 is absent from docs
+// WHEN docs are ingested
+// THEN the adr-002 placeholder uses source "doc:placeholder"
+// WHY placeholders without a commit must not claim a git source
+func TestIngestSuperadorPlaceholderSource(t *testing.T) {
+	ctx := context.Background()
+	dir := newGitRepo(t)
+	writeRepoFile(t, dir, "docs/sprints/001/adr-001-old.md", "# Old\n\n| **Estado** | `superado` |\n\nSuperado por: [adr-002](adr-002-new.md)\n")
+	commitAll(t, dir, "docs")
+	st := newMemStore(t)
+	addRepo(t, st, "acme/site", dir)
+	if _, err := IngestRepo(ctx, st, "acme/site", Options{}); err != nil {
+		t.Fatalf("IngestRepo: %v", err)
+	}
+	node, err := st.GetNode(ctx, "adr:acme/site:002")
+	if err != nil {
+		t.Fatalf("placeholder adr-002: %v", err)
+	}
+	if node.Source != "doc:placeholder" {
+		t.Fatalf("placeholder source = %q, want doc:placeholder", node.Source)
+	}
+}

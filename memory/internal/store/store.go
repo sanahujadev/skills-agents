@@ -452,6 +452,13 @@ func (s *Store) UpsertEdgeAs(ctx context.Context, role domain.Role, edge domain.
 	return s.UpsertEdge(ctx, edge)
 }
 
+// DeleteEdge removes an edge if it exists. A missing edge is a no-op (A2) so a
+// rename without a prior relation, or a double rename, never breaks ingestion.
+func (s *Store) DeleteEdge(ctx context.Context, fromID, toID string, rel domain.EdgeRelation) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM edges WHERE from_id = ? AND to_id = ? AND relation = ?`, fromID, toID, string(rel))
+	return err
+}
+
 func (s *Store) nodeLayer(ctx context.Context, id string) (domain.Layer, error) {
 	var layer int
 	err := s.db.QueryRowContext(ctx, `SELECT layer FROM nodes WHERE id = ?`, id).Scan(&layer)
