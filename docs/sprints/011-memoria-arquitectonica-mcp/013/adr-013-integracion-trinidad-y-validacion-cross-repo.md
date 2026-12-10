@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-013 |
 | **Título** | Integración del Contrato MCP en la Tríada (`v4.3`) y Validación Cross-Repo |
-| **Estado** | `en implementación — MS1 registrado; pendiente MS2` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-12-09 |
 | **PDR de origen** | [`pdr-013-integracion-trinidad-y-validacion-cross-repo.md`](pdr-013-integracion-trinidad-y-validacion-cross-repo.md), aprobado tras auditoría `v0` e integración `v1` (`C1`–`C3`, `D1`) |
 | **Decisiones relacionadas** | [`../pdr-memoria-arquitectonica-mcp.md`](../pdr-memoria-arquitectonica-mcp.md) (`v2.2`, `aprobado limpio`); [`../011/adr-011-nucleo-datos-e-ingestor-go.md`](../011/adr-011-nucleo-datos-e-ingestor-go.md) (`implementado`, `e2dd8f9`); [`../012/adr-012-servidor-mcp-stdio-y-curacion.md`](../012/adr-012-servidor-mcp-stdio-y-curacion.md) (`implementado`, `05f2474`) |
@@ -64,6 +64,27 @@ El PDR Técnico [`pdr-013-integracion-trinidad-y-validacion-cross-repo.md`](pdr-
 
 ---
 
+### 3.2. MS2 — Validación cross-repo en caliente y cierre (2026-12-10)
+
+> Certificado por `@Revisor Técnico` tras `APROBADO para merge` sobre el reporte de validación cross-repo en caliente de MS2 (`0` cambios de código). Evidencia determinista del reporte de `@Ingeniero`, validada estáticamente (sin ejecutar builds ni suites). `ADR-013` sellado `implementado`.
+
+**3.2.1 Construido (validación, sin código):**
+
+- Aislamiento: DB real (`~/.local/share/skills-agents-memory/memory.db`) ausente antes/después; todo en `mktemp -d`; binario aislado `10,466,321 B`, `0755`, fuera de `$PATH`.
+- Ingesta Capa 1 (reviewer): `sanahujadev/skills-agents` `59` commits/`266` files/`26` docs y `local/demo-api` `1` commit/`1` file; `Incomplete=false`; `memory_repos` sin `root_path` (`I2`/`D1`).
+- Cross-repo (`architect`, Capa 3): `contract-640a17e0c72772be` (SLUG_A) y `contract-412eac418336dc30` (SLUG_B) enlazados con `cross_repo_contract`; `context_pack(ID_C1)` muestra la arista en `cross_repo_edges` con `0` invariants/gotchas/related_docs; `impact("src/email.go")` sin `layer1`/`layer2`.
+- `@Revisor Técnico` (`I3`): `invariant-6cfc92aaf3c1f49f` `active` con `verified_commit=aa3fa4e`; nuevo commit `f0f78d0` sobre `src/email.go` → re-ingesta `drift_marked=1` → `needs_review` con marcador `[needs_review]`; `memory_status` `active` con `verified_commit=f0f78d0` → vuelve a `active` sin marcador.
+- Degradación (`RF-08`, proxy de no dependencia): sin `skills-memory` en `$PATH`; `./install.sh --dry-run` `0`; `XDG` vacío; 5 suites `3`/`43`/`40`/`38`/`840` (raíz + `/tmp`).
+
+**3.2.2 Cobertura y evidencia (auditada estáticamente):**
+
+- Reporte: Go `CGO_ENABLED=0 go test ./...` (6 paquetes) + `go vet` OK; instalador `31/31` (raíz+`/tmp`); 5 suites `3`/`43`/`40`/`38`/`840` (raíz+`/tmp`); `git status`/`git diff --cached`/untracked vacíos; `ADR-013` intacto por `@Ingeniero`; sin `commit`/`push`.
+- Verificación: `ADR-013 §7` completo (`MS1`–`MS2`); `cross_repo_contract` L3→L3, drift `I3` (`isCommitAfter`), re-verificación `needs_review→active`, `I2`/`D1`, `RF-08` y `0` regresiones.
+
+**Estado tras MS2:** `ADR-013` **`implementado`** (Sprint 013 cerrado; completa los 5 criterios del PDR Funcional `§6` y habilita el *kill criterion* de 3 semanas).
+
+---
+
 ## 4. Motivo y alternativas descartadas
 
 - **Incrustar el protocolo MCP completo en `SKILL.md`:** descartado porque excedería el techo duro `T3 <= 4500` bytes (`arquitecto-revisor` tiene solo `14` bytes de margen) y cargaría tokens innecesarios en repos sin MCP.
@@ -98,7 +119,7 @@ El PDR Técnico [`pdr-013-integracion-trinidad-y-validacion-cross-repo.md`](pdr-
 ## 7. Criterio de implementación completa
 
 - [x] `MS1`: `arquitecto-sprint` (`v4.3`) y `arquitecto-revisor` (`v4.3`) integrados con `references/memory-mcp.md` (`<= 4450` B, `120..600` palabras, `T4`/`T5`/`T6`), `ingeniero-sprint` (`v2.1`) intacta, `tests/test_triad_skills.sh` (`40/40`) y `README.md` raíz (`T7`/`#36` intactos).
-- [ ] `MS2`: validación cross-repo real en caliente (2 repos Git, `cross_repo_contract`, `Invariantes de Capa 2`, drift `needs_review` + re-verificación), prueba de degradación elegante sin binario MCP y `0` regresiones en Go + instalador + 5 suites Bash.
+- [x] `MS2`: validación cross-repo real en caliente (2 repos Git, `cross_repo_contract`, `Invariantes de Capa 2`, drift `needs_review` + re-verificación), prueba de degradación elegante sin binario MCP y `0` regresiones en Go + instalador + 5 suites Bash.
 
 ---
 
@@ -107,17 +128,21 @@ El PDR Técnico [`pdr-013-integracion-trinidad-y-validacion-cross-repo.md`](pdr-
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
 | MS1 | Integración MCP en `arquitecto-sprint`/`arquitecto-revisor` (`v4.3`), `references/memory-mcp.md`, `tests/test_triad_skills.sh` (`40/40`) y `README.md` | Implementado; auditado `APROBADO para merge`; registrado en `## 3.1` |
-| MS2 | Validación cross-repo en caliente + degradación elegante + no-regresión + sellado | Pendiente de implementación y registro |
+| MS2 | Validación cross-repo en caliente + degradación elegante + no-regresión + sellado | Implementado; auditado `APROBADO para merge`; registrado en `## 3.2`; ADR sellado `implementado` |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-*(Certificación incremental por `@Revisor Técnico`; pendiente `MS2`.)*
+*(Certificación incremental completa: `MS1`–`MS2`. `ADR-013` sellado `implementado`.)*
 
 **MS1 (registrado):**
 
 - `arquitecto-sprint` (`v4.3`): `SKILL.md` compactado in-place (`4415` B/`527` palabras, 6 H2, `T6-c` preservados) + `references/memory-mcp.md` (Capa 3 + `memory_repos` `D1`, `RF-08`). `arquitecto-revisor` (`v4.3`): `SKILL.md` (`4236` B/`568` palabras) + `references/memory-mcp.md` (L1–L3 lectura, L2 escritura en cierre, `I2`/`I5`, `RF-08`). `ingeniero-sprint` `v2.1` intacta. `tests/test_triad_skills.sh` `40/40` (`T2` `4.3`, `T6-c` `38`, `#40`). `README.md` `v4.3`/`v4.3`/`v2.1` + sección opt-in (`T7`/`#36` intactos). Sin cambios de código.
+
+**MS2 (registrado — cierre):**
+
+- Validación cross-repo real en caliente (cero cambios de código) sobre `sanahujadev/skills-agents` + `local/demo-api` con DB/`XDG` temporales (DB real ausente): `cross_repo_contract` L3→L3 entre dos `contract`, `0` fugas L1/L2 en `architect`; `invariant` en `src/email.go` con `verified_commit=SHA_INIT`, drift `active→needs_review` (`drift_marked=1`) y re-verificación `needs_review→active` con `verified_commit=SHA_NEW` (`I3`); bloque `Invariantes de Capa 2` (`I2`); degradación `RF-08` (proxy de no dependencia) y `0` regresiones (Go 6 + vet; instalador `31/31`; 5 suites `3/43/40/38/840` raíz+`/tmp`). **`ADR-013` sellado `implementado`.**
 
 ---
 
@@ -131,3 +156,4 @@ El PDR Técnico [`pdr-013-integracion-trinidad-y-validacion-cross-repo.md`](pdr-
 
 - **2026-12-09 — `Arquitecto`**: inicialización de `ADR-013` tras aprobar `PDR-013` `v1` (integradas condiciones `C1`–`C3` y clarificación `D1`); estado `en implementación`.
 - **2026-12-09 — `Revisor Técnico`**: certificación `## 3.1` de **MS1** tras `APROBADO para merge` del `git diff --cached` (`6` archivos; `worktree == index`; `0` untracked; fronteras `ingeniero-sprint`/`install.sh`/`memory/` intactas). Verificados `T3` (`LC_ALL=C`: sprint `4415` B/`527` palabras; revisor `4236` B/`568` palabras; 6 H2), `T4`/`T5`/`T6` en `references/memory-mcp.md` (x2), `T6-c` `38` (`13/12/13`), caso `#40`, `T7` (`7`) y `#36`; 5 suites `3`/`43`/`40`/`38`/`840` (raíz+`/tmp`); Go 6 paquetes + `go vet`; instalador `31/31`; `D1`/`I2`/`I5`/`RF-08`. Observación no bloqueante: reporte dice `workflow-guide 2` bloques `text` (real 3). `ADR-013` permanece `en implementación` (pendiente MS2).
+- **2026-12-10 — `Revisor Técnico`**: cierre `## 3.2` y **sellado `implementado`** de `ADR-013` tras `APROBADO para merge` de la validación cross-repo en caliente de **MS2** (`0` cambios de código). Evidencia: `sanahujadev/skills-agents` (`59c/266f/26d`) + `local/demo-api` (`1c/1f`), `Incomplete=false`; `cross_repo_contract` entre `contract-640a17e0c72772be`/`contract-412eac418336dc30` con `0` fugas L1/L2 en `architect`; `invariant-6cfc92aaf3c1f49f` (`active`, `verified_commit=aa3fa4e`) → drift `drift_marked=1` → `needs_review` → re-verificación `active` con `verified_commit=f0f78d0` (`I3`); bloque `Invariantes de Capa 2` (`I2`); degradación `RF-08` (proxy no-dependencia); Go 6 + `go vet`; instalador `31/31`; 5 suites `3/43/40/38/840` (raíz+`/tmp`); DB real ausente; `git`/índice limpios; sin `commit` de código. `ADR-013` **`implementado`** (`Sprint 013` cerrado; última etapa obligatoria de la iniciativa).
