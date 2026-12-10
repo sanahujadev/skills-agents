@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-014 |
 | **Título** | Portabilidad JSON de `skills-memory` (`export` / `import` sin colisiones) |
-| **Estado** | `en implementación — inicializado; pendiente de MS1` |
+| **Estado** | `en implementación — borrador incremental; MS1 registrado` |
 | **Fecha** | 2026-12-10 |
 | **PDR de origen** | [`pdr-014-portabilidad-json-export-import.md`](pdr-014-portabilidad-json-export-import.md), aprobado tras revisión `v2` |
 | **Decisiones relacionadas** | [`../pdr-memoria-portable.md`](../pdr-memoria-portable.md) (`v2.1`, `aprobado limpio`); [`../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion-humana.md`](../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion-humana.md) (`C5`, `C6`), sin cambios |
@@ -28,11 +28,20 @@ Se incorpora el paquete `memory/internal/portable` y los subcomandos `export` e 
 
 > `@Arquitecto` inicializa este ADR (`§1, §2, §4, §5` y tablas base) al aprobarse el PDR técnico. `@Revisor Técnico` anexa `## 3.1`..`## 3.X` al emitir `APROBADO para merge`, actualiza `Estado`, `§6–10` e `Historial`, y sella `implementado` al aprobar el último mini-sprint.
 
-<!-- Para mini-sprints certificados por @Revisor Técnico, añadir aquí:
 ## 3.1 Registro incremental: Mini-Sprint 1
+
 ### 3.1.1 Detalles técnicos y contratos implementados en MS1
+- Nuevo accesor `memory/internal/store/accessor.go` con `func (s *Store) DB() *sql.DB` (C1, opción A): permite que `portable` (y `MS2`) operen sobre el `*sql.DB` sin exponer migraciones ni acoplar métodos ad-hoc del store.
+- Nuevo paquete `memory/internal/portable`: `Snapshot` JSON v1; `ValidateExportLayers` (solo subconjuntos no vacíos de `{2,3}`); `ValidateSnapshot` con bicondicional `ref_only == (layer == 1)`, unicidad de repos/nodos/aristas, `domain.LayerForKind`/`ValidateEdgeLayer` y timestamps RFC3339.
+- `Export` en transacción `ReadOnly` con cierre referencial (L1 `ref_only: true` con payload completo; L2/L3 y contratos cross-repo `ref_only: false`), orden determinista, repos de nodos `ref_only` incluidos y `filters.layers` que refleja lo pedido (no el closure).
+- `WriteSnapshotFile` atómico (`os.CreateTemp` en el mismo directorio + `crypto/rand` 4hex, `0600`, `Sync`, `Rename`); `ReadSnapshotFile` estricto (`DisallowUnknownFields` + rechazo de tokens finales).
+- `Import` transaccional `BEGIN IMMEDIATE` sobre `db.Conn` dedicada (todas las queries por la conexión, M7), `newest|skip|overwrite` condicional en nodos y aristas, prohibición de mutar `layer`, única escritura L1 = `INSERT` de `ref_only` inexistente, preservación de `root_path`/`last_ingested_sha`, contadores exactos y `unlinked_repos`.
+
 ### 3.1.2 Cobertura revisada en código
--->
+- Evidencia determinista (2026-12-10, MS1): `go test ./...` 7/7, `go vet ./...` sin hallazgos, `CGO_ENABLED=1 go test -race ./internal/portable/...` OK, paquete `portable` 15 tests + 24 subtests PASS.
+- Suites del repositorio: `test_install.sh` 38/38 (obtenido exponiendo `script` de `util-linux-script` vía overlay de bwrap; host intacto, sin cambios en `install.sh`/`tests/`), `test_validate_skills.sh` 43/43, `test_triad_skills.sh` 40/40, `test_remote_poller.sh` 840/840, `test_install_memory.sh` 31/31. Sin regresiones.
+- Tests sociables `GIVEN/WHEN/THEN/WHY` sobre SQLite real (`store.Open`+`st.DB()` en `t.TempDir()`): closure/`ref_only`, filtro `--repo` cross-repo, políticas de conflicto, no-update de L1, rechazo de cambio de `layer`, `--dry-run` con rollback, idempotencia+FTS5, escritura atómica, lectura estricta y lock real de `BEGIN IMMEDIATE` con segunda conexión.
+- Deuda no bloqueante aceptada: chunk de `IN (...)` en `Export` para grafos grandes; `ErrInvalidEdge` en timestamps de aristas; corrección `v1→v2` de la fila MS1 del PDR en el commit de certificación.
 
 ---
 
@@ -61,8 +70,9 @@ Se incorpora el paquete `memory/internal/portable` y los subcomandos `export` e 
 
 | Módulo | Tipo de cambio |
 |---|---|
-| `memory/internal/portable/portable.go` | Pendiente (`MS1`) — esquema JSON v1, validación, `Export` e `Import` |
-| `memory/internal/portable/portable_test.go` | Pendiente (`MS1`) — suite sociable `GIVEN/WHEN/THEN/WHY` |
+| `memory/internal/store/accessor.go` | Nuevo (`MS1` registrado) — `func (s *Store) DB() *sql.DB` (C1) |
+| `memory/internal/portable/portable.go` | Nuevo (`MS1` registrado) — esquema JSON v1, validación, `Export` e `Import` |
+| `memory/internal/portable/portable_test.go` | Nuevo (`MS1` registrado) — suite sociable `GIVEN/WHEN/THEN/WHY` |
 | `memory/cmd/skills-memory/main.go` | Pendiente (`MS2`) — subcomandos `export` e `import` |
 | `memory/cmd/skills-memory/main_test.go` | Pendiente (`MS2`) — tests CLI y rechazo de roles `exit 2` |
 | `memory/README.md` | Pendiente (`MS2`) — documentación de `export` e `import` |
@@ -71,9 +81,9 @@ Se incorpora el paquete `memory/internal/portable` y los subcomandos `export` e 
 
 ## 7. Criterio de implementación completa
 
-- [ ] `MS1`: `memory/internal/portable` y suite sociable `portable_test.go` verificados en verde (`go test ./...`).
+- [x] `MS1`: `memory/internal/portable` y suite sociable `portable_test.go` verificados en verde (`go test ./...`) — registrado en `## 3.1`.
 - [ ] `MS2`: subcomandos CLI `export`/`import`, `main_test.go` y `memory/README.md` verificados en verde (`go test ./...`).
-- [ ] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`, `test_remote_poller.sh`, `memory/scripts/test_install_memory.sh`) permanecen en verde sin regresiones.
+- [x] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`, `test_remote_poller.sh`, `memory/scripts/test_install_memory.sh`) permanecen en verde sin regresiones (`MS1`; `test_install.sh` 38/38 vía overlay de `script`).
 
 ---
 
@@ -81,14 +91,14 @@ Se incorpora el paquete `memory/internal/portable` y los subcomandos `export` e 
 
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
-| MS1 | Paquete `memory/internal/portable` (`Snapshot` v1, `ValidateSnapshot`, `Export`, `Import`) + tests sociables | Pendiente de implementación y registro |
+| MS1 | Paquete `memory/internal/portable` (`Snapshot` v1, `ValidateSnapshot`, `Export`, `Import`) + tests sociables | Código revisado; registrado en ADR (`MS1`) |
 | MS2 | Subcomandos CLI `export` e `import` (`--role` obligatorio `exit 2`, `--json`) + tests CLI + `memory/README.md` | Pendiente de implementación y registro |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-*Pendiente de registro en `MS1`–`MS2` por `@Revisor Técnico`.*
+`MS1` entrega el núcleo de portabilidad dentro del binario: accesor `Store.DB()`, paquete `memory/internal/portable` con `Snapshot` JSON v1, `ValidateSnapshot` (bicondicional `ref_only`), `Export` determinista en `ReadOnly` con cierre referencial y escritura atómica, e `Import` transaccional `BEGIN IMMEDIATE` con `newest|skip|overwrite` condicional, `--dry-run`, preservación de `root_path`/`last_ingested_sha` y contadores exactos, más la suite sociable. El cableado CLI `export`/`import` (`--role` obligatorio, `--json`, `exit 2`) y la documentación quedan para `MS2`.
 
 ---
 
@@ -103,3 +113,4 @@ Se incorpora el paquete `memory/internal/portable` y los subcomandos `export` e 
 ## Historial
 
 - **2026-12-10 — `Arquitecto`**: inicialización de `ADR-014` tras sellar `PDR-014` `v2` (`aprobado`); estado `en implementación`.
+- **2026-12-10 — `Revisor Técnico`**: registro de `MS1` tras `APROBADO para merge` en `git diff --cached` (`accessor.go`, `portable.go`, `portable_test.go`); anexado `## 3.1`, actualizados `Estado` (`en implementación — borrador incremental; MS1 registrado`), `§6–9` e `Historial`. Evidencia: `go test ./...` 7/7, `go vet` OK, `-race` OK, 15 tests/24 subtests; suites repo verdes (`test_install.sh` 38/38 vía overlay de `script`). `MS2` (CLI) queda pendiente; sin sellar `implementado`.
