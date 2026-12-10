@@ -1,9 +1,9 @@
 # PDR Funcional — Memoria Arquitectónica Relacional con MCP (`memory/`)
 
 > **Tipo de documento:** PDR Funcional / Producto (vivo, iterativo, no técnico)
-> **Estado:** `aprobado limpio` (`v2.2` — actualizado tras cierre de `ADR-012` `implementado`, `05f2474`)
+> **Estado:** `aprobado limpio — implementación base completa (011–013)` (`v2.3` — actualizado tras cierre de `ADR-013` `implementado`, `35028f3`)
 > **Fecha de creación:** 2026-12-08
-> **Última actualización:** 2026-12-09
+> **Última actualización:** 2026-12-10
 > **Cliente / Product Owner:** `zitrojj` (`sanahujadev` en GitHub)
 > **Facilitador:** `Arquitecto`
 
@@ -112,7 +112,7 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
 |---|---|---|---|
 | **`011`** | `docs/sprints/011-memoria-arquitectonica-mcp/011/` | **Núcleo de datos, 3 capas e Ingestor determinista (`memory/` en Go + SQLite FTS5):** modelo tipado de nodos/aristas con procedencia y vigencia, ingestión automática de Git + `docs/sprints/` (Capa 1) y comandos CLI `ingest`, `remember`, `link`, `recall`, `impact`, `context-pack` y `roadmap` con proyecciones por rol. | `implementado` (`ADR-011`, `e2dd8f9`) |
 | **`012`** | `docs/sprints/011-memoria-arquitectonica-mcp/012/` | **Servidor MCP stdio y curación humana:** exponer el contrato MCP acotado sobre el núcleo de `011` con validación estricta de rol (`architect` / `reviewer` / `human`), gestión de ciclo de vida (`needs_review`/`superseded`) y configuración *opt-in* en clientes locales (`opencode` / Antigravity). | `implementado` (`ADR-012`, `05f2474`) |
-| **`013`** | `docs/sprints/011-memoria-arquitectonica-mcp/013/` | **Integración con la tríada (`arquitecto-sprint` / `arquitecto-revisor`) y validación cross-repo:** incorporar el contrato MCP con degradación elegante en ambas skills, validar el flujo real sobre `skills-agents` + repos del autor (`dashboard`/`web`/`api`) y documentar frontera de ownership. | `en planificación` |
+| **`013`** | `docs/sprints/011-memoria-arquitectonica-mcp/013/` | **Integración con la tríada (`arquitecto-sprint` / `arquitecto-revisor`) y validación cross-repo:** incorporar el contrato MCP con degradación elegante en ambas skills, validar el flujo real sobre `skills-agents` + repos del autor (`dashboard`/`web`/`api`) y documentar frontera de ownership. | `implementado` (`ADR-013`, `35028f3`) |
 | **`014`** | `docs/sprints/011-memoria-arquitectonica-mcp/014/` | **Búsqueda semántica opcional y auditoría de vigencia (evolutivo / opcional):** embeddings locales como palanca sobre FTS5 solo si el volumen de hechos lo justifica, más flujo asistido de revisión de hechos `needs_review`. | `opcional` |
 
 ---
@@ -122,7 +122,7 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
 - [x] El ingestor determinista construye automáticamente la Capa 1 (commits ↔ archivos ↔ `ADR`/`PDR`) sobre múltiples repositorios locales sin intervención de IA ni duplicar contenido de Git/ADR (`ADR-011`, `MS2`/`MS4`).
 - [x] Una consulta `impact` / `context_pack` sobre un archivo transversal (p. ej. `remote/poller.sh` o `Email.java`) devuelve en 1 llamada para `@Revisor Técnico` sus ADRs, commits relevantes, invariantes blandos, gotchas y dependencias cross-repo con procedencia y estado de vigencia (`ADR-011`, `MS3`/`MS4`).
 - [x] Una consulta `context_pack` para `@Arquitecto` devuelve **exclusivamente Capa 3** (contratos cross-repo, infra, glosario, *dead-ends*, roadmap diferido), sin filtrar archivos ni commits de Capa 1 (`ADR-011`, `MS3`/`MS4`).
-- [ ] `@Ingeniero` opera sin acceso al MCP; las skills `arquitecto-sprint` y `arquitecto-revisor` funcionan normalmente (degradación elegante) si el binario MCP no está instalado.
+- [x] `@Ingeniero` opera sin acceso al MCP (`ADR-012`, `C1`); las skills `arquitecto-sprint` (`v4.3`) y `arquitecto-revisor` (`v4.3`) funcionan normalmente (degradación elegante) si el binario MCP no está instalado (`ADR-013`, `MS1`/`MS2`).
 - [x] `install.sh` sigue siendo 100% Bash puro/zero-deps y las 5 suites previas del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`, `test_remote_poller.sh`) pasan al 100% sin regresiones (`ADR-011`, `MS4`).
 
 ---
@@ -157,3 +157,4 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
 - **2026-12-09 — v2 (`Revisor Técnico`)**: `Aprobado limpio` (`.minisprints/pdr-011-review.md`). Luz verde para `PDR-011` y `ADR-011`.
 - **2026-12-09 — v2.1 (`Arquitecto`)**: actualización post-cierre de `ADR-011` (`implementado`, `e2dd8f9`): Sprint `011` marcado `implementado`, criterios `§6` validados tildados y Sprint `012` pasado a `en planificación`.
 - **2026-12-09 — v2.2 (`Arquitecto`)**: actualización post-cierre de `ADR-012` (`implementado`, `05f2474`): Sprint `012` marcado `implementado`, preguntas abiertas `§8` cerradas y Sprint `013` pasado a `en planificación` (`PDR-013` `v0`).
+- **2026-12-10 — v2.3 (`Arquitecto`)**: cierre de la implementación base (`011`–`013`) tras sellar `ADR-013` (`implementado`, `35028f3`): Sprint `013` marcado `implementado` y 5/5 criterios de `§6` completados. Inicia ventana de 3 semanas de uso real para evaluar el *kill criterion* (`§7`) antes de decidir sobre el `Sprint 014` opcional.
