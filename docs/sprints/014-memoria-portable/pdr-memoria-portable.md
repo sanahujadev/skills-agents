@@ -1,7 +1,7 @@
 # PDR Funcional — Memoria Portable, Dashboard Local y Ergonomía (`zmem`)
 
 > **Tipo de documento:** PDR Funcional / Producto (vivo, iterativo, no técnico)
-> **Estado:** `aprobado limpio` (`v2.1` — `C1` de `.minisprints/pdr-014-review.md` sincronizado en §3.2)
+> **Estado:** `aprobado limpio` (`v2.2` — Sprint `014` cerrado en `ADR-014` / `c0e886d`; Sprint `015` en planificación)
 > **Fecha de creación:** 2026-12-10
 > **Última actualización:** 2026-12-10
 > **Cliente / Product Owner:** `zitrojj` (`sanahujadev` en GitHub)
@@ -126,8 +126,8 @@ Todos los nuevos subcomandos respetan la proyección de roles de `ADR-012` y rec
 
 | Sprint | Ruta normativa | Objetivo funcional | Estado |
 |---|---|---|---|
-| **`014`** | `docs/sprints/014-memoria-portable/014/` | **Portabilidad JSON (`export` / `import` sin colisiones):** snapshot JSON versionado en `XDG_DATA_HOME/skills-agents-memory/exports/`, matriz de roles (`I1`), importación transaccional idempotente con `--on-conflict newest` y `--dry-run`, preservación de `root_path` local, manejo determinista de aristas hacia Capa 1 y reporte exacto de contadores. | `planificado` |
-| **`015`** | `docs/sprints/014-memoria-portable/015/` | **Dashboard web local de solo lectura (`ui`):** servidor efímero en `127.0.0.1` (`human` únicamente, `I1`) con activos embebidos en el binario Go, vistas tabular, concepto/grafo, búsqueda FTS5 instantánea y vista dedicada de hechos `needs_review`. | `pendiente` |
+| **`014`** | `docs/sprints/014-memoria-portable/014/` | **Portabilidad JSON (`export` / `import` sin colisiones):** snapshot JSON versionado en `XDG_DATA_HOME/skills-agents-memory/exports/`, matriz de roles (`I1`), importación transaccional idempotente con `--on-conflict newest` y `--dry-run`, preservación de `root_path` local, manejo determinista de aristas hacia Capa 1 y reporte exacto de contadores. | `implementado` (`ADR-014`, `c0e886d`) |
+| **`015`** | `docs/sprints/014-memoria-portable/015/` | **Dashboard web local de solo lectura (`ui`):** servidor efímero en `127.0.0.1` (`human` únicamente, `I1`) con activos embebidos en el binario Go, vistas tabular, concepto/grafo, búsqueda FTS5 instantánea y vista dedicada de hechos `needs_review`. | `en planificación` |
 | **`016`** | `docs/sprints/014-memoria-portable/016/` | **Integración *opt-in* en `install.sh`, DX de Go (`RN-1`), conexión MCP asistida y alias `zmem`:** `--with-memory` + oferta en TUI (TTY), pre-checks fail-fast no bloqueantes con detección de gestor de paquetes + advertencia `go >= 1.24.0`, merge JSON asistido e idempotente para OpenCode/Antigravity (`--configure-mcp`), alias de shell interactiva `zmem` (preservando `C1`), actualización de `README.md` y cobertura en `tests/test_install.sh` + `memory/scripts/test_install_memory.sh`. | `pendiente` |
 | **`017`** | `docs/sprints/014-memoria-portable/017/` | **Búsqueda semántica opcional con embeddings locales (opcional / diferido):** activar solo si tras 3 semanas de uso real FTS5 resulta insuficiente; vectores regenerables localmente y excluidos de los snapshots JSON. | `opcional` |
 
@@ -135,8 +135,8 @@ Todos los nuevos subcomandos respetan la proyección de roles de `ADR-012` y rec
 
 ## 6. Criterios de Éxito
 
-- [ ] Un snapshot exportado en el portátil (`zmem export`) se importa limpiamente en el PC (`zmem import`) con **0 colisiones**, preservando `root_path` local y mostrando contadores exactos (incluyendo `--dry-run`).
-- [ ] Re-importar el mismo snapshot dos veces consecutivas es 100% idempotente (`0` duplicados en nodos y aristas; índice FTS5 consistente) y los subcomandos `export`/`import`/`ui` rechazan roles no autorizados según la matriz `§3.2` (`I1`).
+- [x] Un snapshot exportado en el portátil (`skills-memory --role human export`) se importa limpiamente en el PC (`skills-memory --role human import`) con **0 colisiones**, preservando `root_path` local y mostrando contadores exactos (incluyendo `--dry-run`) (`ADR-014`, `c0e886d`).
+- [x] Re-importar el mismo snapshot dos veces consecutivas es 100% idempotente (`0` duplicados en nodos y aristas; índice FTS5 consistente) y los subcomandos `export`/`import` rechazan roles no autorizados con `exit 2` según la matriz `§3.2` (`ADR-014`, `d18b112`/`c0e886d`; `ui` pendiente en `015`).
 - [ ] `zmem ui` levanta en `127.0.0.1`, permite filtrar tablas, navegar concepto a concepto por aristas, buscar vía FTS5 y revisar hechos `needs_review`, sin exponer ninguna operación de escritura ni requerir dependencias externas.
 - [ ] `memory/scripts/install-memory.sh` ante Go ausente conserva `error: go is not installed or not in PATH` + `exit 1`, sugiere el comando por gestor de paquetes y advierte `go >= 1.24.0` (verificado con gestor simulado y fallback en `memory/scripts/test_install_memory.sh`).
 - [ ] `./install.sh` sin `--with-memory` mantiene comportamiento idéntico zero-deps; con `--with-memory` (o aceptando en TUI) instala `skills-memory`, ofrece conexión MCP asistida idempotente (sin tocar `context7`/`engram`) y alias de shell `zmem` preservando `C1`, y degrada limpiamente (`exit 0`) si falta Go o falla la compilación.
@@ -171,3 +171,4 @@ Todos los nuevos subcomandos respetan la proyección de roles de `ADR-012` y rec
 - **2026-12-10 — v2 (`Arquitecto` + `zitrojj`)**: integración completa de `I1`–`I6`, `RN-1`, `M1`–`M4` y nuevo requerimiento de conexión MCP asistida e idempotente (`RF-08`, Opción A): matriz explícita de roles (`§3.2`), `zmem` como alias de shell interactiva preservando `C1`, DX concreta de Go (`dnf`/`apt-get`/`pacman`/`zypper`/`apk`/`yum`/`brew`, `go >= 1.24.0`, conservación de error/`exit 1` en `install-memory.sh` y degradación `exit 0` en `install.sh`), `memory/scripts/test_install_memory.sh` en §6, reconciliación en `011/pdr-memoria-arquitectonica-mcp.md` (`v2.4`) y registro de `RN-2` como `R-003` en `docs/roadmap.md`. Lista para cierre de auditoría y pase a `PDR-014` técnico.
 - **2026-12-10 — v2 (`Revisor Técnico`)**: `Aprobado limpio` (`.minisprints/pdr-memoria-portable-review.md`, sección *Re-auditoría v2*). Luz verde para abrir `PDR-014` técnico; observaciones `O1`–`O4` (rutas/esquema MCP, merge atómico con backup, punto de entrada `--configure-mcp` y rc por `$SHELL`) quedan registradas como entradas normativas para `PDR-016`, y `O5`–`O6` aplicados al sellar este documento.
 - **2026-12-10 — v2.1 (`Arquitecto`)**: sincronización puntual de `§3.2` (`C1` de `.minisprints/pdr-014-review.md`): se retira `(default)` en `export`/`import`/`ui` para alinear explícitamente con `ADR-012 C5` (`--role` obligatorio sin default; rol ausente o prohibido → `exit 2`).
+- **2026-12-10 — v2.2 (`Arquitecto`)**: actualización post-cierre de `ADR-014` (`implementado`, `c0e886d`): Sprint `014` marcado `implementado`, criterios `§6` de portabilidad tildados y Sprint `015` pasado a `en planificación` (`PDR-015` `v0`).

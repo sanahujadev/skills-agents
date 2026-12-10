@@ -178,7 +178,7 @@ Códigos de salida unificados con `main.go`:
 
 | Mini-sprint | Alcance / Objetivo breve | Dependencias / Entregables clave |
 |---|---|---|
-| **MS1** | Paquete `memory/internal/portable` (`Snapshot` v1, `ValidateSnapshot` incluyendo `ref_only => layer == 1`, `Export` en transacción `ReadOnly` con cierre referencial `ref_only` + L3 cross-repo en `--repo` + escritura atómica en mismo directorio, `Import` transaccional `BEGIN IMMEDIATE` con `newest\|skip\|overwrite` en nodos y aristas, `--dry-run`, preservación de `root_path` y contadores exactos) + suite sociable `memory/internal/portable/portable_test.go`. | Aprobación de `PDR-014` `v1` y apertura de `ADR-014`. |
+| **MS1** | Paquete `memory/internal/portable` (`Snapshot` v1, `ValidateSnapshot` incluyendo `ref_only => layer == 1`, `Export` en transacción `ReadOnly` con cierre referencial `ref_only` + L3 cross-repo en `--repo` + escritura atómica en mismo directorio, `Import` transaccional `BEGIN IMMEDIATE` con `newest\|skip\|overwrite` en nodos y aristas, `--dry-run`, preservación de `root_path` y contadores exactos) + suite sociable `memory/internal/portable/portable_test.go`. | Aprobación de `PDR-014` `v2` y apertura de `ADR-014`. |
 | **MS2** | Subcomandos CLI `export` e `import` en `memory/cmd/skills-memory/main.go` (`--role` obligatorio con `exit 2`, `--json`, `parseArgs` global, ruta default `XDG_DATA_HOME/skills-agents-memory/exports/`, guía `repo add` en `unlinked_repos`) + tests CLI en `memory/cmd/skills-memory/main_test.go` + actualización de `memory/README.md`. | `MS1` completado y certificado en `ADR-014`. |
 
 ---
