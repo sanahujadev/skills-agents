@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-016 |
 | **Título** | Integración *Opt-In* en `install.sh`, DX de Go, Conexión MCP Asistida y Alias `zmem` |
-| **Estado** | `en implementación — borrador incremental; MS1 registrado` |
+| **Estado** | `en implementación — borrador incremental; MS1–MS2 registrados` |
 | **Fecha** | 2026-12-10 |
 | **PDR de origen** | [`pdr-016-instalacion-opt-in-mcp-y-zmem.md`](pdr-016-instalacion-opt-in-mcp-y-zmem.md), aprobado tras revisión `v1` |
 | **Decisiones relacionadas** | [`../pdr-memoria-portable.md`](../pdr-memoria-portable.md) (`v2.3`, `aprobado limpio`); [`../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion-humana.md`](../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion-humana.md) (`C1`, `C5`), sin cambios |
@@ -44,6 +44,22 @@ Se separa limpiamente la automatización Bash de la manipulación JSON en Go (ce
 
 ---
 
+## 3.2 Registro incremental: Mini-Sprint 2
+
+### 3.2.1 Detalles técnicos y contratos implementados en MS2
+- Nuevo paquete `memory/internal/setupmcp`: `Run(Options)` mergea `skills-memory-architect`/`skills-memory-reviewer` en OpenCode (`~/.config/opencode/opencode.json`, contenedor `mcp`) y Antigravity (`~/.gemini/config/mcp_config.json`, contenedor `mcpServers`), preservando claves raíz y entradas ajenas (`context7`, `engram`, …) como `json.RawMessage`; `RenderSnippet`/`Default*Config`/`ResolveBinPath` (default `os.Executable`+`EvalSymlinks`).
+- Idempotencia **semántica** (`json.Unmarshal`→`any` + `reflect.DeepEqual`): sin cambios → `unchanged` (0 escritura, 0 backup). `--dry-run` → `would_update`; config ausente → `skipped_missing` + snippet (no la crea).
+- `fail-closed`: root `null`/array/no-objeto, `.jsonc`/comentarios/truncado y contenedor `null`/array/string → `error_invalid_json`/`error_invalid_container`, sin escribir ni backup, con snippet; `Run` devuelve reporte + error → `exit 1`.
+- Escritura: backup `<cfg>.bak.<YYYYMMDDTHHMMSSZ>.<4hex>` `0600` (crypto/rand, `O_EXCL`) + `os.CreateTemp(Dir(cfg))`/`Sync`/`Close`/`Rename` atómico preservando permisos, solo con cambios.
+- CLI: `setup-mcp` en `runWithContext` **antes de `store.Open`** (no abre ni crea SQLite; funciona en máquina nueva), `--role human` obligatorio (`exit 2`), `--client`/`--opencode-config`/`--antigravity-config`/`--bin-path`/`--dry-run`/`--json`; `ErrInvalidClient`→`exit 2`; reporte JSON/legible y una sola línea de `stderr` en error.
+
+### 3.2.2 Cobertura revisada en código
+- Evidencia determinista (2026-12-10, MS2-016): `go test ./internal/setupmcp/...` 8 tests + 7 subtests PASS; `go test ./cmd/skills-memory/...` 11 tests; `go test ./...` 9/9; `go vet` OK; `-race` setupmcp+cmd OK; suites repo verdes (`test_install.sh` 38/38 vía overlay de `script`, `test_install_memory.sh` 83/83, `test_remote_poller` 840/840).
+- Tests sociables sobre archivos reales (`t.TempDir()`): preservación `context7`/`engram` + claves raíz, backup (patrón/modo/contenido), idempotencia semántica (incl. campos extra), `--dry-run`, `skipped_missing`, fail-closed (`root null`, array, `.jsonc`, truncado, `container null/array/string`), esquema Antigravity, `--client` inválido, `ResolveBinPath`/snippet; CLI guards (`exit 2`) y `--json` end-to-end sin DB.
+- `MS3` pendiente; `Estado` permanece `en implementación — MS1–MS2 registrados` (sin sellar `implementado`).
+
+---
+
 ## 4. Motivo y alternativas descartadas
 
 - **Merge JSON en Bash (`sed`/`awk`):** descartado por fragilidad y riesgo de corromper `opencode.json`/`mcp_config.json`; `encoding/json` en Go es determinista, atómico y zero-deps.
@@ -69,11 +85,11 @@ Se separa limpiamente la automatización Bash de la manipulación JSON en Go (ce
 |---|---|
 | `memory/scripts/install-memory.sh` | Modificado (`MS1` registrado) — DX Go `RN-1` y alias `zmem` |
 | `memory/scripts/test_install_memory.sh` | Modificado (`MS1` registrado) — tests Go ausente/versión baja/alias `zmem` |
-| `memory/internal/setupmcp/setupmcp.go` | Pendiente (`MS2`) — merge JSON seguro para OpenCode/Antigravity |
-| `memory/internal/setupmcp/setupmcp_test.go` | Pendiente (`MS2`) — suite sociable `setupmcp` |
-| `memory/cmd/skills-memory/main.go` | Pendiente (`MS2`) — subcomando `setup-mcp` (`--role human` `exit 2`) |
-| `memory/cmd/skills-memory/main_test.go` | Pendiente (`MS2`) — tests CLI `setup-mcp` |
-| `memory/README.md` | Pendiente (`MS2`) — documentación `setup-mcp` y `zmem` |
+| `memory/internal/setupmcp/setupmcp.go` | Nuevo (`MS2` registrado) — merge JSON seguro para OpenCode/Antigravity |
+| `memory/internal/setupmcp/setupmcp_test.go` | Nuevo (`MS2` registrado) — suite sociable `setupmcp` |
+| `memory/cmd/skills-memory/main.go` | Modificado (`MS2` registrado) — subcomando `setup-mcp` antes de `store.Open` (`--role human` `exit 2`) |
+| `memory/cmd/skills-memory/main_test.go` | Modificado (`MS2` registrado) — tests CLI `setup-mcp` |
+| `memory/README.md` | Modificado (`MS2` registrado) — documentación `setup-mcp` y `zmem` |
 | `install.sh` | Pendiente (`MS3`) — `--with-memory`, `--configure-mcp`, `--with-zmem-alias`, prompt post-TUI y `uninstall` |
 | `tests/test_install.sh` | Pendiente (`MS3`) — tests con `go` mock, degradación y `uninstall` |
 | `README.md` | Pendiente (`MS3`) — documentación de instalación *opt-in* |
@@ -83,9 +99,9 @@ Se separa limpiamente la automatización Bash de la manipulación JSON en Go (ce
 ## 7. Criterio de implementación completa
 
 - [x] `MS1`: `install-memory.sh` (`RN-1` + alias `zmem`) y `test_install_memory.sh` verificados en verde — registrado en `## 3.1`.
-- [ ] `MS2`: `memory/internal/setupmcp`, `skills-memory --role human setup-mcp`, tests y `memory/README.md` verificados en verde.
+- [x] `MS2`: `memory/internal/setupmcp`, `skills-memory --role human setup-mcp`, tests y `memory/README.md` verificados en verde — registrado en `## 3.2`.
 - [ ] `MS3`: `install.sh` *opt-in*, `tests/test_install.sh` y `README.md` verificados en verde sin regresiones sobre el flujo por defecto zero-deps.
-- [x] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`, `test_remote_poller.sh`, `memory/scripts/test_install_memory.sh`, `cd memory && go test ./... && go vet ./...`) al 100% en verde (`MS1`; `test_install.sh` 38/38 vía overlay de `script`).
+- [x] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`, `test_remote_poller.sh`, `memory/scripts/test_install_memory.sh`, `cd memory && go test ./... && go vet ./...`) al 100% en verde (`MS1`+`MS2`; `test_install.sh` 38/38 vía overlay de `script`).
 
 ---
 
@@ -94,14 +110,14 @@ Se separa limpiamente la automatización Bash de la manipulación JSON en Go (ce
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
 | MS1 | `install-memory.sh` (DX Go `RN-1` + alias `zmem` por `$SHELL`) + `test_install_memory.sh` | Código revisado; registrado en ADR (`MS1`) |
-| MS2 | `memory/internal/setupmcp` + CLI `setup-mcp` + tests + `memory/README.md` | Pendiente de implementación y registro |
+| MS2 | `memory/internal/setupmcp` + CLI `setup-mcp` + tests + `memory/README.md` | Código revisado; registrado en ADR (`MS2`) |
 | MS3 | `install.sh` (`--with-memory`, `--configure-mcp`, `--with-zmem-alias`, post-TUI, `uninstall`) + `tests/test_install.sh` + `README.md` | Pendiente de implementación y registro |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-`MS1` entrega la DX de instalación de memoria y la ergonomía de shell: `install-memory.sh` guía la instalación de Go (gestor de paquetes sin `sudo`, `go >= 1.24.0`, permisos, preservando `error:`/`exit 1`) y gestiona el alias interactivo `zmem` como **función** spaces-safe (`bash`/`zsh`/`fish`) con `--install-alias`/`--uninstall-alias`/`--shell-rc`, manteniendo `C1` (binario fuera de `$PATH`). `MS2` (merge MCP en Go) y `MS3` (integración `install.sh`/TUI) quedan pendientes.
+`MS2` entrega la conexión MCP segura: `memory/internal/setupmcp` + `skills-memory --role human setup-mcp` mergean solo `skills-memory-architect`/`skills-memory-reviewer` en OpenCode (`mcp`) y Antigravity (`mcpServers`), preservando `context7`/`engram` y claves ajenas (`RawMessage`), con idempotencia semántica, backup `.bak.<ts>.<4hex>` `0600` + escritura atómica, `--dry-run`, `--json`, `fail-closed` (`.jsonc`/corrupto/`null`/no-objeto) y sin abrir SQLite (funciona en máquina nueva). `MS1` (Go DX + `zmem`) ya registrado; `MS3` (integración `install.sh`/TUI) pendiente.
 
 ---
 
@@ -116,3 +132,4 @@ Se separa limpiamente la automatización Bash de la manipulación JSON en Go (ce
 
 - **2026-12-10 — `Arquitecto`**: inicialización de `ADR-016` tras sellar `PDR-016` `v1` (`aprobado`); estado `en implementación`.
 - **2026-12-10 — `Revisor Técnico`**: registro de `MS1` tras `APROBADO para merge` en `git diff --cached` (`install-memory.sh`, `test_install_memory.sh`); anexado `## 3.1`, actualizados `Estado` (`en implementación — borrador incremental; MS1 registrado`), `§6–9` e `Historial`. Evidencia: `bash -n` OK, `test_install_memory.sh` 83/83, suites repo verdes, `go test ./...` 8/8. I1 (alias como función spaces-safe) y M1–M6 integrados. `MS2`/`MS3` pendientes; sin sellar `implementado`.
+- **2026-12-10 — `Revisor Técnico`**: registro de `MS2` tras `APROBADO para merge` en `git diff --cached` (`setupmcp.go`/`setupmcp_test.go`, `main.go`/`main_test.go`, `memory/README.md`); anexado `## 3.2`, actualizados `Estado` (`en implementación — MS1–MS2 registrados`), `§6–9` e `Historial`. Evidencia: setupmcp 8 tests+7 subtests, CLI 11 tests, `go test ./...` 9/9, `go vet`/`-race` OK, suites repo verdes. `setup-mcp` antes de `store.Open`; fail-closed root/contenedor `null` integrado (M1–M6). `MS3` pendiente; sin sellar `implementado`.

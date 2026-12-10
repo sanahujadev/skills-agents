@@ -24,6 +24,7 @@ import (
 	"github.com/sanahujadev/skills-agents/memory/internal/mcp"
 	"github.com/sanahujadev/skills-agents/memory/internal/portable"
 	"github.com/sanahujadev/skills-agents/memory/internal/query"
+	"github.com/sanahujadev/skills-agents/memory/internal/setupmcp"
 	"github.com/sanahujadev/skills-agents/memory/internal/store"
 	"github.com/sanahujadev/skills-agents/memory/internal/ui"
 )
@@ -67,6 +68,7 @@ var valueFlags = map[string]bool{
 	"verified-commit": true, "applies-to": true, "from": true, "to": true,
 	"relation": true, "note": true, "set": true, "limit": true, "status": true,
 	"layers": true, "out": true, "on-conflict": true, "in": true, "port": true,
+	"client": true, "opencode-config": true, "antigravity-config": true, "bin-path": true,
 }
 
 // parseArgs accepts flags in any position (A3), so "--json recall q" and
@@ -173,14 +175,20 @@ func runWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 		role = parsed
 	}
 
-	// PDR-014/015: export/import/ui narrow the global role set per subcommand and
-	// must reject BEFORE store.Open, so a forbidden role never creates or touches the DB.
+	// PDR-014/015/016: export/import/ui/setup-mcp narrow the global role set per
+	// subcommand and must reject BEFORE store.Open, so a forbidden role never
+	// creates or touches the DB.
 	switch opt.subcommand {
-	case "export", "import", "ui":
+	case "export", "import", "ui", "setup-mcp":
 		if !roleAllowedForSubcommand(opt.subcommand, role) {
 			fmt.Fprintf(stderr, "invalid role: %q is not allowed for %s\n", role, opt.subcommand)
 			return 2
 		}
+	}
+	// setup-mcp only merges JSON configs: run it before store.Open and never create
+	// or touch the SQLite database (works on a fresh machine before the first ingest).
+	if opt.subcommand == "setup-mcp" {
+		return runSetupMCP(opt, stdout, stderr)
 	}
 	// Validate subcommand arguments that must fail with exit 2 before any DB I/O.
 	switch opt.subcommand {
@@ -658,11 +666,62 @@ func parseUIOptions(opt cliOptions) (int, error) {
 	return port, nil
 }
 
+// runSetupMCP merges the MCP configs without opening the SQLite store, so it also
+// works on a brand-new machine (before any database exists).
+func runSetupMCP(opt cliOptions, stdout, stderr io.Writer) int {
+	if len(opt.positionals) > 0 {
+		fmt.Fprintln(stderr, usagef("setup-mcp does not accept positional arguments"))
+		return 2
+	}
+	report, err := setupmcp.Run(setupmcp.Options{
+		Client:            opt.last("client"),
+		BinPath:           opt.last("bin-path"),
+		OpenCodeConfig:    opt.last("opencode-config"),
+		AntigravityConfig: opt.last("antigravity-config"),
+		DryRun:            opt.has("dry-run"),
+	})
+	if report == nil {
+		// Invalid client (exit 2) or an early resolution error (exit 1).
+		fmt.Fprintln(stderr, err)
+		return exitCode(err)
+	}
+	if opt.has("json") {
+		if werr := writeJSON(stdout, report); werr != nil {
+			fmt.Fprintln(stderr, werr)
+			return 1
+		}
+	} else {
+		printSetupMCPReport(stdout, report)
+	}
+	if err != nil {
+		// M3: one concise stderr line; the structured report already went to stdout.
+		fmt.Fprintf(stderr, "setup-mcp: %s\n", err)
+		return exitCode(err)
+	}
+	return 0
+}
+
+func printSetupMCPReport(w io.Writer, report *setupmcp.Report) {
+	fmt.Fprintf(w, "dry_run=%t bin_path=%s\n", report.DryRun, report.BinPath)
+	for _, res := range report.Results {
+		fmt.Fprintf(w, "%s: %s (%s)\n", res.Client, res.Status, res.ConfigPath)
+		if res.BackupPath != "" {
+			fmt.Fprintf(w, "  backup: %s\n", res.BackupPath)
+		}
+		if res.Message != "" {
+			fmt.Fprintf(w, "  note: %s\n", res.Message)
+		}
+		if res.Snippet != "" && (res.Status == setupmcp.StatusSkippedMissing || strings.HasPrefix(res.Status, "error_")) {
+			fmt.Fprintf(w, "%s", res.Snippet)
+		}
+	}
+}
+
 func roleAllowedForSubcommand(sub string, role domain.Role) bool {
 	switch sub {
 	case "export":
 		return role == domain.RoleHuman || role == domain.RoleReviewer
-	case "import", "ui":
+	case "import", "ui", "setup-mcp":
 		return role == domain.RoleHuman
 	default:
 		return true
@@ -756,7 +815,8 @@ func exitCode(err error) int {
 		return 0
 	}
 	if errors.Is(err, errUsage) || errors.Is(err, domain.ErrForbiddenRole) ||
-		errors.Is(err, portable.ErrInvalidLayers) || errors.Is(err, portable.ErrInvalidConflictPolicy) {
+		errors.Is(err, portable.ErrInvalidLayers) || errors.Is(err, portable.ErrInvalidConflictPolicy) ||
+		errors.Is(err, setupmcp.ErrInvalidClient) {
 		return 2
 	}
 	return 1
@@ -810,6 +870,7 @@ Commands:
   export --role <human|reviewer> [--layers <2,3>] [--repo <slug>] [--out <path>] [--json]
   import --role <human> (<snapshot.json> | --in <path>) [--on-conflict newest|skip|overwrite] [--dry-run] [--json]
   ui --role human [--port <0..65535>] [--db <path>]   read-only dashboard on 127.0.0.1
+  setup-mcp --role human [--client all|opencode|antigravity] [--opencode-config <path>] [--antigravity-config <path>] [--bin-path <path>] [--dry-run] [--json]
   mcp [--db <path>] --role <architect|reviewer|human>   JSON-RPC 2.0 stdio server
 
 Exit codes: 0 success; 1 operational/not found; 2 invalid usage or forbidden role.

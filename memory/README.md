@@ -149,6 +149,44 @@ skills-memory --role human import --on-conflict overwrite --in snapshot.json
   `skills-memory --role human repo add <local-path> --slug <slug>` and then
   `skills-memory ingest --repo <slug>`.
 
+## MCP connection (`skills-memory setup-mcp`)
+
+`skills-memory --role human setup-mcp` idempotently merges the two managed MCP
+entries (`skills-memory-architect`, `skills-memory-reviewer`) into the OpenCode and
+Antigravity configs. It never opens or creates the SQLite database, so it works on a
+fresh machine and can reconnect MCPs after reinstalling the binary without
+recompiling.
+
+```bash
+skills-memory --role human setup-mcp [--client all|opencode|antigravity] \
+  [--opencode-config <path>] [--antigravity-config <path>] \
+  [--bin-path <path>] [--dry-run] [--json]
+```
+
+- **Defaults:** OpenCode `${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json`
+  (`"mcp"` container) and Antigravity `~/.gemini/config/mcp_config.json`
+  (`"mcpServers"` container). `--bin-path` defaults to the resolved executable.
+- **Safe merge:** only the two managed entries are written; every other root key and
+  container entry (`context7`, `engram`, ...) is preserved verbatim. The managed
+  entries are canonical: updating them replaces the whole entry, dropping any extra
+  fields a user added inside those two entries.
+- **Idempotent:** when both managed entries already match semantically, it reports
+  `unchanged` and writes nothing.
+- **Backups + atomic writes:** before an update it writes
+  `<config>.bak.<YYYYMMDDTHHMMSSZ>.<4hex>` (`0600`) and replaces the file atomically
+  (temp in the same dir + rename, preserving permissions).
+- **Fail-closed:** an invalid/corrupt JSON, a `.jsonc` (comments/trailing commas), a
+  `null` root, or a non-object `"mcp"`/`"mcpServers"` is never rewritten; it reports
+  `error_invalid_json`/`error_invalid_container`, exits `1`, and prints a copyable
+  snippet.
+- **Missing config / dry-run:** a missing config is `skipped_missing` with a snippet
+  (never created); `--dry-run` reports `would_update` without writing.
+- **Role:** `--role human` is mandatory (`exit 2` otherwise); `--json` prints the
+  structured report (even for fail-closed runs).
+- **`zmem` alias:** `memory/scripts/install-memory.sh --install-alias` adds an
+  interactive `zmem` function to bash/zsh (or a fish function); remove it with
+  `--uninstall-alias`. The binary stays outside `$PATH` (`C1`).
+
 ## Dashboard (`skills-memory ui`)
 
 `skills-memory --role human ui` serves an ephemeral, 100% read-only dashboard bound

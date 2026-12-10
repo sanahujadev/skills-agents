@@ -19,6 +19,7 @@ import (
 	"github.com/sanahujadev/skills-agents/memory/internal/ingest"
 	"github.com/sanahujadev/skills-agents/memory/internal/portable"
 	"github.com/sanahujadev/skills-agents/memory/internal/query"
+	"github.com/sanahujadev/skills-agents/memory/internal/setupmcp"
 	"github.com/sanahujadev/skills-agents/memory/internal/store"
 )
 
@@ -840,4 +841,200 @@ func TestCLIUIEndToEnd(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("ui did not shut down after context cancellation")
 	}
+}
+
+func countBackups(t *testing.T, cfg string) int {
+	t.Helper()
+	matches, err := filepath.Glob(cfg + ".bak.*")
+	if err != nil {
+		t.Fatalf("Glob: %v", err)
+	}
+	return len(matches)
+}
+
+func TestCLISetupMCPGuards(t *testing.T) {
+	bin := buildBinary(t)
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "opencode.json")
+	original := `{"mcp":{"context7":{"command":["ctx"]}}}`
+	writeFile(t, dir, "opencode.json", original)
+	db := filepath.Join(dir, "missing.db")
+
+	// GIVEN setup-mcp with a forbidden role, an unknown client or a stray positional
+	// WHEN the CLI validates it (with a nonexistent DB)
+	// THEN it exits 2, leaves the config untouched and never creates the DB
+	// WHY validation must run before reading configs or touching SQLite (C5)
+	for _, args := range [][]string{
+		{"setup-mcp", "--db", db, "--opencode-config", cfg},
+		{"setup-mcp", "--role", "architect", "--db", db, "--opencode-config", cfg},
+		{"setup-mcp", "--role", "reviewer", "--db", db, "--opencode-config", cfg},
+		{"setup-mcp", "--role", "engineer", "--db", db, "--opencode-config", cfg},
+		{"setup-mcp", "--role", "unknown", "--db", db, "--opencode-config", cfg},
+		{"setup-mcp", "--role", "human", "--client", "bogus", "--db", db, "--opencode-config", cfg},
+		{"setup-mcp", "--role", "human", "stray", "--db", db, "--opencode-config", cfg},
+	} {
+		stdout, stderr, code := runCLI(t, bin, args...)
+		mustCode(t, 2, stdout, stderr, code, args...)
+		if _, err := os.Stat(db); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("args %v created DB %s", args, db)
+		}
+		if got, err := os.ReadFile(cfg); err != nil || string(got) != original {
+			t.Fatalf("args %v modified config: %q (%v)", args, got, err)
+		}
+	}
+}
+
+func TestCLISetupMCPEndToEnd(t *testing.T) {
+	bin := buildBinary(t)
+	dir := t.TempDir()
+	oc := filepath.Join(dir, "opencode.json")
+	ag := filepath.Join(dir, "mcp_config.json")
+	writeFile(t, dir, "opencode.json", `{"mcp":{"context7":{"type":"local","command":["ctx"]},"engram":{"command":["engram"]}}}`)
+	writeFile(t, dir, "mcp_config.json", `{"mcpServers":{"engram":{"command":"engram","args":[]}}}`)
+	binPath := filepath.Join(dir, "skills-memory")
+	dbMissing := filepath.Join(dir, "missing.db")
+
+	// GIVEN both configs and a nonexistent DB
+	// WHEN setup-mcp runs with --client all --json
+	// THEN both are updated, backups are created, unrelated entries preserved and no DB is created
+	// WHY setup-mcp must work on a fresh machine without SQLite
+	stdout, stderr, code := runCLI(t, bin, "--role", "human", "--db", dbMissing, "setup-mcp",
+		"--client", "all", "--opencode-config", oc, "--antigravity-config", ag, "--bin-path", binPath, "--json")
+	mustCode(t, 0, stdout, stderr, code, "setup-mcp all")
+	var report setupmcp.Report
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatalf("setup-mcp stdout not pure JSON: %v\n%s", err, stdout)
+	}
+	if len(report.Results) != 2 {
+		t.Fatalf("results = %+v", report.Results)
+	}
+	for _, res := range report.Results {
+		if res.Status != setupmcp.StatusUpdated || res.BackupPath == "" {
+			t.Fatalf("result = %+v", res)
+		}
+	}
+	if _, err := os.Stat(dbMissing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("setup-mcp created DB %s", dbMissing)
+	}
+	if countBackups(t, oc) != 1 || countBackups(t, ag) != 1 {
+		t.Fatalf("backups oc=%d ag=%d", countBackups(t, oc), countBackups(t, ag))
+	}
+	if !strings.Contains(readFileAt(t, oc), "context7") {
+		t.Fatal("context7 lost in opencode config")
+	}
+	if !strings.Contains(readFileAt(t, oc), "engram") {
+		t.Fatal("engram lost in opencode config")
+	}
+	if !strings.Contains(readFileAt(t, ag), "engram") {
+		t.Fatal("engram lost in antigravity config")
+	}
+
+	// WHEN running the same merge again
+	// THEN it is unchanged and adds no backups
+	// WHY semantic idempotency must avoid churn
+	stdout, stderr, code = runCLI(t, bin, "setup-mcp", "--role", "human", "--client", "all",
+		"--opencode-config", oc, "--antigravity-config", ag, "--bin-path", binPath, "--json")
+	mustCode(t, 0, stdout, stderr, code, "setup-mcp again")
+	var again setupmcp.Report
+	if err := json.Unmarshal([]byte(stdout), &again); err != nil {
+		t.Fatalf("second stdout: %v\n%s", err, stdout)
+	}
+	for _, res := range again.Results {
+		if res.Status != setupmcp.StatusUnchanged {
+			t.Fatalf("second result = %+v", res)
+		}
+	}
+	if countBackups(t, oc) != 1 || countBackups(t, ag) != 1 {
+		t.Fatalf("second run added backups: oc=%d ag=%d", countBackups(t, oc), countBackups(t, ag))
+	}
+
+	// GIVEN a config needing changes and --dry-run
+	// WHEN setup-mcp runs
+	// THEN it reports would_update without writing or creating backups
+	// WHY dry-run must be a pure preview
+	ocDry := filepath.Join(dir, "dry.json")
+	writeFile(t, dir, "dry.json", `{"mcp":{"context7":{"command":["ctx"]}}}`)
+	before := readFileAt(t, ocDry)
+	stdout, stderr, code = runCLI(t, bin, "setup-mcp", "--role", "human", "--client", "opencode",
+		"--opencode-config", ocDry, "--bin-path", binPath, "--dry-run", "--json")
+	mustCode(t, 0, stdout, stderr, code, "setup-mcp dry-run")
+	var dry setupmcp.Report
+	if err := json.Unmarshal([]byte(stdout), &dry); err != nil {
+		t.Fatalf("dry-run stdout: %v\n%s", err, stdout)
+	}
+	if !dry.DryRun || dry.Results[0].Status != setupmcp.StatusWouldUpdate {
+		t.Fatalf("dry-run result = %+v", dry.Results)
+	}
+	if readFileAt(t, ocDry) != before || countBackups(t, ocDry) != 0 {
+		t.Fatal("dry-run modified the config")
+	}
+
+	// GIVEN a missing config
+	// WHEN setup-mcp runs
+	// THEN it is skipped_missing with a rendered snippet and creates no file
+	// WHY we never create tool configs implicitly
+	missing := filepath.Join(dir, "nope.json")
+	stdout, stderr, code = runCLI(t, bin, "setup-mcp", "--role", "human", "--client", "opencode",
+		"--opencode-config", missing, "--bin-path", binPath, "--json")
+	mustCode(t, 0, stdout, stderr, code, "setup-mcp missing")
+	var skip setupmcp.Report
+	if err := json.Unmarshal([]byte(stdout), &skip); err != nil {
+		t.Fatalf("missing stdout: %v\n%s", err, stdout)
+	}
+	if skip.Results[0].Status != setupmcp.StatusSkippedMissing || !strings.Contains(skip.Results[0].Snippet, binPath) {
+		t.Fatalf("missing result = %+v", skip.Results[0])
+	}
+	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("setup-mcp created %s", missing)
+	}
+
+	// GIVEN a fail-closed config (container null) and --json
+	// WHEN setup-mcp runs
+	// THEN it exits 1, prints the structured report and a single stderr line, leaving the file intact
+	// WHY invalid user configs are never rewritten (fail-closed, M3)
+	bad := filepath.Join(dir, "bad.json")
+	badContent := `{"mcp": null}`
+	writeFile(t, dir, "bad.json", badContent)
+	stdout, stderr, code = runCLI(t, bin, "setup-mcp", "--role", "human", "--client", "opencode",
+		"--opencode-config", bad, "--bin-path", binPath, "--json")
+	mustCode(t, 1, stdout, stderr, code, "setup-mcp container null")
+	var badReport setupmcp.Report
+	if err := json.Unmarshal([]byte(stdout), &badReport); err != nil {
+		t.Fatalf("fail-closed stdout is not JSON: %v\n%s", err, stdout)
+	}
+	if badReport.Results[0].Status != setupmcp.StatusErrorInvalidContainer {
+		t.Fatalf("fail-closed result = %+v", badReport.Results[0])
+	}
+	if readFileAt(t, bad) != badContent || countBackups(t, bad) != 0 {
+		t.Fatal("fail-closed modified the config")
+	}
+	if got := strings.Count(stderr, "setup-mcp:"); got != 1 {
+		t.Fatalf("stderr must have one setup-mcp line, got %d: %q", got, stderr)
+	}
+
+	// GIVEN a root null config
+	// WHEN setup-mcp runs
+	// THEN it exits 1 with error_invalid_json (M1)
+	// WHY a null root would otherwise leave a nil map and panic
+	rootNull := filepath.Join(dir, "root-null.json")
+	writeFile(t, dir, "root-null.json", "null")
+	stdout, stderr, code = runCLI(t, bin, "setup-mcp", "--role", "human", "--client", "opencode",
+		"--opencode-config", rootNull, "--bin-path", binPath, "--json")
+	mustCode(t, 1, stdout, stderr, code, "setup-mcp root null")
+	var nullReport setupmcp.Report
+	if err := json.Unmarshal([]byte(stdout), &nullReport); err != nil {
+		t.Fatalf("root null stdout: %v\n%s", err, stdout)
+	}
+	if nullReport.Results[0].Status != setupmcp.StatusErrorInvalidJSON {
+		t.Fatalf("root null result = %+v", nullReport.Results[0])
+	}
+}
+
+func readFileAt(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", path, err)
+	}
+	return string(data)
 }
