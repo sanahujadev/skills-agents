@@ -23,9 +23,13 @@ On an interactive terminal (`TTY`), `./install.sh` launches the inline TUI, auto
 
 | Skill | Path | Purpose |
 | --- | --- | --- |
-| `arquitecto-sprint` | `skills/arquitecto-sprint/` | `v4.2` — Leads conditional governance (`AGENTS.md`, `docs/technical-notes.md`), functional/technical PDRs under `docs/sprints/`, `.minisprints/` orders, `.minisprints/*-review.md` triage, ADR initialization, and autonomous post-commit progression. |
-| `arquitecto-revisor` | `skills/arquitecto-revisor/` | `v4.2` — Critical advisor auditing PDRs, `.minisprints/` orders, and `git diff --cached` statically (without running tests/builds), persisting verdicts to `.minisprints/*-review.md` and certifying ADRs on disk upon `APROBADO para merge`. |
-| `ingeniero-sprint` | `skills/ingeniero-sprint/` | `v2.1` — Executes `.minisprints/` orders and `.minisprints/*-review.md` feedback under conditional governance, integrates non-decisional adjustments, writes sociable `GIVEN/WHEN/THEN/WHY` tests, and stages clean increments with deterministic evidence. |
+| `arquitecto-sprint` | `skills/arquitecto-sprint/` | `v4.3` — Leads conditional governance (`AGENTS.md`, `docs/technical-notes.md`), functional/technical PDRs under `docs/sprints/`, `.minisprints/` orders, `.minisprints/*-review.md` triage, ADR initialization, and autonomous post-commit progression. Opt-in MCP memory (Layer 3) with graceful degradation. |
+| `arquitecto-revisor` | `skills/arquitecto-revisor/` | `v4.3` — Critical advisor auditing PDRs, `.minisprints/` orders, and `git diff --cached` statically (without running tests/builds), persisting verdicts to `.minisprints/*-review.md` and certifying ADRs on disk upon `APROBADO para merge`. Opt-in MCP memory (Layers 1–3 read, Layer 2 write on merge) with graceful degradation. |
+| `ingeniero-sprint` | `skills/ingeniero-sprint/` | `v2.1` — Executes `.minisprints/` orders and `.minisprints/*-review.md` feedback under conditional governance, integrates non-decisional adjustments, writes sociable `GIVEN/WHEN/THEN/WHY` tests, and stages clean increments with deterministic evidence. No MCP access. |
+
+## Optional Architectural Memory (memory/)
+
+The `memory/` Go subpackage provides an opt-in, statically linked `skills-memory` MCP server for architectural memory. It is isolated from `./install.sh` and from the skill catalog: nothing is installed or linked unless you run `memory/scripts/install-memory.sh`. `arquitecto-sprint` and `arquitecto-revisor` use it with graceful degradation when the binary is absent. See `memory/README.md` for installation and usage.
 
 ## Installer Usage & Tool Matrix
 
