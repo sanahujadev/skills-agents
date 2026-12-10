@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>skills-memory dashboard</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name">skills-memory</span>
+      <span class="subtle">read-only</span>
+    </div>
+    <div class="search">
+      <input id="search-input" type="search" placeholder="Search memory (FTS5)" aria-label="Search memory">
+    </div>
+    <div class="counters" id="summary">
+      <span class="counter">repos <strong id="count-repos">-</strong></span>
+      <span class="counter">nodes <strong id="count-nodes">-</strong></span>
+      <span class="counter">edges <strong id="count-edges">-</strong></span>
+      <span class="counter badge" id="needs-review-badge">needs_review <strong id="count-needs-review">0</strong></span>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab" data-view="needs-review">Needs Review</button>
+    <button class="tab" data-view="nodes">Nodes</button>
+    <button class="tab" data-view="edges">Edges</button>
+    <button class="tab" data-view="repos">Repositories</button>
+  </nav>
+
+  <main class="layout">
+    <section class="panel">
+      <h2 id="panel-title">Needs Review</h2>
+      <div id="search-results" class="search-results hidden"></div>
+      <div id="view" class="view"></div>
+    </section>
+    <aside id="detail" class="detail hidden">
+      <button id="detail-close" class="ghost" type="button">Close</button>
+      <div id="detail-body" class="detail-body"></div>
+    </aside>
+  </main>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>
