@@ -20,6 +20,7 @@ import (
 	"github.com/sanahujadev/skills-agents/memory/internal/domain"
 	"github.com/sanahujadev/skills-agents/memory/internal/ingest"
 	"github.com/sanahujadev/skills-agents/memory/internal/mcp"
+	"github.com/sanahujadev/skills-agents/memory/internal/portable"
 	"github.com/sanahujadev/skills-agents/memory/internal/query"
 	"github.com/sanahujadev/skills-agents/memory/internal/store"
 )
@@ -54,6 +55,7 @@ func (o cliOptions) has(name string) bool { return len(o.flags[name]) > 0 }
 
 var boolFlags = map[string]bool{
 	"json": true, "all": true, "purge-soft": true, "include-superseded": true, "help": true,
+	"dry-run": true,
 }
 
 var valueFlags = map[string]bool{
@@ -61,6 +63,7 @@ var valueFlags = map[string]bool{
 	"kind": true, "title": true, "body": true, "source": true, "id": true,
 	"verified-commit": true, "applies-to": true, "from": true, "to": true,
 	"relation": true, "note": true, "set": true, "limit": true, "status": true,
+	"layers": true, "out": true, "on-conflict": true, "in": true,
 }
 
 // parseArgs accepts flags in any position (A3), so "--json recall q" and
@@ -161,6 +164,37 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		role = parsed
 	}
 
+	// PDR-014: export/import narrow the global role set per subcommand and must
+	// reject BEFORE store.Open, so a forbidden role never creates or touches the DB.
+	if opt.subcommand == "export" || opt.subcommand == "import" {
+		if !roleAllowedForSubcommand(opt.subcommand, role) {
+			fmt.Fprintf(stderr, "invalid role: %q is not allowed for %s\n", role, opt.subcommand)
+			return 2
+		}
+	}
+	// Validate subcommand arguments that must fail with exit 2 before any DB I/O.
+	switch opt.subcommand {
+	case "export":
+		if _, err := parseExportOptions(opt); err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitCode(err)
+		}
+		// M3: export never creates a database as a side effect.
+		if _, err := os.Stat(dbPath); err != nil {
+			fmt.Fprintf(stderr, "export: database not found: %s\n", dbPath)
+			return 1
+		}
+	case "import":
+		if _, err := resolveImportSource(opt); err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitCode(err)
+		}
+		if _, err := parseConflictPolicy(opt); err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitCode(err)
+		}
+	}
+
 	st, err := store.Open(dbPath)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -195,6 +229,10 @@ func dispatch(ctx context.Context, opt cliOptions, role domain.Role, st *store.S
 		return cmdContextPack(ctx, opt, role, st, stdout)
 	case "roadmap":
 		return cmdRoadmap(ctx, opt, role, st, stdout)
+	case "export":
+		return cmdExport(ctx, opt, role, st, stdout)
+	case "import":
+		return cmdImport(ctx, opt, role, st, stdout)
 	case "mcp":
 		if len(opt.positionals) != 0 {
 			return usagef("mcp takes no positional arguments")
@@ -385,7 +423,6 @@ func cmdLink(ctx context.Context, opt cliOptions, role domain.Role, st *store.St
 	return nil
 }
 
-
 func cmdStatus(ctx context.Context, opt cliOptions, role domain.Role, st *store.Store, stdout io.Writer) error {
 	id := opt.last("id")
 	set := opt.last("set")
@@ -494,6 +531,154 @@ func cmdRoadmap(ctx context.Context, opt cliOptions, role domain.Role, st *store
 	return nil
 }
 
+func cmdExport(ctx context.Context, opt cliOptions, role domain.Role, st *store.Store, stdout io.Writer) error {
+	if role != domain.RoleHuman && role != domain.RoleReviewer {
+		return fmt.Errorf("%w: export requires human or reviewer", domain.ErrForbiddenRole)
+	}
+	exportOpts, err := parseExportOptions(opt)
+	if err != nil {
+		return err
+	}
+	snap, err := portable.Export(ctx, st.DB(), exportOpts)
+	if err != nil {
+		return err
+	}
+	written, err := portable.WriteSnapshotFile(snap, exportOpts.OutPath, defaultExportsDir())
+	if err != nil {
+		return err
+	}
+	refOnly := 0
+	for _, n := range snap.Nodes {
+		if n.RefOnly {
+			refOnly++
+		}
+	}
+	report := portable.ExportReport{
+		Path: written, SchemaVersion: snap.SchemaVersion, Filters: snap.Filters,
+		Repos: len(snap.Repos), Nodes: len(snap.Nodes), RefOnlyNodes: refOnly, Edges: len(snap.Edges),
+	}
+	if opt.has("json") {
+		return writeJSON(stdout, report)
+	}
+	fmt.Fprintf(stdout, "exported %s schema_version=%d layers=%v repo=%q repos=%d nodes=%d ref_only_nodes=%d edges=%d\n",
+		report.Path, report.SchemaVersion, report.Filters.Layers, report.Filters.Repo,
+		report.Repos, report.Nodes, report.RefOnlyNodes, report.Edges)
+	return nil
+}
+
+func cmdImport(ctx context.Context, opt cliOptions, role domain.Role, st *store.Store, stdout io.Writer) error {
+	if role != domain.RoleHuman {
+		return fmt.Errorf("%w: import requires human", domain.ErrForbiddenRole)
+	}
+	inPath, err := resolveImportSource(opt)
+	if err != nil {
+		return err
+	}
+	policy, err := parseConflictPolicy(opt)
+	if err != nil {
+		return err
+	}
+	snap, err := portable.ReadSnapshotFile(inPath)
+	if err != nil {
+		return err
+	}
+	report, err := portable.Import(ctx, st.DB(), snap, portable.ImportOptions{OnConflict: policy, DryRun: opt.has("dry-run")})
+	if err != nil {
+		return err
+	}
+	if opt.has("json") {
+		return writeJSON(stdout, report)
+	}
+	fmt.Fprintf(stdout, "dry_run=%t repos(inserted=%d updated=%d skipped=%d) nodes(inserted=%d updated=%d skipped=%d) edges(inserted=%d updated=%d skipped=%d)\n",
+		report.DryRun,
+		report.Repos.Inserted, report.Repos.Updated, report.Repos.Skipped,
+		report.Nodes.Inserted, report.Nodes.Updated, report.Nodes.Skipped,
+		report.Edges.Inserted, report.Edges.Updated, report.Edges.Skipped)
+	if len(report.UnlinkedRepos) > 0 {
+		fmt.Fprintln(stdout, "Unlinked repos (bind local path and ingest):")
+		for _, slug := range report.UnlinkedRepos {
+			fmt.Fprintf(stdout, "  skills-memory --role human repo add <local-path> --slug %s\n", slug)
+			fmt.Fprintf(stdout, "  skills-memory ingest --repo %s\n", slug)
+		}
+	}
+	return nil
+}
+
+func roleAllowedForSubcommand(sub string, role domain.Role) bool {
+	switch sub {
+	case "export":
+		return role == domain.RoleHuman || role == domain.RoleReviewer
+	case "import":
+		return role == domain.RoleHuman
+	default:
+		return true
+	}
+}
+
+func parseExportOptions(opt cliOptions) (portable.ExportOptions, error) {
+	if len(opt.positionals) > 0 {
+		return portable.ExportOptions{}, usagef("export takes no positional arguments")
+	}
+	var layers []int
+	if opt.has("layers") {
+		normalized, err := parseLayersCSV(opt.last("layers"))
+		if err != nil {
+			return portable.ExportOptions{}, err
+		}
+		layers = normalized
+	}
+	return portable.ExportOptions{Layers: layers, Repo: opt.last("repo"), OutPath: opt.last("out")}, nil
+}
+
+func parseLayersCSV(raw string) ([]int, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, usagef("--layers requires a non-empty value")
+	}
+	parts := strings.Split(raw, ",")
+	layers := make([]int, 0, len(parts))
+	for _, p := range parts {
+		value := strings.TrimSpace(p)
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			return nil, usagef("invalid --layers value %q", value)
+		}
+		layers = append(layers, n)
+	}
+	return portable.ValidateExportLayers(layers)
+}
+
+func resolveImportSource(opt cliOptions) (string, error) {
+	in := opt.last("in")
+	if opt.has("in") && strings.TrimSpace(in) == "" {
+		return "", usagef("--in requires a non-empty path")
+	}
+	switch {
+	case in != "" && len(opt.positionals) > 0:
+		return "", usagef("import accepts either <snapshot.json> or --in, not both")
+	case in == "" && len(opt.positionals) == 0:
+		return "", usagef("import requires <snapshot.json> or --in <path>")
+	case in == "" && len(opt.positionals) > 1:
+		return "", usagef("import accepts a single snapshot path")
+	case in != "":
+		return in, nil
+	default:
+		return opt.positionals[0], nil
+	}
+}
+
+func parseConflictPolicy(opt cliOptions) (portable.ConflictPolicy, error) {
+	switch v := opt.last("on-conflict"); v {
+	case "", string(portable.ConflictNewest):
+		return portable.ConflictNewest, nil
+	case string(portable.ConflictSkip):
+		return portable.ConflictSkip, nil
+	case string(portable.ConflictOverwrite):
+		return portable.ConflictOverwrite, nil
+	default:
+		return "", fmt.Errorf("%w: %q", portable.ErrInvalidConflictPolicy, v)
+	}
+}
+
 func parseLimit(opt cliOptions) (int, error) {
 	v := opt.last("limit")
 	if v == "" {
@@ -516,7 +701,8 @@ func exitCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	if errors.Is(err, errUsage) || errors.Is(err, domain.ErrForbiddenRole) {
+	if errors.Is(err, errUsage) || errors.Is(err, domain.ErrForbiddenRole) ||
+		errors.Is(err, portable.ErrInvalidLayers) || errors.Is(err, portable.ErrInvalidConflictPolicy) {
 		return 2
 	}
 	return 1
@@ -529,6 +715,15 @@ func defaultDBPath() string {
 		base = filepath.Join(home, ".local", "share")
 	}
 	return filepath.Join(base, "skills-agents-memory", "memory.db")
+}
+
+func defaultExportsDir() string {
+	base := os.Getenv("XDG_DATA_HOME")
+	if base == "" {
+		home, _ := os.UserHomeDir()
+		base = filepath.Join(home, ".local", "share")
+	}
+	return filepath.Join(base, "skills-agents-memory", "exports")
 }
 
 func randomHex(n int) string {
@@ -558,6 +753,8 @@ Commands:
   impact <target> [--repo <slug>] [--limit N]
   context-pack <target> [--repo <slug>]
   roadmap [--repo <slug>] [--status <s>] [--include-superseded]
+  export --role <human|reviewer> [--layers <2,3>] [--repo <slug>] [--out <path>] [--json]
+  import --role <human> (<snapshot.json> | --in <path>) [--on-conflict newest|skip|overwrite] [--dry-run] [--json]
   mcp [--db <path>] --role <architect|reviewer|human>   JSON-RPC 2.0 stdio server
 
 Exit codes: 0 success; 1 operational/not found; 2 invalid usage or forbidden role.

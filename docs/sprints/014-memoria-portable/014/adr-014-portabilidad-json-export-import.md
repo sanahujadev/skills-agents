@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-014 |
 | **Título** | Portabilidad JSON de `skills-memory` (`export` / `import` sin colisiones) |
-| **Estado** | `en implementación — borrador incremental; MS1 registrado` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-12-10 |
 | **PDR de origen** | [`pdr-014-portabilidad-json-export-import.md`](pdr-014-portabilidad-json-export-import.md), aprobado tras revisión `v2` |
 | **Decisiones relacionadas** | [`../pdr-memoria-portable.md`](../pdr-memoria-portable.md) (`v2.1`, `aprobado limpio`); [`../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion-humana.md`](../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion-humana.md) (`C5`, `C6`), sin cambios |
@@ -45,6 +45,24 @@ Se incorpora el paquete `memory/internal/portable` y los subcomandos `export` e 
 
 ---
 
+## 3.2 Registro incremental: Mini-Sprint 2
+
+### 3.2.1 Detalles técnicos y contratos implementados en MS2
+- Subcomandos `export` e `import` cableados en `memory/cmd/skills-memory/main.go` sobre `memory/internal/portable` y el `*store.Store` recibido de `dispatch` (`st.DB()`; sin `store.Open`/`Close` propios, I1).
+- `--role` obligatorio sin default; conjunto por subcomando (`export`: `human|reviewer`, `import`: `human`) validado en `run` **antes** de `store.Open` (`exit 2`, sin crear ni tocar la DB, I2), con chequeo defensivo en cada `cmd*`.
+- Flags globales vía `parseArgs` (`--layers`, `--out`, `--on-conflict`, `--in` como value-flags y `--dry-run` bool); `ErrInvalidLayers`/`ErrInvalidConflictPolicy` mapeadas a `exit 2` en `exitCode`.
+- `export`: default `${XDG_DATA_HOME:-$HOME/.local/share}/skills-agents-memory/exports`; `--json` (solo JSON) o resumen legible; exige DB existente (`exit 1`, sin crearla, M3); posicionales rechazados.
+- `import`: `<snapshot.json>` o `--in` (exclusivos, exactamente uno); `--on-conflict newest|skip|overwrite`; `--dry-run`; `--json` o resumen con guía `repo add`/`ingest` para `unlinked_repos` (M4); snapshot inválido/archivo ausente → `exit 1`.
+- `--help` y `memory/README.md` documentan roles, flags, formato JSON v1, XDG y `unlinked_repos`.
+
+### 3.2.2 Cobertura revisada en código
+- Evidencia determinista (2026-12-10, MS2): `go test -v ./cmd/skills-memory/...` 7 tests PASS (2 previos + 5 nuevos), `go test ./...` 7/7, `go vet` sin hallazgos, `CGO_ENABLED=1 go test -race ./cmd/skills-memory/... ./internal/portable/...` OK.
+- Suites del repositorio 6/6 verdes: `validate_skills.sh` 3 skills, `test_validate_skills.sh` 43/43, `test_triad_skills.sh` 40/40, `test_install.sh` 38/38 (vía overlay de `script`), `test_remote_poller.sh` 840/840, `test_install_memory.sh` 31/31. Sin regresiones.
+- Tests CLI sociables `GIVEN/WHEN/THEN/WHY` (sin mocks de SQLite/`portable`): guards de rol/capas sin tocar DB, export sobre DB inexistente, export XDG+`--json`+`--layers`+texto, import end-to-end (`--dry-run`, real, idempotente, guía `unlinked_repos`), guards de uso y `--help`.
+- `MS2` es el último mini-sprint de `Sprint 014`: `§7` completo al cerrar; `ADR-014` sellado `implementado`.
+
+---
+
 ## 4. Motivo y alternativas descartadas
 
 - **Dump `.sql` crudo de SQLite:** descartado por mezclar DDL, tablas internas FTS5, `edges.id` autoincremental y `root_path` locales.
@@ -73,17 +91,17 @@ Se incorpora el paquete `memory/internal/portable` y los subcomandos `export` e 
 | `memory/internal/store/accessor.go` | Nuevo (`MS1` registrado) — `func (s *Store) DB() *sql.DB` (C1) |
 | `memory/internal/portable/portable.go` | Nuevo (`MS1` registrado) — esquema JSON v1, validación, `Export` e `Import` |
 | `memory/internal/portable/portable_test.go` | Nuevo (`MS1` registrado) — suite sociable `GIVEN/WHEN/THEN/WHY` |
-| `memory/cmd/skills-memory/main.go` | Pendiente (`MS2`) — subcomandos `export` e `import` |
-| `memory/cmd/skills-memory/main_test.go` | Pendiente (`MS2`) — tests CLI y rechazo de roles `exit 2` |
-| `memory/README.md` | Pendiente (`MS2`) — documentación de `export` e `import` |
+| `memory/cmd/skills-memory/main.go` | Modificado (`MS2` registrado) — subcomandos `export`/`import`, guards de rol previos a `store.Open`, `--json` |
+| `memory/cmd/skills-memory/main_test.go` | Modificado (`MS2` registrado) — 5 tests CLI sociables + rechazo `exit 2` |
+| `memory/README.md` | Modificado (`MS2` registrado) — sección Portability (`export`/`import`) |
 
 ---
 
 ## 7. Criterio de implementación completa
 
 - [x] `MS1`: `memory/internal/portable` y suite sociable `portable_test.go` verificados en verde (`go test ./...`) — registrado en `## 3.1`.
-- [ ] `MS2`: subcomandos CLI `export`/`import`, `main_test.go` y `memory/README.md` verificados en verde (`go test ./...`).
-- [x] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`, `test_remote_poller.sh`, `memory/scripts/test_install_memory.sh`) permanecen en verde sin regresiones (`MS1`; `test_install.sh` 38/38 vía overlay de `script`).
+- [x] `MS2`: subcomandos CLI `export`/`import`, `main_test.go` y `memory/README.md` verificados en verde (`go test ./...`) — registrado en `## 3.2`.
+- [x] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`, `test_remote_poller.sh`, `memory/scripts/test_install_memory.sh`) permanecen en verde sin regresiones (`MS1`+`MS2`; `test_install.sh` 38/38 vía overlay de `script`).
 
 ---
 
@@ -92,13 +110,13 @@ Se incorpora el paquete `memory/internal/portable` y los subcomandos `export` e 
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
 | MS1 | Paquete `memory/internal/portable` (`Snapshot` v1, `ValidateSnapshot`, `Export`, `Import`) + tests sociables | Código revisado; registrado en ADR (`MS1`) |
-| MS2 | Subcomandos CLI `export` e `import` (`--role` obligatorio `exit 2`, `--json`) + tests CLI + `memory/README.md` | Pendiente de implementación y registro |
+| MS2 | Subcomandos CLI `export` e `import` (`--role` obligatorio `exit 2`, `--json`) + tests CLI + `memory/README.md` | Código revisado; registrado en ADR (`MS2`) |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-`MS1` entrega el núcleo de portabilidad dentro del binario: accesor `Store.DB()`, paquete `memory/internal/portable` con `Snapshot` JSON v1, `ValidateSnapshot` (bicondicional `ref_only`), `Export` determinista en `ReadOnly` con cierre referencial y escritura atómica, e `Import` transaccional `BEGIN IMMEDIATE` con `newest|skip|overwrite` condicional, `--dry-run`, preservación de `root_path`/`last_ingested_sha` y contadores exactos, más la suite sociable. El cableado CLI `export`/`import` (`--role` obligatorio, `--json`, `exit 2`) y la documentación quedan para `MS2`.
+`Sprint 014` entrega la portabilidad completa portátil ↔ PC de `skills-memory`: el paquete `memory/internal/portable` (`Snapshot` JSON v1, `ValidateSnapshot` con bicondicional `ref_only`, `Export` determinista en `ReadOnly` con cierre referencial y escritura atómica, `Import` transaccional `BEGIN IMMEDIATE` con `newest|skip|overwrite` condicional y `--dry-run`) más los subcomandos CLI `export`/`import` con `--role` obligatorio (`exit 2`), `--json`, `--on-conflict`, `--layers` acotado a `{2,3}`, default XDG y guía de `unlinked_repos`; todo sin tocar `install.sh`, `skills/`, `remote/` ni migraciones, y con FTS5 consistente.
 
 ---
 
@@ -114,3 +132,4 @@ Se incorpora el paquete `memory/internal/portable` y los subcomandos `export` e 
 
 - **2026-12-10 — `Arquitecto`**: inicialización de `ADR-014` tras sellar `PDR-014` `v2` (`aprobado`); estado `en implementación`.
 - **2026-12-10 — `Revisor Técnico`**: registro de `MS1` tras `APROBADO para merge` en `git diff --cached` (`accessor.go`, `portable.go`, `portable_test.go`); anexado `## 3.1`, actualizados `Estado` (`en implementación — borrador incremental; MS1 registrado`), `§6–9` e `Historial`. Evidencia: `go test ./...` 7/7, `go vet` OK, `-race` OK, 15 tests/24 subtests; suites repo verdes (`test_install.sh` 38/38 vía overlay de `script`). `MS2` (CLI) queda pendiente; sin sellar `implementado`.
+- **2026-12-10 — `Revisor Técnico`**: registro de `MS2` tras `APROBADO para merge` en `git diff --cached` (`main.go`, `main_test.go`, `README.md`); anexado `## 3.2`, `§6–9` e `Historial` actualizados y `Estado` sellado `implementado` (último mini-sprint de `Sprint 014`, `§7` completo). Evidencia: 7 tests CLI PASS (2 previos + 5 nuevos), `go test ./...` 7/7, `go vet` OK, `-race` OK; suites repo 6/6 verdes (`test_install.sh` 38/38 vía overlay de `script`). I1/I2/M1–M4/M6 integrados; deuda menor: `IN (...)` chunk en `Export` y typo `v1→v2` de la fila MS1 del PDR (a cargo del `@Arquitecto`).

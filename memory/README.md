@@ -109,6 +109,46 @@ Notes:
   the full structured context, including an **Invariants of Layer 2** block with
   explicit `needs_review` markers.
 
+## Portability (`export` / `import`)
+
+`skills-memory` snapshots the index to a versioned JSON file and merges it back on
+another machine, idempotently and without machine-local state.
+
+```bash
+# Export layers 2 and 3 (default), optionally scoped to one repo
+skills-memory --role human export [--layers 2,3] [--repo owner/repo] [--out <path>] [--json]
+skills-memory --role reviewer export --out /tmp/memory.json
+
+# Import (human only); preview with --dry-run first
+skills-memory --role human import --dry-run snapshot.json
+skills-memory --role human import --on-conflict overwrite --in snapshot.json
+```
+
+- **Roles are mandatory and narrowed per subcommand:** `export` accepts
+  `human | reviewer`; `import` accepts `human` only. A missing, forbidden or
+  `engineer` role exits `2` **before** the database is opened or created.
+- **`--layers`:** a non-empty subset of `{2,3}` (default `2,3`). Passing `1`, an
+  empty value, a duplicate or a non-numeric layer exits `2`.
+- **`--on-conflict`:** `newest` (default), `skip` or `overwrite`. `overwrite` is
+  conditional (only rows whose mutable fields differ are updated) and Layer-1 nodes
+  are never updated.
+- **`--dry-run`:** applies the merge inside the transaction and rolls it back; the
+  counters match a real import and the visible tables stay untouched.
+- **`--json`:** `export` prints an `ExportReport` and `import` prints an
+  `ImportReport`; in JSON mode `stdout` carries only JSON (errors go to `stderr`).
+- **Default export path:**
+  `${XDG_DATA_HOME:-$HOME/.local/share}/skills-agents-memory/exports/memory-export-<UTC>-<4hex>.json`.
+  `--out` may name a file, an existing directory, or a path ending in `/`. `export`
+  requires the database to already exist and never creates it as a side effect.
+- **Snapshot JSON v1 (`schema_version: 1`)** omits `edges.id`, `nodes_fts`,
+  `repos.root_path` and `repos.last_ingested_sha`. Layer-1 nodes enter the snapshot
+  only through referential closure with `ref_only: true`; cross-repo Layer-3
+  contracts are included complete. Unknown fields are rejected on import.
+- **Unlinked repos:** repositories inserted by `import` start with `root_path=""`.
+  Bind each reported `unlinked_repos` entry locally with
+  `skills-memory --role human repo add <local-path> --slug <slug>` and then
+  `skills-memory ingest --repo <slug>`.
+
 ## MCP server (`skills-memory mcp`)
 
 `skills-memory mcp --role <architect|reviewer|human> [--db <path>]` serves the tool

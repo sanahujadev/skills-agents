@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,7 +14,9 @@ import (
 
 	"github.com/sanahujadev/skills-agents/memory/internal/domain"
 	"github.com/sanahujadev/skills-agents/memory/internal/ingest"
+	"github.com/sanahujadev/skills-agents/memory/internal/portable"
 	"github.com/sanahujadev/skills-agents/memory/internal/query"
+	"github.com/sanahujadev/skills-agents/memory/internal/store"
 )
 
 func gitRun(t *testing.T, dir string, args ...string) string {
@@ -422,4 +425,285 @@ func TestMCPEndToEnd(t *testing.T) {
 		t.Fatal("architect memory_repos leaked root_path")
 	}
 	as.close(t)
+}
+
+// seedPortableDB creates a real SQLite memory DB with one repo, an L2 invariant
+// applying to an L1 file, and an L3 contract, so export/import have the full
+// layer 1/2/3 + referential-closure shape.
+func seedPortableDB(t *testing.T, db string) {
+	t.Helper()
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatalf("store.Open(%s): %v", db, err)
+	}
+	defer func() { _ = st.Close() }()
+	ctx := context.Background()
+	slug := "acme/site"
+	if err := st.AddRepo(ctx, domain.Repo{Slug: slug, RootPath: "/tmp/acme-site"}); err != nil {
+		t.Fatalf("AddRepo: %v", err)
+	}
+	if err := st.UpsertNode(ctx, domain.Node{ID: "file:acme/site:a.txt", Layer: domain.LayerHard, Kind: domain.KindFile, RepoSlug: &slug, Title: "a.txt", Source: "repo:acme/site", Status: domain.StatusActive}); err != nil {
+		t.Fatalf("UpsertNode file: %v", err)
+	}
+	if err := st.UpsertNode(ctx, domain.Node{ID: "inv:1", Layer: domain.LayerGranular, Kind: domain.KindInvariant, RepoSlug: &slug, Title: "Cache invariant", Body: "body", Source: "adr:1", Status: domain.StatusActive}); err != nil {
+		t.Fatalf("UpsertNode invariant: %v", err)
+	}
+	if err := st.UpsertEdge(ctx, domain.Edge{FromID: "inv:1", ToID: "file:acme/site:a.txt", Relation: domain.RelAppliesTo, Layer: domain.LayerGranular, Source: "adr:1"}); err != nil {
+		t.Fatalf("UpsertEdge: %v", err)
+	}
+	if err := st.UpsertNode(ctx, domain.Node{ID: "contract:1", Layer: domain.LayerMacro, Kind: domain.KindContract, Title: "Contract", Body: "body", Source: "adr:2", Status: domain.StatusActive}); err != nil {
+		t.Fatalf("UpsertNode contract: %v", err)
+	}
+}
+
+func TestCLIExportRoleAndLayerGuards(t *testing.T) {
+	bin := buildBinary(t)
+	db := filepath.Join(t.TempDir(), "guarded.db")
+
+	// GIVEN an export request with a forbidden role or invalid layer set
+	// WHEN the CLI validates it
+	// THEN it exits 2, writes no stdout, and never creates the DB
+	// WHY role/layer rejection must happen before any store side effect (I2)
+	cases := [][]string{
+		{"export", "--db", db},
+		{"export", "--role", "architect", "--db", db},
+		{"export", "--role", "engineer", "--db", db},
+		{"export", "--role", "unknown", "--db", db},
+		{"export", "--role", "human", "--layers", "1", "--db", db},
+		{"export", "--role", "human", "--layers", "", "--db", db},
+		{"export", "--role", "human", "--layers", "2,4", "--db", db},
+		{"export", "--role", "human", "--layers", "nope", "--db", db},
+		{"export", "--role", "human", "stray", "--db", db},
+	}
+	for _, args := range cases {
+		stdout, stderr, code := runCLI(t, bin, args...)
+		mustCode(t, 2, stdout, stderr, code, args...)
+		if strings.TrimSpace(stdout) != "" {
+			t.Fatalf("args %v wrote stdout: %q", args, stdout)
+		}
+		if _, err := os.Stat(db); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("args %v created DB %s (stat err=%v)", args, db, err)
+		}
+	}
+}
+
+func TestCLIExportMissingDatabase(t *testing.T) {
+	bin := buildBinary(t)
+	db := filepath.Join(t.TempDir(), "absent.db")
+
+	// GIVEN export over a DB path that does not exist
+	// WHEN running a valid export
+	// THEN it exits 1, explains on stderr, keeps stdout empty, and creates no DB
+	// WHY export must not create a database as a side effect (M3)
+	stdout, stderr, code := runCLI(t, bin, "export", "--role", "human", "--db", db, "--json")
+	mustCode(t, 1, stdout, stderr, code, "export missing db")
+	if strings.TrimSpace(stdout) != "" {
+		t.Fatalf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "database not found") {
+		t.Fatalf("stderr = %q, want database not found", stderr)
+	}
+	if _, err := os.Stat(db); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("export created DB %s", db)
+	}
+}
+
+func TestCLIExportSuccessXDGAndJSON(t *testing.T) {
+	bin := buildBinary(t)
+	db := filepath.Join(t.TempDir(), "memory.db")
+	seedPortableDB(t, db)
+	xdg := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", xdg)
+
+	// GIVEN a populated DB and XDG_DATA_HOME set
+	// WHEN exporting as human with --json and no --out
+	// THEN stdout is pure JSON with the default XDG exports path
+	// WHY --json must carry only JSON and the default path must follow XDG
+	stdout, stderr, code := runCLI(t, bin, "export", "--role", "human", "--db", db, "--json")
+	mustCode(t, 0, stdout, stderr, code, "export human json")
+	var report portable.ExportReport
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatalf("export stdout is not pure JSON: %v\n%s", err, stdout)
+	}
+	wantDir := filepath.Join(xdg, "skills-agents-memory", "exports")
+	if filepath.Dir(report.Path) != wantDir {
+		t.Fatalf("export path %q not under %q", report.Path, wantDir)
+	}
+	if report.SchemaVersion != portable.SchemaVersion || report.Repos != 1 || report.Nodes != 3 || report.RefOnlyNodes != 1 || report.Edges != 1 {
+		t.Fatalf("report = %+v", report)
+	}
+	if _, err := os.Stat(report.Path); err != nil {
+		t.Fatalf("export file missing: %v", err)
+	}
+
+	// GIVEN --layers 2 and an explicit --out file
+	// WHEN exporting as reviewer with --json
+	// THEN filters.layers stays [2] and the closure still includes the L1 file
+	// WHY filters must describe the request, not the referential closure (M3 portable)
+	outFile := filepath.Join(t.TempDir(), "layers2.json")
+	stdout, stderr, code = runCLI(t, bin, "export", "--role", "reviewer", "--layers", "2", "--out", outFile, "--db", db, "--json")
+	mustCode(t, 0, stdout, stderr, code, "export layers 2")
+	var layersReport portable.ExportReport
+	if err := json.Unmarshal([]byte(stdout), &layersReport); err != nil {
+		t.Fatalf("layers export json: %v\n%s", err, stdout)
+	}
+	if len(layersReport.Filters.Layers) != 1 || layersReport.Filters.Layers[0] != 2 {
+		t.Fatalf("filters.layers = %v, want [2]", layersReport.Filters.Layers)
+	}
+	if layersReport.Nodes != 2 || layersReport.RefOnlyNodes != 1 {
+		t.Fatalf("layers export report = %+v", layersReport)
+	}
+	if layersReport.Path != outFile {
+		t.Fatalf("explicit --out = %q, want %q", layersReport.Path, outFile)
+	}
+
+	// GIVEN a text-mode export
+	// WHEN exporting as reviewer without --json
+	// THEN stdout is a readable summary (not JSON) and the file exists
+	// WHY default output stays human-readable while --json is opt-in
+	textOut := filepath.Join(t.TempDir(), "text.json")
+	stdout, stderr, code = runCLI(t, bin, "export", "--role", "reviewer", "--out", textOut, "--db", db)
+	mustCode(t, 0, stdout, stderr, code, "export text")
+	if !strings.Contains(stdout, "exported") || strings.Contains(stdout, "{") {
+		t.Fatalf("text export stdout = %q", stdout)
+	}
+	if _, err := os.Stat(textOut); err != nil {
+		t.Fatalf("text export file missing: %v", err)
+	}
+}
+
+func TestCLIImportEndToEnd(t *testing.T) {
+	bin := buildBinary(t)
+	srcDB := filepath.Join(t.TempDir(), "src.db")
+	seedPortableDB(t, srcDB)
+	snapPath := filepath.Join(t.TempDir(), "snap.json")
+	stdout, stderr, code := runCLI(t, bin, "export", "--role", "human", "--db", srcDB, "--out", snapPath, "--json")
+	mustCode(t, 0, stdout, stderr, code, "export source snapshot")
+
+	// GIVEN a valid snapshot and a fresh destination DB
+	// WHEN importing with --dry-run and --json (flags in any position)
+	// THEN counters are reported but no repo/node/edge is persisted
+	// WHY --dry-run must simulate the merge without mutating or leaving partial data
+	dstDB := filepath.Join(t.TempDir(), "dst.db")
+	stdout, stderr, code = runCLI(t, bin, "--json", "--db", dstDB, "--role", "human", "import", "--dry-run", snapPath)
+	mustCode(t, 0, stdout, stderr, code, "import dry-run json")
+	var dry portable.ImportReport
+	if err := json.Unmarshal([]byte(stdout), &dry); err != nil {
+		t.Fatalf("dry-run stdout is not pure JSON: %v\n%s", err, stdout)
+	}
+	if !dry.DryRun || dry.Repos.Inserted != 1 || dry.Nodes.Inserted != 3 || dry.Edges.Inserted != 1 {
+		t.Fatalf("dry-run report = %+v", dry)
+	}
+	st, err := store.Open(dstDB)
+	if err != nil {
+		t.Fatalf("reopen dst after dry-run: %v", err)
+	}
+	repos, err := st.ListRepos(context.Background())
+	if err != nil {
+		t.Fatalf("ListRepos: %v", err)
+	}
+	if len(repos) != 0 {
+		t.Fatalf("dry-run persisted %d repos", len(repos))
+	}
+	_ = st.Close()
+
+	// WHEN importing for real with --json
+	// THEN repos/nodes/edges are inserted and the unlinked repo is reported
+	// WHY import must persist the snapshot and surface repos needing local binding (M4)
+	stdout, stderr, code = runCLI(t, bin, "import", "--role", "human", "--db", dstDB, "--json", snapPath)
+	mustCode(t, 0, stdout, stderr, code, "import json")
+	var rep portable.ImportReport
+	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+		t.Fatalf("import stdout is not pure JSON: %v\n%s", err, stdout)
+	}
+	if rep.DryRun || rep.Repos.Inserted != 1 || rep.Nodes.Inserted != 3 || rep.Edges.Inserted != 1 {
+		t.Fatalf("import report = %+v", rep)
+	}
+	if len(rep.UnlinkedRepos) != 1 || rep.UnlinkedRepos[0] != "acme/site" {
+		t.Fatalf("unlinked_repos = %v", rep.UnlinkedRepos)
+	}
+
+	// WHEN importing the same snapshot again via --in with overwrite
+	// THEN the second run is idempotent (inserted=0, updated=0)
+	// WHY re-import must not duplicate rows or churn counters
+	stdout, stderr, code = runCLI(t, bin, "--json", "--db", dstDB, "--role", "human", "import", "--on-conflict", "overwrite", "--in", snapPath)
+	mustCode(t, 0, stdout, stderr, code, "import idempotent --in")
+	var rep2 portable.ImportReport
+	if err := json.Unmarshal([]byte(stdout), &rep2); err != nil {
+		t.Fatalf("second import json: %v\n%s", err, stdout)
+	}
+	if rep2.Repos.Inserted != 0 || rep2.Nodes.Inserted != 0 || rep2.Nodes.Updated != 0 || rep2.Edges.Inserted != 0 || rep2.Edges.Updated != 0 {
+		t.Fatalf("second import not idempotent: %+v", rep2)
+	}
+
+	// GIVEN a fresh DB and a text-mode import of a snapshot with a new repo
+	// WHEN importing without --json
+	// THEN the readable summary prints the repo-add/ingest binding guide
+	// WHY operators need actionable guidance for unlinked repos (M4)
+	dst2 := filepath.Join(t.TempDir(), "dst2.db")
+	stdout, stderr, code = runCLI(t, bin, "import", "--role", "human", "--db", dst2, "--in", snapPath)
+	mustCode(t, 0, stdout, stderr, code, "import text guide")
+	if !strings.Contains(stdout, "Unlinked repos") || !strings.Contains(stdout, "repo add") {
+		t.Fatalf("text import missing binding guide:\n%s", stdout)
+	}
+}
+
+func TestCLIImportGuardsAndHelp(t *testing.T) {
+	bin := buildBinary(t)
+	db := filepath.Join(t.TempDir(), "guarded.db")
+	missingSnap := filepath.Join(t.TempDir(), "does-not-exist.json")
+
+	// GIVEN an import request with a forbidden role
+	// WHEN validating before reading the file or opening the DB
+	// THEN it exits 2 and never creates the DB
+	// WHY role rejection must win over file-not-found and DB side effects (I2)
+	for _, args := range [][]string{
+		{"import", "--db", db, missingSnap},
+		{"import", "--role", "reviewer", "--db", db, missingSnap},
+		{"import", "--role", "architect", "--db", db, missingSnap},
+		{"import", "--role", "engineer", "--db", db, missingSnap},
+	} {
+		stdout, stderr, code := runCLI(t, bin, args...)
+		mustCode(t, 2, stdout, stderr, code, args...)
+		if _, err := os.Stat(db); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("args %v created DB %s", args, db)
+		}
+	}
+
+	// GIVEN malformed source/flag combinations
+	// WHEN validating usage before any DB I/O
+	// THEN each exits 2 without creating the DB
+	// WHY --in/positional exclusivity and policy validation are usage errors
+	for _, args := range [][]string{
+		{"import", "--role", "human", "--db", db},
+		{"import", "--role", "human", "--db", db, "--in", missingSnap, "extra.json"},
+		{"import", "--role", "human", "--db", db, "a.json", "b.json"},
+		{"import", "--role", "human", "--db", db, "--on-conflict", "bogus", "--in", missingSnap},
+		{"import", "--role", "human", "--db", db, "--in", ""},
+	} {
+		stdout, stderr, code := runCLI(t, bin, args...)
+		mustCode(t, 2, stdout, stderr, code, args...)
+		if _, err := os.Stat(db); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("args %v created DB %s", args, db)
+		}
+	}
+
+	// GIVEN a snapshot file with an unknown field
+	// WHEN importing it
+	// THEN it exits 1 (operational/validation), not 2
+	// WHY corrupt snapshots are data errors, distinct from usage errors
+	badSnap := filepath.Join(t.TempDir(), "bad.json")
+	writeFile(t, filepath.Dir(badSnap), filepath.Base(badSnap), `{"schema_version": 1, "unexpected": true}`)
+	stdout, stderr, code := runCLI(t, bin, "import", "--role", "human", "--db", db, badSnap)
+	mustCode(t, 1, stdout, stderr, code, "import corrupt snapshot")
+
+	// GIVEN the CLI help
+	// WHEN printing usage
+	// THEN export and import are documented
+	// WHY operators must discover the portability subcommands
+	stdout, stderr, code = runCLI(t, bin, "--help")
+	mustCode(t, 0, stdout, stderr, code, "--help")
+	if !strings.Contains(stdout, "export") || !strings.Contains(stdout, "import") {
+		t.Fatalf("usage missing export/import:\n%s", stdout)
+	}
 }
