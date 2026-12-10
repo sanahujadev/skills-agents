@@ -149,6 +149,29 @@ skills-memory --role human import --on-conflict overwrite --in snapshot.json
   `skills-memory --role human repo add <local-path> --slug <slug>` and then
   `skills-memory ingest --repo <slug>`.
 
+## Dashboard (`skills-memory ui`)
+
+`skills-memory --role human ui` serves an ephemeral, 100% read-only dashboard bound
+strictly to `127.0.0.1`. It prints the URL and stops cleanly with `Ctrl+C` (SIGINT)
+or SIGTERM.
+
+```bash
+skills-memory --role human ui [--port 8787] [--db <path>]
+```
+
+- **Role:** `--role human` is mandatory; any other role (or missing) exits `2`
+  **before** opening the database or the socket.
+- **Bind & port:** always `127.0.0.1`; `--port` defaults to `8787` and must be in
+  `0..65535` (`--port 0` picks a free port and prints the real URL).
+- **Existing DB only:** a missing database exits `1`; `ui` never creates one.
+- **No JSON mode:** `--json` is rejected (`exit 2`); stdout carries the URL.
+- **Read-only surface:** only `GET`/`HEAD` (`405` otherwise), unknown routes `404`,
+  non-loopback `Host` `403`, strict CSP without inline styles. Views: **Needs
+  Review**, **Nodes**, **Edges**, **Repositories**, instant FTS5 search and a
+  per-concept panel with incoming/outgoing edges plus a per-layer impact summary.
+- **Curation stays in the CLI:** stale facts show a copyable, POSIX-quoted
+  `skills-memory --role human status --id '...' --set active` hint.
+
 ## MCP server (`skills-memory mcp`)
 
 `skills-memory mcp --role <architect|reviewer|human> [--db <path>]` serves the tool

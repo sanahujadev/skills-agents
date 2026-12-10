@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sanahujadev/skills-agents/memory/internal/domain"
@@ -23,6 +25,7 @@ import (
 	"github.com/sanahujadev/skills-agents/memory/internal/portable"
 	"github.com/sanahujadev/skills-agents/memory/internal/query"
 	"github.com/sanahujadev/skills-agents/memory/internal/store"
+	"github.com/sanahujadev/skills-agents/memory/internal/ui"
 )
 
 var errUsage = errors.New("usage")
@@ -63,7 +66,7 @@ var valueFlags = map[string]bool{
 	"kind": true, "title": true, "body": true, "source": true, "id": true,
 	"verified-commit": true, "applies-to": true, "from": true, "to": true,
 	"relation": true, "note": true, "set": true, "limit": true, "status": true,
-	"layers": true, "out": true, "on-conflict": true, "in": true,
+	"layers": true, "out": true, "on-conflict": true, "in": true, "port": true,
 }
 
 // parseArgs accepts flags in any position (A3), so "--json recall q" and
@@ -123,10 +126,16 @@ func parseArgs(args []string) (cliOptions, error) {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	return runWithIO(args, os.Stdin, stdout, stderr)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runWithContext(ctx, args, os.Stdin, stdout, stderr)
 }
 
 func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return runWithContext(context.Background(), args, stdin, stdout, stderr)
+}
+
+func runWithContext(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	opt, err := parseArgs(args)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -164,9 +173,10 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		role = parsed
 	}
 
-	// PDR-014: export/import narrow the global role set per subcommand and must
-	// reject BEFORE store.Open, so a forbidden role never creates or touches the DB.
-	if opt.subcommand == "export" || opt.subcommand == "import" {
+	// PDR-014/015: export/import/ui narrow the global role set per subcommand and
+	// must reject BEFORE store.Open, so a forbidden role never creates or touches the DB.
+	switch opt.subcommand {
+	case "export", "import", "ui":
 		if !roleAllowedForSubcommand(opt.subcommand, role) {
 			fmt.Fprintf(stderr, "invalid role: %q is not allowed for %s\n", role, opt.subcommand)
 			return 2
@@ -193,6 +203,16 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, err)
 			return exitCode(err)
 		}
+	case "ui":
+		if _, err := parseUIOptions(opt); err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitCode(err)
+		}
+		// ui, like export, never creates a database as a side effect.
+		if _, err := os.Stat(dbPath); err != nil {
+			fmt.Fprintf(stderr, "ui: database not found: %s\n", dbPath)
+			return 1
+		}
 	}
 
 	st, err := store.Open(dbPath)
@@ -202,7 +222,7 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	defer func() { _ = st.Close() }()
 
-	if err := dispatch(context.Background(), opt, role, st, stdin, stdout, stderr); err != nil {
+	if err := dispatch(ctx, opt, role, st, stdin, stdout, stderr); err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitCode(err)
 	}
@@ -233,6 +253,8 @@ func dispatch(ctx context.Context, opt cliOptions, role domain.Role, st *store.S
 		return cmdExport(ctx, opt, role, st, stdout)
 	case "import":
 		return cmdImport(ctx, opt, role, st, stdout)
+	case "ui":
+		return cmdUI(ctx, opt, role, st, stdout)
 	case "mcp":
 		if len(opt.positionals) != 0 {
 			return usagef("mcp takes no positional arguments")
@@ -604,11 +626,43 @@ func cmdImport(ctx context.Context, opt cliOptions, role domain.Role, st *store.
 	return nil
 }
 
+func cmdUI(ctx context.Context, opt cliOptions, role domain.Role, st *store.Store, stdout io.Writer) error {
+	if role != domain.RoleHuman {
+		return fmt.Errorf("%w: ui requires human", domain.ErrForbiddenRole)
+	}
+	port, err := parseUIOptions(opt)
+	if err != nil {
+		return err
+	}
+	return ui.Serve(ctx, st, port, stdout)
+}
+
+// parseUIOptions validates every ui argument that must fail fast with exit 2,
+// before the store is opened (the runWithContext pre-validation also uses it).
+func parseUIOptions(opt cliOptions) (int, error) {
+	if opt.has("json") {
+		return 0, usagef("--json is not supported by ui")
+	}
+	if len(opt.positionals) > 0 {
+		return 0, usagef("ui does not accept positional arguments")
+	}
+	port := 8787
+	if opt.has("port") {
+		raw := strings.TrimSpace(opt.last("port"))
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > 65535 {
+			return 0, usagef("invalid --port: %q", raw)
+		}
+		port = n
+	}
+	return port, nil
+}
+
 func roleAllowedForSubcommand(sub string, role domain.Role) bool {
 	switch sub {
 	case "export":
 		return role == domain.RoleHuman || role == domain.RoleReviewer
-	case "import":
+	case "import", "ui":
 		return role == domain.RoleHuman
 	default:
 		return true
@@ -755,6 +809,7 @@ Commands:
   roadmap [--repo <slug>] [--status <s>] [--include-superseded]
   export --role <human|reviewer> [--layers <2,3>] [--repo <slug>] [--out <path>] [--json]
   import --role <human> (<snapshot.json> | --in <path>) [--on-conflict newest|skip|overwrite] [--dry-run] [--json]
+  ui --role human [--port <0..65535>] [--db <path>]   read-only dashboard on 127.0.0.1
   mcp [--db <path>] --role <architect|reviewer|human>   JSON-RPC 2.0 stdio server
 
 Exit codes: 0 success; 1 operational/not found; 2 invalid usage or forbidden role.

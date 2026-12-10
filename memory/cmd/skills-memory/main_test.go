@@ -1,16 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sanahujadev/skills-agents/memory/internal/domain"
 	"github.com/sanahujadev/skills-agents/memory/internal/ingest"
@@ -705,5 +708,136 @@ func TestCLIImportGuardsAndHelp(t *testing.T) {
 	mustCode(t, 0, stdout, stderr, code, "--help")
 	if !strings.Contains(stdout, "export") || !strings.Contains(stdout, "import") {
 		t.Fatalf("usage missing export/import:\n%s", stdout)
+	}
+}
+
+func TestCLIUIGuards(t *testing.T) {
+	bin := buildBinary(t)
+	db := filepath.Join(t.TempDir(), "guarded.db")
+
+	// GIVEN a ui request with a forbidden role or invalid flags (and a missing DB)
+	// WHEN the CLI validates it
+	// THEN it exits 2, writes no stdout, and never creates the DB
+	// WHY role/flag rejection must happen before os.Stat/store.Open (I1)
+	for _, args := range [][]string{
+		{"ui", "--db", db},
+		{"ui", "--role", "architect", "--db", db},
+		{"ui", "--role", "reviewer", "--db", db},
+		{"ui", "--role", "engineer", "--db", db},
+		{"ui", "--role", "unknown", "--db", db},
+		{"ui", "--role", "human", "--port", "-1", "--db", db},
+		{"ui", "--role", "human", "--port", "70000", "--db", db},
+		{"ui", "--role", "human", "--port", "abc", "--db", db},
+		{"ui", "--role", "human", "extra", "--db", db},
+		{"ui", "--role", "human", "--json", "--db", db},
+	} {
+		stdout, stderr, code := runCLI(t, bin, args...)
+		mustCode(t, 2, stdout, stderr, code, args...)
+		if strings.TrimSpace(stdout) != "" {
+			t.Fatalf("args %v wrote stdout: %q", args, stdout)
+		}
+		if _, err := os.Stat(db); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("args %v created DB %s", args, db)
+		}
+	}
+
+	// GIVEN a valid ui invocation whose DB does not exist
+	// WHEN running ui
+	// THEN it exits 1, explains on stderr, and never creates the DB
+	// WHY ui must not create a database as a side effect (M4)
+	stdout, stderr, code := runCLI(t, bin, "ui", "--role", "human", "--port", "0", "--db", db)
+	mustCode(t, 1, stdout, stderr, code, "ui missing db")
+	if strings.TrimSpace(stdout) != "" {
+		t.Fatalf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "database not found") {
+		t.Fatalf("stderr = %q, want database not found", stderr)
+	}
+	if _, err := os.Stat(db); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ui created DB %s", db)
+	}
+
+	// GIVEN the CLI help
+	// WHEN printing usage
+	// THEN ui and --port are documented
+	// WHY operators must discover the dashboard subcommand
+	stdout, stderr, code = runCLI(t, bin, "--help")
+	mustCode(t, 0, stdout, stderr, code, "--help")
+	if !strings.Contains(stdout, "ui") || !strings.Contains(stdout, "--port") {
+		t.Fatalf("usage missing ui/--port:\n%s", stdout)
+	}
+}
+
+func TestCLIUIEndToEnd(t *testing.T) {
+	// GIVEN a populated DB and runWithContext driving `ui --port 0`
+	db := filepath.Join(t.TempDir(), "memory.db")
+	seedPortableDB(t, db)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	var stderrBuf bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runWithContext(ctx, []string{"--role", "human", "--db", db, "ui", "--port", "0"}, strings.NewReader(""), pw, &stderrBuf)
+	}()
+
+	// WHEN reading the announced loopback URL and probing the dashboard
+	// THEN / and /api/summary are 200, POST /api/nodes is 405
+	// WHY --port 0 must announce the real port and serve a read-only surface
+	urlCh := make(chan string, 1)
+	go func() {
+		line, err := bufio.NewReader(pr).ReadString('\n')
+		if err != nil {
+			urlCh <- ""
+			return
+		}
+		urlCh <- strings.TrimSpace(line)
+	}()
+	var baseURL string
+	select {
+	case baseURL = <-urlCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ui did not announce a URL")
+	}
+	if !strings.HasPrefix(baseURL, "http://127.0.0.1:") || strings.HasSuffix(baseURL, ":0") {
+		t.Fatalf("announced URL = %q", baseURL)
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{"GET", "/", http.StatusOK},
+		{"GET", "/api/summary", http.StatusOK},
+		{"POST", "/api/nodes", http.StatusMethodNotAllowed},
+	} {
+		req, err := http.NewRequest(tc.method, baseURL+tc.path, nil)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", tc.method, tc.path, err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != tc.want {
+			t.Fatalf("%s %s = %d, want %d", tc.method, tc.path, res.StatusCode, tc.want)
+		}
+	}
+
+	// WHEN the context is cancelled (the CLI's signal path)
+	// THEN runWithContext returns 0 (clean shutdown)
+	// WHY SIGINT/SIGTERM must stop the server without an error exit
+	cancel()
+	select {
+	case got := <-done:
+		if got != 0 {
+			t.Fatalf("ui exit = %d, want 0; stderr=%s", got, stderrBuf.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("ui did not shut down after context cancellation")
 	}
 }
