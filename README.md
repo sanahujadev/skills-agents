@@ -27,9 +27,35 @@ On an interactive terminal (`TTY`), `./install.sh` launches the inline TUI, auto
 | `arquitecto-revisor` | `skills/arquitecto-revisor/` | `v4.3` — Critical advisor auditing PDRs, `.minisprints/` orders, and `git diff --cached` statically (without running tests/builds), persisting verdicts to `.minisprints/*-review.md` and certifying ADRs on disk upon `APROBADO para merge`. Opt-in MCP memory (Layers 1–3 read, Layer 2 write on merge) with graceful degradation. |
 | `ingeniero-sprint` | `skills/ingeniero-sprint/` | `v2.1` — Executes `.minisprints/` orders and `.minisprints/*-review.md` feedback under conditional governance, integrates non-decisional adjustments, writes sociable `GIVEN/WHEN/THEN/WHY` tests, and stages clean increments with deterministic evidence. No MCP access. |
 
-## Optional Architectural Memory (memory/)
+## Optional Architectural Memory (`skills-memory` / `zmem`)
 
-The `memory/` Go subpackage provides an opt-in, statically linked `skills-memory` MCP server for architectural memory. It is isolated from `./install.sh` and from the skill catalog: nothing is installed or linked unless you run `memory/scripts/install-memory.sh`. `arquitecto-sprint` and `arquitecto-revisor` use it with graceful degradation when the binary is absent. See `memory/README.md` for installation and usage.
+The `memory/` Go subpackage provides an opt-in, statically linked `skills-memory`
+MCP server and a read-only local dashboard. The default `./install.sh` flow stays
+100% Bash / zero-deps: nothing from `memory/` is built or installed unless you opt
+in.
+
+```bash
+./install.sh --all --with-memory                    # build/install skills-memory (needs Go >= 1.24.0)
+./install.sh --all --with-memory --configure-mcp    # also merge OpenCode/Antigravity MCP entries
+./install.sh --all --with-memory --with-zmem-alias  # also add the interactive `zmem` alias
+```
+
+- `--with-memory` runs `memory/scripts/install-memory.sh --bin-dir "$BIN_DIR"`
+  (default `~/.local/share/skills-agents-memory/bin`; override with the `BIN_DIR`
+  environment variable). If Go is missing or the build fails, it prints a warning
+  and `./install.sh` still exits `0` with the skills installation healthy.
+- `--configure-mcp` and `--with-zmem-alias` require `--with-memory` (`exit 2`
+  otherwise). With `--dry-run` both only preview: no build, no MCP write, no rc
+  change.
+- The interactive TUI offers an optional post-install prompt only after a real TUI
+  install (never with `--yes` or `--dry-run`); empty input or EOF means `N`.
+- Reconnect MCPs anytime without recompiling:
+  `skills-memory --role human setup-mcp [--client all|opencode|antigravity] [--dry-run] [--json]`.
+- `zmem` is an interactive shell function (bash/zsh/fish) that calls the
+  out-of-`$PATH` binary; `./install.sh uninstall` removes the alias block. Curation
+  stays in the CLI.
+- `arquitecto-sprint`/`arquitecto-revisor` use the memory MCP with graceful
+  degradation when the binary is absent. See `memory/README.md`.
 
 ## Installer Usage & Tool Matrix
 
@@ -46,7 +72,7 @@ The `memory/` Go subpackage provides an opt-in, statically linked `skills-memory
 ### CLI Subcommands, Options & Exit Codes
 
 - **Subcommands**: `install` (default), `status` (read-only diagnostics), `doctor` (alias for `status`), `uninstall` (zero-trace removal of managed entries).
-- **Options**: `--all`, `--tools <csv>`, `--custom-dir <dir>` (repeatable), `--dev-link`, `--force`, `--dry-run`, `--yes` (`-y`), `--help` (`-h`).
+- **Options**: `--all`, `--tools <csv>`, `--custom-dir <dir>` (repeatable), `--dev-link`, `--force`, `--dry-run`, `--yes` (`-y`), `--help` (`-h`), and the opt-in memory flags `--with-memory`, `--configure-mcp` (requires `--with-memory`), `--with-zmem-alias` (requires `--with-memory`).
 - **Exit codes**: `0` success / healthy status / clean uninstall; `1` runtime, environment, corrupt-manifest, or degraded/not-installed status; `2` invalid CLI usage or boundary violation; `130` cancelled in TUI or interrupted by signal.
 
 ### Supported Tools Matrix (`10` slugs)
@@ -78,6 +104,7 @@ Additional symlink targets outside the catalog can be added with `--custom-dir <
 - `install.sh` — Dependency-free Bash `5+` installer, TUI, status diagnostics, and uninstaller.
 - `skills/` — Self-contained skill packages (`SKILL.md`, `assets/`, and `references/`).
 - `remote/` — GitHub-first remote runner for the triad: `lib.sh` (pure contract library) and `poller.sh` (one-shot engine).
+- `memory/` — Opt-in Go `skills-memory` (MCP server, read-only dashboard, portable JSON, install DX) with its own tests.
 - `docs/sprints/` — Sprint PDRs and incremental ADRs documenting repository evolution.
 - `tests/` — Automated validation scripts and isolated sociable test suites.
 - `LICENSE` — Apache License 2.0 text.
@@ -102,6 +129,8 @@ Configuration highlights: set `ENGINEER_CMD` (empty means no `run:ingeniero`, pr
 ./tests/test_validate_skills.sh
 ./tests/test_triad_skills.sh
 ./tests/test_install.sh
+./memory/scripts/test_install_memory.sh
+(cd memory && go test ./... && go vet ./...)
 ```
 
 ## License

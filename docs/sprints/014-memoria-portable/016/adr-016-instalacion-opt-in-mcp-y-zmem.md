@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-016 |
 | **Título** | Integración *Opt-In* en `install.sh`, DX de Go, Conexión MCP Asistida y Alias `zmem` |
-| **Estado** | `en implementación — borrador incremental; MS1–MS2 registrados` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-12-10 |
 | **PDR de origen** | [`pdr-016-instalacion-opt-in-mcp-y-zmem.md`](pdr-016-instalacion-opt-in-mcp-y-zmem.md), aprobado tras revisión `v1` |
 | **Decisiones relacionadas** | [`../pdr-memoria-portable.md`](../pdr-memoria-portable.md) (`v2.3`, `aprobado limpio`); [`../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion-humana.md`](../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion-humana.md) (`C1`, `C5`), sin cambios |
@@ -60,6 +60,22 @@ Se separa limpiamente la automatización Bash de la manipulación JSON en Go (ce
 
 ---
 
+## 3.3 Registro incremental: Mini-Sprint 3
+
+### 3.3.1 Detalles técnicos y contratos implementados en MS3
+- `install.sh` gana los flags opt-in `--with-memory`, `--configure-mcp`, `--with-zmem-alias` (globals a `0`; `--configure-mcp`/`--with-zmem-alias` sin `--with-memory` → `exit 2`); `usage()` actualizado. Flujo por defecto zero-deps intacto.
+- `run_optional_memory_install`: `MEMORY_BIN_DIR="${BIN_DIR:-…/skills-agents-memory/bin}"`, invoca `memory/scripts/install-memory.sh --bin-dir …` (+`--dry-run`/`--install-alias`); cualquier fallo → `[WARN]` a `stderr` y retorno `0` (degradación no bloqueante). Con `--configure-mcp`: `<bin> --role human setup-mcp --bin-path <bin>` (real), `--dry-run` si el binario existe, o `[DRY-RUN]` + plantillas si no. Se invoca en `cmd_install` (final y exit de `--dry-run`) solo con `WITH_MEMORY==1`.
+- Prompt post-TUI canónico en `main()` tras `cmd_install`: condición `OPT_TUI==1 && OPT_DRY_RUN==0 && OPT_YES==0 && WITH_MEMORY==0`; `ask_yes` con `read -r || ans=""` (EOF/vacío = `N`); encadena memoria → MCP → alias y llama `run_optional_memory_install`.
+- `cleanup_zmem_alias` (idempotente, propaga `--dry-run`, `|| [WARN]` no bloqueante) se ejecuta en `cmd_uninstall` **antes** del early-return “Nothing to uninstall”, en el return de `--dry-run` y al final del camino normal.
+- `README.md` documenta flags, `BIN_DIR`, reconexión `setup-mcp`, `--dry-run`, alias `zmem`, `memory/` en layout y `memory/scripts/test_install_memory.sh` + `go test` en validación.
+
+### 3.3.2 Cobertura revisada en código
+- Evidencia determinista (2026-12-10, MS3-016): `bash -n install.sh && bash -n tests/test_install.sh` OK; `./tests/test_install.sh` **44/44** (38 previos + 6 nuevos, vía overlay de `script`); `test_validate_skills` 43/43; `test_triad` 40/40; `test_remote_poller` 840/840; `test_install_memory` 83/83; `go test ./...` 9/9; `go vet` OK.
+- Tests sociables: flags requieren `--with-memory` (`exit 2`) y no hay prompt en no-TUI; degradación sin Go (`exit 0` + aviso + skills sanas); éxito con `go` mock (stub en `BIN_DIR`, `setup-mcp --bin-path` invocado, bloque `zmem` en `.bashrc`); `--dry-run` sin binario (preview + plantillas, sin build/rc); `uninstall` limpia `zmem` antes del early-return preservando contenido; prompt PTY real (EOF canónico) degrada a `0`.
+- `MS3` es el último mini-sprint de `Sprint 016` y cierra la base de `014-memoria-portable`: `§7` completo al cerrar; `ADR-016` sellado `implementado`.
+
+---
+
 ## 4. Motivo y alternativas descartadas
 
 - **Merge JSON en Bash (`sed`/`awk`):** descartado por fragilidad y riesgo de corromper `opencode.json`/`mcp_config.json`; `encoding/json` en Go es determinista, atómico y zero-deps.
@@ -90,9 +106,9 @@ Se separa limpiamente la automatización Bash de la manipulación JSON en Go (ce
 | `memory/cmd/skills-memory/main.go` | Modificado (`MS2` registrado) — subcomando `setup-mcp` antes de `store.Open` (`--role human` `exit 2`) |
 | `memory/cmd/skills-memory/main_test.go` | Modificado (`MS2` registrado) — tests CLI `setup-mcp` |
 | `memory/README.md` | Modificado (`MS2` registrado) — documentación `setup-mcp` y `zmem` |
-| `install.sh` | Pendiente (`MS3`) — `--with-memory`, `--configure-mcp`, `--with-zmem-alias`, prompt post-TUI y `uninstall` |
-| `tests/test_install.sh` | Pendiente (`MS3`) — tests con `go` mock, degradación y `uninstall` |
-| `README.md` | Pendiente (`MS3`) — documentación de instalación *opt-in* |
+| `install.sh` | Modificado (`MS3` registrado) — `--with-memory`, `--configure-mcp`, `--with-zmem-alias`, prompt post-TUI y `uninstall` |
+| `tests/test_install.sh` | Modificado (`MS3` registrado) — tests con `go` mock, degradación y `uninstall` |
+| `README.md` | Modificado (`MS3` registrado) — documentación de instalación *opt-in* |
 
 ---
 
@@ -100,8 +116,8 @@ Se separa limpiamente la automatización Bash de la manipulación JSON en Go (ce
 
 - [x] `MS1`: `install-memory.sh` (`RN-1` + alias `zmem`) y `test_install_memory.sh` verificados en verde — registrado en `## 3.1`.
 - [x] `MS2`: `memory/internal/setupmcp`, `skills-memory --role human setup-mcp`, tests y `memory/README.md` verificados en verde — registrado en `## 3.2`.
-- [ ] `MS3`: `install.sh` *opt-in*, `tests/test_install.sh` y `README.md` verificados en verde sin regresiones sobre el flujo por defecto zero-deps.
-- [x] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`, `test_remote_poller.sh`, `memory/scripts/test_install_memory.sh`, `cd memory && go test ./... && go vet ./...`) al 100% en verde (`MS1`+`MS2`; `test_install.sh` 38/38 vía overlay de `script`).
+- [x] `MS3`: `install.sh` *opt-in*, `tests/test_install.sh` y `README.md` verificados en verde sin regresiones sobre el flujo por defecto zero-deps — registrado en `## 3.3`.
+- [x] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`, `test_remote_poller.sh`, `memory/scripts/test_install_memory.sh`, `cd memory && go test ./... && go vet ./...`) al 100% en verde (`MS1`+`MS2`+`MS3`; `test_install.sh` 44/44 vía overlay de `script`).
 
 ---
 
@@ -111,13 +127,13 @@ Se separa limpiamente la automatización Bash de la manipulación JSON en Go (ce
 |---|---|---|
 | MS1 | `install-memory.sh` (DX Go `RN-1` + alias `zmem` por `$SHELL`) + `test_install_memory.sh` | Código revisado; registrado en ADR (`MS1`) |
 | MS2 | `memory/internal/setupmcp` + CLI `setup-mcp` + tests + `memory/README.md` | Código revisado; registrado en ADR (`MS2`) |
-| MS3 | `install.sh` (`--with-memory`, `--configure-mcp`, `--with-zmem-alias`, post-TUI, `uninstall`) + `tests/test_install.sh` + `README.md` | Pendiente de implementación y registro |
+| MS3 | `install.sh` (`--with-memory`, `--configure-mcp`, `--with-zmem-alias`, post-TUI, `uninstall`) + `tests/test_install.sh` + `README.md` | Código revisado; registrado en ADR (`MS3`) |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-`MS2` entrega la conexión MCP segura: `memory/internal/setupmcp` + `skills-memory --role human setup-mcp` mergean solo `skills-memory-architect`/`skills-memory-reviewer` en OpenCode (`mcp`) y Antigravity (`mcpServers`), preservando `context7`/`engram` y claves ajenas (`RawMessage`), con idempotencia semántica, backup `.bak.<ts>.<4hex>` `0600` + escritura atómica, `--dry-run`, `--json`, `fail-closed` (`.jsonc`/corrupto/`null`/no-objeto) y sin abrir SQLite (funciona en máquina nueva). `MS1` (Go DX + `zmem`) ya registrado; `MS3` (integración `install.sh`/TUI) pendiente.
+`Sprint 016` completa la instalación *opt-in* y cierra la base de `014-memoria-portable`: `install.sh` ofrece `--with-memory`/`--configure-mcp`/`--with-zmem-alias` con `BIN_DIR` compartido y pre-checks fail-fast no bloqueantes (degradación `exit 0` sin Go/build/setup-mcp), prompt post-TUI canónico (EOF→`N`) tras instalación real, y `uninstall` limpia el bloque `zmem` (incluso en el early-return). El binario `skills-memory` sigue fuera de `$PATH` (`C1`), la conexión MCP es segura/atómica/idempotente con backup (`setup-mcp`), y el flujo por defecto sigue 100% Bash zero-deps (`011 RF-08`).
 
 ---
 
@@ -133,3 +149,4 @@ Se separa limpiamente la automatización Bash de la manipulación JSON en Go (ce
 - **2026-12-10 — `Arquitecto`**: inicialización de `ADR-016` tras sellar `PDR-016` `v1` (`aprobado`); estado `en implementación`.
 - **2026-12-10 — `Revisor Técnico`**: registro de `MS1` tras `APROBADO para merge` en `git diff --cached` (`install-memory.sh`, `test_install_memory.sh`); anexado `## 3.1`, actualizados `Estado` (`en implementación — borrador incremental; MS1 registrado`), `§6–9` e `Historial`. Evidencia: `bash -n` OK, `test_install_memory.sh` 83/83, suites repo verdes, `go test ./...` 8/8. I1 (alias como función spaces-safe) y M1–M6 integrados. `MS2`/`MS3` pendientes; sin sellar `implementado`.
 - **2026-12-10 — `Revisor Técnico`**: registro de `MS2` tras `APROBADO para merge` en `git diff --cached` (`setupmcp.go`/`setupmcp_test.go`, `main.go`/`main_test.go`, `memory/README.md`); anexado `## 3.2`, actualizados `Estado` (`en implementación — MS1–MS2 registrados`), `§6–9` e `Historial`. Evidencia: setupmcp 8 tests+7 subtests, CLI 11 tests, `go test ./...` 9/9, `go vet`/`-race` OK, suites repo verdes. `setup-mcp` antes de `store.Open`; fail-closed root/contenedor `null` integrado (M1–M6). `MS3` pendiente; sin sellar `implementado`.
+- **2026-12-10 — `Revisor Técnico`**: registro de `MS3` tras `APROBADO para merge` en `git diff --cached` (`install.sh`, `tests/test_install.sh`, `README.md`); anexado `## 3.3`, `§6–9` e `Historial` actualizados y `Estado` sellado `implementado` (último mini-sprint de `Sprint 016` y cierre de la base `014-memoria-portable`, `§7` completo). Evidencia: `bash -n` OK, `test_install.sh` 44/44 (38+6), `test_install_memory` 83/83, triad/validate/remote verdes, `go test ./...` 9/9. I1 (`OPT_TUI/OPT_DRY_RUN/OPT_YES`+`WITH_MEMORY`) e I2 (`cleanup_zmem_alias` antes del early-return) integrados; prompt post-TUI EOF→`N` y degradación `exit 0` verificados.

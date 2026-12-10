@@ -51,6 +51,74 @@ run_installer_in_env() {
   env -i HOME="$home_val" PATH="$path_val" LC_ALL=C "$script_path" "$@"
 }
 
+run_installer_in_env_full() {
+  local script_path="$1"
+  local home_val="$2"
+  local path_val="$3"
+  local shell_val="$4"
+  local bin_dir="$5"
+  shift 5
+  env -i HOME="$home_val" PATH="$path_val" SHELL="$shell_val" BIN_DIR="$bin_dir" LC_ALL=C "$script_path" "$@"
+}
+
+run_installer_in_env_shell() {
+  local script_path="$1"
+  local home_val="$2"
+  local path_val="$3"
+  local shell_val="$4"
+  shift 4
+  env -i HOME="$home_val" PATH="$path_val" SHELL="$shell_val" LC_ALL=C "$script_path" "$@"
+}
+
+make_isolated_path() {
+  local dir="$1" util src
+  mkdir -p "$dir"
+  for util in bash sh env dirname basename realpath readlink uname find sort awk grep sed \
+    mktemp mv rm mkdir rmdir ln cp chmod cat cut head tail tr stat diff touch wc stty ls script; do
+    src="$(command -v "$util" 2>/dev/null || true)"
+    if [[ -n "$src" ]]; then
+      ln -sf "$src" "$dir/$util"
+    fi
+  done
+}
+
+install_go_mock() {
+  local dir="$1"
+  mkdir -p "$dir"
+  cat > "$dir/go" <<'GOEOF'
+#!/bin/bash
+if [[ "${1:-}" == "version" ]]; then
+  printf 'go version go1.24.2 linux/amd64\n'
+  exit 0
+fi
+if [[ "${1:-}" == "build" ]]; then
+  out=""
+  prev=""
+  for arg in "$@"; do
+    if [[ "$prev" == "-o" ]]; then
+      out="$arg"
+      break
+    fi
+    prev="$arg"
+  done
+  if [[ -z "$out" ]]; then
+    printf 'go mock: missing -o\n' >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname -- "$out")"
+  cat > "$out" <<'STUBEOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "${HOME:-/tmp}/setup-mcp.log"
+exit 0
+STUBEOF
+  chmod 0755 "$out"
+  exit 0
+fi
+exit 0
+GOEOF
+  chmod 0755 "$dir/go"
+}
+
 run_in_pty() {
   local script_path="$1"
   local home_val="$2"
@@ -1119,6 +1187,119 @@ test_preserves_third_party_and_config_in_global_destination() {
   [[ ! -e "$CASE_HOME/.gemini/config" ]] || return 1
 }
 
+test_optional_memory_flags_require_with_memory_and_no_prompt() {
+  # GIVEN --configure-mcp or --with-zmem-alias without --with-memory
+  # WHEN install runs
+  # THEN each exits 2 with a clear message and writes nothing
+  # WHY the opt-in sub-flags must not silently enable memory
+  local out="$TMP_BASE/flags_out" err="$TMP_BASE/flags_err" rc=0
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --all --configure-mcp >"$out" 2>"$err" || rc=$?
+  assert_eq "2" "$rc" "--configure-mcp requires --with-memory"
+  grep -Fq -- "--configure-mcp requires --with-memory" "$err" || return 1
+  rc=0
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --all --with-zmem-alias >"$out" 2>"$err" || rc=$?
+  assert_eq "2" "$rc" "--with-zmem-alias requires --with-memory"
+  grep -Fq -- "--with-zmem-alias requires --with-memory" "$err" || return 1
+  [[ ! -e "$CASE_HOME/.agents" ]] || return 1
+
+  # GIVEN a normal non-TUI install
+  # WHEN it runs
+  # THEN it never shows the optional-memory prompt
+  # WHY the post-TUI prompt must stay out of non-interactive installs
+  rc=0
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --all >"$out" 2>"$err" || rc=$?
+  assert_eq "0" "$rc" "plain install exits 0"
+  ! grep -Fq "Install optional skills-memory" "$out" || return 1
+  ! grep -Fq "Install optional skills-memory" "$err" || return 1
+}
+
+test_optional_memory_degrades_without_go() {
+  # GIVEN --with-memory with an isolated PATH that has no go
+  # WHEN install runs
+  # THEN skills install correctly, Go is reported missing and the exit is 0
+  # WHY optional memory must never break a healthy skills install (RF-06)
+  local iso="$TMP_BASE/iso-nogo" out="$TMP_BASE/nogo_out" err="$TMP_BASE/nogo_err" rc=0
+  make_isolated_path "$iso"
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$iso" --all --with-memory >"$out" 2>"$err" || rc=$?
+  assert_eq "0" "$rc" "with-memory without go degrades to 0"
+  grep -Fq "go is not installed or not in PATH" "$err" || return 1
+  grep -Fq "Optional skills-memory installation failed/skipped" "$err" || return 1
+  [[ -d "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
+}
+
+test_optional_memory_success_with_go_mock() {
+  # GIVEN a go mock, SHELL=bash and a temporary BIN_DIR
+  # WHEN --with-memory --configure-mcp --with-zmem-alias runs
+  # THEN the stub binary is installed, setup-mcp is invoked with --bin-path and zmem is written
+  # WHY the opt-in chain must share BIN_DIR and wire MCP + alias end-to-end
+  install_go_mock "$MOCK_BIN"
+  local bin_dir="$TMP_BASE/opt-bin" out="$TMP_BASE/success_out" err="$TMP_BASE/success_err" rc=0
+  run_installer_in_env_full "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "/bin/bash" "$bin_dir" \
+    --all --with-memory --configure-mcp --with-zmem-alias >"$out" 2>"$err" || rc=$?
+  assert_eq "0" "$rc" "opt-in memory install exits 0"
+  [[ -x "$bin_dir/skills-memory" ]] || return 1
+  [[ -d "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
+  [[ -f "$CASE_HOME/setup-mcp.log" ]] || return 1
+  grep -Fq -- "--role human setup-mcp --bin-path $bin_dir/skills-memory" "$CASE_HOME/setup-mcp.log" || return 1
+  grep -Fq "# >>> skills-agents zmem >>>" "$CASE_HOME/.bashrc" || return 1
+  grep -Fq "zmem()" "$CASE_HOME/.bashrc" || return 1
+}
+
+test_optional_memory_dry_run_without_binary() {
+  # GIVEN --dry-run --with-memory --configure-mcp --with-zmem-alias and no prior binary
+  # WHEN install runs
+  # THEN it previews setup-mcp/templates and the zmem block without building or writing
+  # WHY dry-run must not compile, configure MCPs or touch the rc
+  install_go_mock "$MOCK_BIN"
+  local bin_dir="$TMP_BASE/dry-bin" out="$TMP_BASE/dry_out" err="$TMP_BASE/dry_err" rc=0
+  run_installer_in_env_full "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "/bin/bash" "$bin_dir" \
+    --all --dry-run --with-memory --configure-mcp --with-zmem-alias >"$out" 2>"$err" || rc=$?
+  assert_eq "0" "$rc" "opt-in dry-run exits 0"
+  grep -Fq "[DRY-RUN] setup-mcp will run after a real install" "$out" || return 1
+  grep -Fq "opencode-mcp.json" "$out" || return 1
+  [[ ! -e "$bin_dir/skills-memory" ]] || return 1
+  [[ ! -e "$CASE_HOME/.bashrc" ]] || return 1
+}
+
+test_uninstall_cleans_zmem_alias_before_early_return() {
+  # GIVEN a zmem block in .bashrc and no managed skills (early-return path)
+  # WHEN uninstall runs
+  # THEN the block is removed, user content survives and it exits 0
+  # WHY zmem cleanup must run even when "Nothing to uninstall" is reported (I2)
+  cat > "$CASE_HOME/.bashrc" <<'EOF'
+user-line
+# >>> skills-agents zmem >>>
+zmem() { '/old/path' "$@"; }
+# <<< skills-agents zmem <<<
+after-line
+EOF
+  local out="$TMP_BASE/un_out" err="$TMP_BASE/un_err" rc=0
+  run_installer_in_env_shell "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "/bin/bash" uninstall >"$out" 2>"$err" || rc=$?
+  assert_eq "0" "$rc" "uninstall with leftover zmem exits 0"
+  grep -Fq "Nothing to uninstall (already clean)." "$out" || return 1
+  [[ "$(cat "$CASE_HOME/.bashrc")" == $'user-line\nafter-line' ]] || return 1
+}
+
+test_tui_prompt_optional_memory_degrades_without_go() {
+  # GIVEN a real PTY install that answers yes to optional memory (no go available)
+  # WHEN the post-TUI prompt asks after a real TUI install
+  # THEN it degrades cleanly to exit 0 with a warning
+  # WHY the prompt must work after canonical-mode restore and never crash under set -u (I1/M1)
+  mkdir -p "$CASE_HOME/.gemini/antigravity"
+  local iso="$TMP_BASE/iso-tui-nogo" out="" rc=0
+  make_isolated_path "$iso"
+  out="$(run_in_pty "$INSTALLER" "$CASE_HOME" "$iso" "xterm-256color" '\ny\nn\nn\n')" || rc=$?
+  assert_eq "0" "$rc" "PTY prompt degrades to 0"
+  grep -Fq "Install optional skills-memory binary" <<< "$out" || return 1
+  grep -Fq "Optional skills-memory installation failed/skipped" <<< "$out" || return 1
+}
+
+run_test test_optional_memory_flags_require_with_memory_and_no_prompt
+run_test test_optional_memory_degrades_without_go
+run_test test_optional_memory_success_with_go_mock
+run_test test_optional_memory_dry_run_without_binary
+run_test test_uninstall_cleans_zmem_alias_before_early_return
+run_test test_tui_prompt_optional_memory_degrades_without_go
 run_test test_help_prioritized_before_home_validation
 run_test test_no_targets_vs_dry_run_default_all
 run_test test_invalid_cli_flags_tools_and_subcommand_guards

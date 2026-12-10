@@ -11,6 +11,9 @@ OPT_FORCE=0
 OPT_DRY_RUN=0
 OPT_YES=0
 OPT_TUI=0
+WITH_MEMORY=0
+CONFIGURE_MCP=0
+WITH_ZMEM_ALIAS=0
 TUI_ACTIVE=0
 TUI_SAVED_STTY=""
 TUI_PRELOADED=0
@@ -156,6 +159,9 @@ Options:
   --force            Replace unmanaged collisions and rebuild corrupt manifest
   --dry-run          Preview changes without modifying the filesystem
   --yes, -y          Non-interactive confirmation
+  --with-memory      Also build/install the optional skills-memory binary (needs Go >= 1.24.0)
+  --configure-mcp    Merge skills-memory MCP entries into OpenCode/Antigravity (requires --with-memory)
+  --with-zmem-alias  Add the interactive zmem alias to your shell rc (requires --with-memory)
   -h, --help         Show this help message and exit 0
 
 Supported tools:
@@ -298,6 +304,18 @@ parse_cli_args() {
         OPT_FORCE=1
         shift
         ;;
+      --with-memory)
+        WITH_MEMORY=1
+        shift
+        ;;
+      --configure-mcp)
+        CONFIGURE_MCP=1
+        shift
+        ;;
+      --with-zmem-alias)
+        WITH_ZMEM_ALIAS=1
+        shift
+        ;;
       --dry-run)
         OPT_DRY_RUN=1
         shift
@@ -312,6 +330,15 @@ parse_cli_args() {
         ;;
     esac
   done
+
+  if [[ "$CONFIGURE_MCP" -eq 1 && "$WITH_MEMORY" -eq 0 ]]; then
+    printf '[ERROR] --configure-mcp requires --with-memory\n' >&2
+    exit 2
+  fi
+  if [[ "$WITH_ZMEM_ALIAS" -eq 1 && "$WITH_MEMORY" -eq 0 ]]; then
+    printf '[ERROR] --with-zmem-alias requires --with-memory\n' >&2
+    exit 2
+  fi
 
   if [[ "$OPT_ALL" -eq 0 && "${#OPT_TOOLS[@]}" -eq 0 && "${#OPT_CUSTOM_DIRS_RAW[@]}" -eq 0 ]]; then
     if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
@@ -776,6 +803,95 @@ in_array() {
   return 1
 }
 
+ask_yes() {
+  local prompt="$1" ans=""
+  printf '%s' "$prompt"
+  if ! IFS= read -r ans; then
+    ans=""
+  fi
+  case "$ans" in
+    y|Y|yes|YES) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+run_optional_memory_install() {
+  [[ "$WITH_MEMORY" -eq 1 ]] || return 0
+  local mem_script="${REPO_ROOT}/memory/scripts/install-memory.sh"
+  if [[ ! -f "$mem_script" || ! -x "$mem_script" ]]; then
+    printf '[WARN] Optional skills-memory skipped: installer not found at %s\n' "$mem_script" >&2
+    return 0
+  fi
+  local mem_bin_dir="${BIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/skills-agents-memory/bin}"
+  local -a mem_args=(--bin-dir "$mem_bin_dir")
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    mem_args+=(--dry-run)
+  fi
+  if [[ "$WITH_ZMEM_ALIAS" -eq 1 ]]; then
+    mem_args+=(--install-alias)
+  fi
+  local rc=0
+  "$mem_script" "${mem_args[@]}" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    printf '[WARN] Optional skills-memory installation failed/skipped (skills installation remains healthy).\n' >&2
+    return 0
+  fi
+  if [[ "$CONFIGURE_MCP" -eq 1 ]]; then
+    local bin_path="$mem_bin_dir/skills-memory"
+    local mcp_rc=0
+    if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+      if [[ -x "$bin_path" ]]; then
+        "$bin_path" --role human setup-mcp --bin-path "$bin_path" --dry-run || mcp_rc=$?
+        if [[ "$mcp_rc" -ne 0 ]]; then
+          printf '[WARN] MCP configuration reported an issue (dry-run, non-fatal).\n' >&2
+        fi
+      else
+        printf '[DRY-RUN] setup-mcp will run after a real install: %s --role human setup-mcp --bin-path %s\n' "$bin_path" "$bin_path"
+        printf '[DRY-RUN] Templates: %s/examples/opencode-mcp.json %s/examples/antigravity-mcp.json\n' "$REPO_ROOT/memory" "$REPO_ROOT/memory"
+      fi
+    else
+      if [[ -x "$bin_path" ]]; then
+        "$bin_path" --role human setup-mcp --bin-path "$bin_path" || mcp_rc=$?
+        if [[ "$mcp_rc" -ne 0 ]]; then
+          printf '[WARN] MCP configuration reported an issue; skills and skills-memory remain installed.\n' >&2
+        fi
+      else
+        printf '[WARN] skills-memory binary not found at %s; skipping MCP configuration.\n' "$bin_path" >&2
+      fi
+    fi
+  fi
+  return 0
+}
+
+run_optional_memory_prompt() {
+  if ! ask_yes "Install optional skills-memory binary (requires Go >= 1.24.0)? [y/N]: "; then
+    return 0
+  fi
+  WITH_MEMORY=1
+  if ask_yes "Configure MCP entries in OpenCode/Antigravity (backup + idempotent merge)? [y/N]: "; then
+    CONFIGURE_MCP=1
+  fi
+  if ask_yes "Add interactive shell alias 'zmem' to your shell rc? [y/N]: "; then
+    WITH_ZMEM_ALIAS=1
+  fi
+  run_optional_memory_install
+}
+
+cleanup_zmem_alias() {
+  local mem_script="${REPO_ROOT}/memory/scripts/install-memory.sh"
+  if [[ ! -f "$mem_script" || ! -x "$mem_script" ]]; then
+    return 0
+  fi
+  local -a args=(--uninstall-alias)
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    args+=(--dry-run)
+  fi
+  if ! "$mem_script" "${args[@]}"; then
+    printf '[WARN] Could not clean up zmem alias (non-fatal).\n' >&2
+  fi
+  return 0
+}
+
 cmd_install() {
   local desired_mode="copy"
   [[ "$OPT_DEV_LINK" -eq 1 ]] && desired_mode="dev-link"
@@ -1042,6 +1158,7 @@ cmd_install() {
 
   # 6. Dry-run exit, gentle-ai hook, and manifest write
   if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    run_optional_memory_install
     exit 0
   fi
 
@@ -1089,6 +1206,8 @@ cmd_install() {
   fi
 
   write_manifest "$desired_mode"
+
+  run_optional_memory_install
 }
 
 cmd_status() {
@@ -1427,6 +1546,7 @@ cmd_uninstall() {
 
   if [[ "${#UNINSTALL_LINKS[@]}" -eq 0 && "${#UNINSTALL_HUB_SKILLS[@]}" -eq 0 && ! -e "$MANIFEST_PATH" && ! -L "$MANIFEST_PATH" && "${#orphan_temps[@]}" -eq 0 ]]; then
     printf '[INFO] Nothing to uninstall (already clean).\n'
+    cleanup_zmem_alias
     return 0
   fi
 
@@ -1494,6 +1614,7 @@ cmd_uninstall() {
   done
 
   if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    cleanup_zmem_alias
     return 0
   fi
 
@@ -1539,6 +1660,8 @@ cmd_uninstall() {
       printf '[WARN] gentle-ai skill-registry refresh failed (non-fatal)\n' >&2
     fi
   fi
+
+  cleanup_zmem_alias
 }
 
 read_tui_key() {
@@ -1913,6 +2036,9 @@ main() {
         run_interactive_tui
       fi
       cmd_install
+      if [[ "$OPT_TUI" -eq 1 && "$OPT_DRY_RUN" -eq 0 && "$OPT_YES" -eq 0 && "$WITH_MEMORY" -eq 0 ]]; then
+        run_optional_memory_prompt
+      fi
       ;;
     status|doctor)
       cmd_status
