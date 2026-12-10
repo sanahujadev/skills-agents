@@ -1,7 +1,7 @@
 # PDR Funcional — Memoria Portable, Dashboard Local y Ergonomía (`zmem`)
 
 > **Tipo de documento:** PDR Funcional / Producto (vivo, iterativo, no técnico)
-> **Estado:** `aprobado limpio` (`v2.3` — Sprints `014`–`015` cerrados; Sprint `016` en planificación)
+> **Estado:** `aprobado limpio — implementación base completa (014–016)` (`v2.4` — actualizado tras cierre de `ADR-016` `implementado`, `abd3fcd`)
 > **Fecha de creación:** 2026-12-10
 > **Última actualización:** 2026-12-10
 > **Cliente / Product Owner:** `zitrojj` (`sanahujadev` en GitHub)
@@ -128,7 +128,7 @@ Todos los nuevos subcomandos respetan la proyección de roles de `ADR-012` y rec
 |---|---|---|---|
 | **`014`** | `docs/sprints/014-memoria-portable/014/` | **Portabilidad JSON (`export` / `import` sin colisiones):** snapshot JSON versionado en `XDG_DATA_HOME/skills-agents-memory/exports/`, matriz de roles (`I1`), importación transaccional idempotente con `--on-conflict newest` y `--dry-run`, preservación de `root_path` local, manejo determinista de aristas hacia Capa 1 y reporte exacto de contadores. | `implementado` (`ADR-014`, `c0e886d`) |
 | **`015`** | `docs/sprints/014-memoria-portable/015/` | **Dashboard web local de solo lectura (`ui`):** servidor efímero en `127.0.0.1` (`human` únicamente, `I1`) con activos embebidos en el binario Go, vistas tabular, concepto/grafo, búsqueda FTS5 instantánea y vista dedicada de hechos `needs_review`. | `implementado` (`ADR-015`, `1780d7d`) |
-| **`016`** | `docs/sprints/014-memoria-portable/016/` | **Integración *opt-in* en `install.sh`, DX de Go (`RN-1`), conexión MCP asistida y alias `zmem`:** `--with-memory` + oferta en TUI (TTY), pre-checks fail-fast no bloqueantes con detección de gestor de paquetes + advertencia `go >= 1.24.0`, merge JSON asistido e idempotente para OpenCode/Antigravity (`--configure-mcp`), alias de shell interactiva `zmem` (preservando `C1`), actualización de `README.md` y cobertura en `tests/test_install.sh` + `memory/scripts/test_install_memory.sh`. | `en planificación` |
+| **`016`** | `docs/sprints/014-memoria-portable/016/` | **Integración *opt-in* en `install.sh`, DX de Go (`RN-1`), conexión MCP asistida y alias `zmem`:** `--with-memory` + oferta en TUI (TTY), pre-checks fail-fast no bloqueantes con detección de gestor de paquetes + advertencia `go >= 1.24.0`, merge JSON asistido e idempotente para OpenCode/Antigravity (`--configure-mcp`), alias de shell interactiva `zmem` (preservando `C1`), actualización de `README.md` y cobertura en `tests/test_install.sh` + `memory/scripts/test_install_memory.sh`. | `implementado` (`ADR-016`, `abd3fcd`) |
 | **`017`** | `docs/sprints/014-memoria-portable/017/` | **Búsqueda semántica opcional con embeddings locales (opcional / diferido):** activar solo si tras 3 semanas de uso real FTS5 resulta insuficiente; vectores regenerables localmente y excluidos de los snapshots JSON. | `opcional` |
 
 ---
@@ -138,9 +138,9 @@ Todos los nuevos subcomandos respetan la proyección de roles de `ADR-012` y rec
 - [x] Un snapshot exportado en el portátil (`skills-memory --role human export`) se importa limpiamente en el PC (`skills-memory --role human import`) con **0 colisiones**, preservando `root_path` local y mostrando contadores exactos (incluyendo `--dry-run`) (`ADR-014`, `c0e886d`).
 - [x] Re-importar el mismo snapshot dos veces consecutivas es 100% idempotente (`0` duplicados en nodos y aristas; índice FTS5 consistente) y los subcomandos `export`/`import`/`ui` rechazan roles no autorizados con `exit 2` según la matriz `§3.2` (`ADR-014`, `ADR-015`).
 - [x] `skills-memory --role human ui` levanta en `127.0.0.1`, permite filtrar tablas, navegar concepto a concepto por aristas, buscar vía FTS5 y revisar hechos `needs_review`, sin exponer ninguna operación de escritura ni requerir dependencias externas (`ADR-015`, `2fa95ff`/`1780d7d`).
-- [ ] `memory/scripts/install-memory.sh` ante Go ausente conserva `error: go is not installed or not in PATH` + `exit 1`, sugiere el comando por gestor de paquetes y advierte `go >= 1.24.0` (verificado con gestor simulado y fallback en `memory/scripts/test_install_memory.sh`).
-- [ ] `./install.sh` sin `--with-memory` mantiene comportamiento idéntico zero-deps; con `--with-memory` (o aceptando en TUI) instala `skills-memory`, ofrece conexión MCP asistida idempotente (sin tocar `context7`/`engram`) y alias de shell `zmem` preservando `C1`, y degrada limpiamente (`exit 0`) si falta Go o falla la compilación.
-- [ ] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`, `test_remote_poller.sh`, `memory/scripts/test_install_memory.sh` y `go test ./...` en `memory/`) pasan al 100% sin regresiones (`I5`).
+- [x] `memory/scripts/install-memory.sh` ante Go ausente conserva `error: go is not installed or not in PATH` + `exit 1`, sugiere el comando por gestor de paquetes y advierte `go >= 1.24.0` (verificado con gestor simulado y fallback en `memory/scripts/test_install_memory.sh`, `83/83`, `ADR-016` `5f706c2`).
+- [x] `./install.sh` sin `--with-memory` mantiene comportamiento idéntico zero-deps; con `--with-memory` (o aceptando en prompt post-TUI) instala `skills-memory`, ofrece conexión MCP asistida idempotente (`setup-mcp`, sin tocar `context7`/`engram`) y alias de shell `zmem` preservando `C1`, limpia `zmem` en `uninstall` y degrada limpiamente (`exit 0`) si falta Go o falla la compilación (`ADR-016`, `aeb0f1c`/`abd3fcd`).
+- [x] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh` `44/44`, `test_remote_poller.sh` `840/840`, `memory/scripts/test_install_memory.sh` `83/83` y `go test ./...` `9/9` + `go vet` en `memory/`) pasan al 100% sin regresiones (`I5`, `ADR-016`).
 
 ---
 
@@ -173,3 +173,4 @@ Todos los nuevos subcomandos respetan la proyección de roles de `ADR-012` y rec
 - **2026-12-10 — v2.1 (`Arquitecto`)**: sincronización puntual de `§3.2` (`C1` de `.minisprints/pdr-014-review.md`): se retira `(default)` en `export`/`import`/`ui` para alinear explícitamente con `ADR-012 C5` (`--role` obligatorio sin default; rol ausente o prohibido → `exit 2`).
 - **2026-12-10 — v2.2 (`Arquitecto`)**: actualización post-cierre de `ADR-014` (`implementado`, `c0e886d`): Sprint `014` marcado `implementado`, criterios `§6` de portabilidad tildados y Sprint `015` pasado a `en planificación` (`PDR-015` `v0`).
 - **2026-12-10 — v2.3 (`Arquitecto`)**: actualización post-cierre de `ADR-015` (`implementado`, `1780d7d`): Sprint `015` marcado `implementado`, criterios `§6` de Dashboard/roles tildados y Sprint `016` pasado a `en planificación` (`PDR-016` `v0`).
+- **2026-12-10 — v2.4 (`Arquitecto`)**: cierre de la implementación base de `014-memoria-portable` (`014`–`016`) tras sellar `ADR-016` (`implementado`, `abd3fcd`): Sprint `016` marcado `implementado` y `6/6` criterios de éxito de `§6` completados. El `Sprint 017` (embeddings locales) permanece `opcional` sujeto a la evaluación empírica de 3 semanas de uso real; `R-003` (bootstrap `remote.conf` + `--with-remote`) permanece registrado en `docs/roadmap.md`.
