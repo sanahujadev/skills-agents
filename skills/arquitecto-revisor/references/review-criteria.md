@@ -26,7 +26,7 @@ Comprobar primero `git check-ignore -q .minisprints/` y si existen `AGENTS.md` y
    - Persistir el dictamen completo en `.minisprints/pdr-<NNN>-ms<X>-diff-review.md`.
    - Editar únicamente `adr-<NNN>-<sprint-slug>.md`: anexar `## 3.X Registro incremental: Mini-Sprint X` (`### 3.X.1` con lo construido y ajustes `🟡/🟢` integrados; `### 3.X.2` con la cobertura estática y evidencia reportada), actualizar `Estado`, `§6–10` e `Historial` (autoría `Revisor Técnico`).
    - Sellar `Estado` en `implementado` **únicamente** cuando `MSX` sea el último mini-sprint planificado y todos los criterios de `§7` estén cumplidos (si hubiera error de sellado, se corrige vía `## Addendum Arquitectónico` sin alterar `## 3.1..3.N`).
-   - Incorporar el ADR al índice con `git add <ruta-adr>` y ejecutar un único `git commit` del MSX (implementación + ADR); prohibido un segundo commit separado del ADR. El incremento `## 3.X` viaja en ese commit; el commit corto de inicialización de PDR/ADR es previo y separado.
+   - Incorporar el ADR al índice con `git add <ruta-adr>` y proponer el mensaje para que el humano ejecute un único `git commit` del MSX (implementación + ADR); prohibido un segundo commit separado del ADR. El incremento `## 3.X` viaja en ese commit; el commit corto de inicialización de PDR/ADR es previo y separado.
 
 ## 4. Salida Resumida en Chat y Bloques de Traspaso `agy`-safe
 

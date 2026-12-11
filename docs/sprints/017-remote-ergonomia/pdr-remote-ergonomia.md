@@ -1,7 +1,7 @@
 # PDR Funcional — Ergonomía del Flujo Remoto (`zpoller`, TUI de `remote.conf` y `--with-remote`)
 
 > **Tipo de documento:** PDR Funcional / Producto (vivo, iterativo, no técnico)
-> **Estado:** `aprobado limpio` (`v2.1` — Sprint `017` cerrado en `ADR-017` / `92c0bf2`; Sprint `018` en planificación)
+> **Estado:** `aprobado limpio — implementación completa (017–018)` (`v2.2` — actualizado tras cierre de `ADR-018` `implementado`, `71dc7da`)
 > **Fecha de creación:** 2026-12-11
 > **Última actualización:** 2026-12-11
 > **Cliente / Product Owner:** `zitrojj` (`sanahujadev` en GitHub)
@@ -105,7 +105,7 @@ Esta iniciativa promueve **`R-003`** (completo) y la automatización periódica 
 | Sprint | Ruta normativa | Objetivo funcional | Estado |
 |---|---|---|---|
 | **`017`** | `docs/sprints/017-remote-ergonomia/017/` | **Asistente de `remote.conf` y fachada `zpoller` (`systemd --user` + `journald`):** `remote/zpoller.sh` con `config` (flujo guiado canónico + validación contra `remote/lib.sh` + backup/atómico `0600`), `init` (`--every`, preservación de `PATH`), `status`, `pause`, `resume`, `run`, `log` y `uninstall`, más suite sociable aislada `tests/test_zpoller.sh`. | `implementado` (`ADR-017`, `92c0bf2`) |
-| **`018`** | `docs/sprints/017-remote-ergonomia/018/` | **Integración *opt-in* en `install.sh` (`--with-remote`, `--with-zpoller-alias`):** pre-checks fail-fast no bloqueantes (`gh`/`gh auth`/`systemctl --user`), oferta de bootstrap `zpoller config` (`I2`), prompt post-TUI canónico, función interactiva `zpoller` apuntando a `<repo>/remote/zpoller.sh` con limpieza en `uninstall` (`I3`), tests en `tests/test_install.sh` y actualización de `README.md`. | `en planificación` |
+| **`018`** | `docs/sprints/017-remote-ergonomia/018/` | **Integración *opt-in* en `install.sh` (`--with-remote`, `--with-zpoller-alias`):** pre-checks fail-fast no bloqueantes (`gh`/`gh auth`/`systemctl --user`), oferta de bootstrap `zpoller config` (`I2`), prompt post-TUI canónico, función interactiva `zpoller` apuntando a `<repo>/remote/zpoller.sh` con limpieza en `uninstall` (`I3`), tests en `tests/test_install.sh` y actualización de `README.md`. | `implementado` (`ADR-018`, `71dc7da`) |
 
 ---
 
@@ -113,8 +113,8 @@ Esta iniciativa promueve **`R-003`** (completo) y la automatización periódica 
 
 - [x] `zpoller config` permite crear/editar `~/.config/skills-agents/remote.conf` en modo guiado canónico (y validar/simular sin mutar) garantizando que el archivo resultante pasa `remote_load_config` de `remote/lib.sh` con permisos `0600` (`ADR-017`, `457d85c`).
 - [x] `zpoller init` valida precondiciones, programa el timer con `PATH` operativo y permite operar el ciclo completo (`status`, `pause`, `resume`, `run`, `log`, `uninstall`) sin editar units ni memorizar flags de `systemctl`/`journalctl` (`ADR-017`, `92c0bf2`).
-- [ ] `./install.sh` sin `--with-remote` conserva el 100% de su postura zero-deps; con `--with-remote` valida pre-checks, ofrece bootstrap de `remote.conf` (`I2`), instala la función `zpoller` (`<repo>/remote/zpoller.sh`) si se solicita, limpia el bloque en `uninstall` sin tocar `remote.conf`/units (`I3`) y degrada limpiamente (`exit 0`) si falta `gh` o `gh auth`.
-- [ ] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`, `test_remote_poller.sh`, `tests/test_zpoller.sh`, `memory/scripts/test_install_memory.sh` y `cd memory && go test ./...`) pasan al 100% sin regresiones.
+- [x] `./install.sh` sin `--with-remote` conserva el 100% de su postura zero-deps; con `--with-remote` valida pre-checks, ofrece bootstrap de `remote.conf` (`I2`), instala la función `zpoller` (`<repo>/remote/zpoller.sh`) si se solicita, limpia el bloque en `uninstall` sin tocar `remote.conf`/units (`I3`) y degrada limpiamente (`exit 0`) si falta `gh` o `gh auth` (`ADR-018`, `85a96e5`/`71dc7da`).
+- [x] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh` `50/50`, `test_remote_poller.sh` `840/840`, `tests/test_zpoller.sh` `26/26`, `memory/scripts/test_install_memory.sh` `83/83` y `cd memory && go test ./...` `9/9`) pasan al 100% sin regresiones (`ADR-018`, `71dc7da`).
 
 ---
 
@@ -143,3 +143,4 @@ Esta iniciativa promueve **`R-003`** (completo) y la automatización periódica 
 - **2026-12-11 — v2 (`Arquitecto`)**: integración completa de `I1` (renumeración aplicada en `014-memoria-portable` `v2.5`, `011-memoria-arquitectonica-mcp` `v2.5` y `docs/roadmap.md`), `I2` (oferta/validación de `zpoller config` en `--with-remote`), `I3` (función `zpoller` apuntando a `<repo>/remote/zpoller.sh` + limpieza en `uninstall` sin borrar `remote.conf`/units) y `M7` (detalles técnicos derivados a `PDR-017` `v0`). Lista para cierre junto a `PDR-017` `v0`.
 - **2026-12-11 — v2 (`Revisor Técnico`)**: `Aprobado limpio` (`.minisprints/pdr-remote-ergonomia-review.md`, Re-auditoría v2). Luz verde para sellar `PDR-017` y abrir `ADR-017`.
 - **2026-12-11 — v2.1 (`Arquitecto`)**: actualización post-cierre de `ADR-017` (`implementado`, `92c0bf2`): Sprint `017` marcado `implementado`, criterios `§6` de `zpoller` tildados y Sprint `018` pasado a `en planificación` (`PDR-018` `v0`).
+- **2026-12-11 — v2.2 (`Arquitecto`)**: cierre de la iniciativa `017-remote-ergonomia` (`017`–`018`) tras sellar `ADR-018` (`implementado`, `71dc7da`): Sprint `018` marcado `implementado` y `4/4` criterios de éxito de `§6` completados con todas las suites del repositorio en verde (`test_install.sh` `50/50`, `test_zpoller.sh` `26/26`, `test_remote_poller.sh` `840/840`, `test_install_memory.sh` `83/83`, `go test ./...` `9/9`).
