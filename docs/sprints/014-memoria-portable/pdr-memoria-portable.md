@@ -1,7 +1,7 @@
 # PDR Funcional — Memoria Portable, Dashboard Local y Ergonomía (`zmem`)
 
 > **Tipo de documento:** PDR Funcional / Producto (vivo, iterativo, no técnico)
-> **Estado:** `aprobado limpio — implementación base completa (014–016)` (`v2.4` — actualizado tras cierre de `ADR-016` `implementado`, `abd3fcd`)
+> **Estado:** `aprobado limpio — implementación base completa (014–016)` (`v2.5` — embeddings opcionales renumerados `017 → 019` por `017-remote-ergonomia`)
 > **Fecha de creación:** 2026-12-10
 > **Última actualización:** 2026-12-10
 > **Cliente / Product Owner:** `zitrojj` (`sanahujadev` en GitHub)
@@ -29,7 +29,7 @@ Tras completar la base de `memory/` en los Sprints `011`–`013` (`ADR-011`, `AD
 3. **Fricción de instalación y diagnóstico de Go:** instalar `memory/` hoy está desconectado de `install.sh` y si falta `go` no orienta al usuario según su gestor de paquetes.
 4. **Brecha de conexión MCP en clientes:** tras instalar `skills-memory`, OpenCode y Antigravity siguen sin ver `skills-memory-architect` ni `skills-memory-reviewer` hasta configurar manualmente sus JSON.
 
-Esta iniciativa resuelve estas brechas en **tres sprints cortos e independientes (`014`–`016`)**, manteniendo `install.sh` en Bash puro zero-deps por defecto, `skills-memory` fuera de `$PATH` (`C1`), y empujando los embeddings opcionales al `Sprint 017` diferido hasta completar la evaluación empírica de 3 semanas.
+Esta iniciativa resuelve estas brechas en **tres sprints cortos e independientes (`014`–`016`)**, manteniendo `install.sh` en Bash puro zero-deps por defecto, `skills-memory` fuera de `$PATH` (`C1`), y empujando los embeddings opcionales al `Sprint 019` diferido hasta completar la evaluación empírica de 3 semanas.
 
 ---
 
@@ -116,20 +116,20 @@ Todos los nuevos subcomandos respetan la proyección de roles de `ADR-012` y rec
 - **Operaciones CRUD / edición desde el Dashboard web:** descartado deliberadamente; la UI es 100% solo lectura.
 - **Formato `.sql` crudo como transporte de `import`:** descartado frente a JSON tipado y versionado.
 - **Bootstrap de `remote.conf` e integración `--with-remote` en `install.sh` (`RN-2`):** fuera del alcance de esta iniciativa; registrado en [`docs/roadmap.md`](../../roadmap.md) (`R-003`) bajo el ámbito de `008-workflow-remoto`.
-- **Embeddings / búsqueda vectorial en `014`–`016`:** diferidos al `Sprint 017` opcional (sujetos a las 3 semanas de uso real; vectores regenerables localmente, nunca en snapshots JSON).
+- **Embeddings / búsqueda vectorial en `014`–`016`:** diferidos al `Sprint 019` opcional (sujetos a las 3 semanas de uso real; vectores regenerables localmente, nunca en snapshots JSON).
 
 ---
 
 ## 5. Mapa de Sprints Planificados
 
-> Convención de carpetas vigente: `docs/sprints/014-memoria-portable/<NNN>/` con numeración global única continuando tras `ADR-013`. Sustituye y desdobla el `014` opcional previo de `011-memoria-arquitectonica-mcp` (actualizado en `v2.4`), moviendo embeddings al `Sprint 017` opcional.
+> Convención de carpetas vigente: `docs/sprints/014-memoria-portable/<NNN>/` con numeración global única continuando tras `ADR-013`. Sustituye y desdobla el `014` opcional previo de `011-memoria-arquitectonica-mcp` (actualizado en `v2.5`), moviendo embeddings al `Sprint 019` opcional (los sprints `017`–`018` pertenecen a [`017-remote-ergonomia`](../017-remote-ergonomia/pdr-remote-ergonomia.md)).
 
 | Sprint | Ruta normativa | Objetivo funcional | Estado |
 |---|---|---|---|
 | **`014`** | `docs/sprints/014-memoria-portable/014/` | **Portabilidad JSON (`export` / `import` sin colisiones):** snapshot JSON versionado en `XDG_DATA_HOME/skills-agents-memory/exports/`, matriz de roles (`I1`), importación transaccional idempotente con `--on-conflict newest` y `--dry-run`, preservación de `root_path` local, manejo determinista de aristas hacia Capa 1 y reporte exacto de contadores. | `implementado` (`ADR-014`, `c0e886d`) |
 | **`015`** | `docs/sprints/014-memoria-portable/015/` | **Dashboard web local de solo lectura (`ui`):** servidor efímero en `127.0.0.1` (`human` únicamente, `I1`) con activos embebidos en el binario Go, vistas tabular, concepto/grafo, búsqueda FTS5 instantánea y vista dedicada de hechos `needs_review`. | `implementado` (`ADR-015`, `1780d7d`) |
 | **`016`** | `docs/sprints/014-memoria-portable/016/` | **Integración *opt-in* en `install.sh`, DX de Go (`RN-1`), conexión MCP asistida y alias `zmem`:** `--with-memory` + oferta en TUI (TTY), pre-checks fail-fast no bloqueantes con detección de gestor de paquetes + advertencia `go >= 1.24.0`, merge JSON asistido e idempotente para OpenCode/Antigravity (`--configure-mcp`), alias de shell interactiva `zmem` (preservando `C1`), actualización de `README.md` y cobertura en `tests/test_install.sh` + `memory/scripts/test_install_memory.sh`. | `implementado` (`ADR-016`, `abd3fcd`) |
-| **`017`** | `docs/sprints/014-memoria-portable/017/` | **Búsqueda semántica opcional con embeddings locales (opcional / diferido):** activar solo si tras 3 semanas de uso real FTS5 resulta insuficiente; vectores regenerables localmente y excluidos de los snapshots JSON. | `opcional` |
+| **`019`** | `docs/sprints/014-memoria-portable/019/` | **Búsqueda semántica opcional con embeddings locales (opcional / diferido):** activar solo si tras 3 semanas de uso real FTS5 resulta insuficiente; vectores regenerables localmente y excluidos de los snapshots JSON. | `opcional` |
 
 ---
 
@@ -174,3 +174,4 @@ Todos los nuevos subcomandos respetan la proyección de roles de `ADR-012` y rec
 - **2026-12-10 — v2.2 (`Arquitecto`)**: actualización post-cierre de `ADR-014` (`implementado`, `c0e886d`): Sprint `014` marcado `implementado`, criterios `§6` de portabilidad tildados y Sprint `015` pasado a `en planificación` (`PDR-015` `v0`).
 - **2026-12-10 — v2.3 (`Arquitecto`)**: actualización post-cierre de `ADR-015` (`implementado`, `1780d7d`): Sprint `015` marcado `implementado`, criterios `§6` de Dashboard/roles tildados y Sprint `016` pasado a `en planificación` (`PDR-016` `v0`).
 - **2026-12-10 — v2.4 (`Arquitecto`)**: cierre de la implementación base de `014-memoria-portable` (`014`–`016`) tras sellar `ADR-016` (`implementado`, `abd3fcd`): Sprint `016` marcado `implementado` y `6/6` criterios de éxito de `§6` completados. El `Sprint 017` (embeddings locales) permanece `opcional` sujeto a la evaluación empírica de 3 semanas de uso real; `R-003` (bootstrap `remote.conf` + `--with-remote`) permanece registrado en `docs/roadmap.md`.
+- **2026-12-11 — v2.5 (`Arquitecto`)**: renumeración de embeddings opcionales (`017 → 019`, `I1` de `.minisprints/pdr-remote-ergonomia-review.md`) al promoverse [`017-remote-ergonomia`](../017-remote-ergonomia/pdr-remote-ergonomia.md) (`017`–`018`).

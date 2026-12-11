@@ -1,7 +1,7 @@
 # PDR Funcional — Memoria Arquitectónica Relacional con MCP (`memory/`)
 
 > **Tipo de documento:** PDR Funcional / Producto (vivo, iterativo, no técnico)
-> **Estado:** `aprobado limpio — implementación base completa (011–013)` (`v2.4` — reconciliado con `014-memoria-portable`)
+> **Estado:** `aprobado limpio — implementación base completa (011–013)` (`v2.5` — reconciliado con `014-memoria-portable` `v2.5` y `017-remote-ergonomia`)
 > **Fecha de creación:** 2026-12-08
 > **Última actualización:** 2026-12-10
 > **Cliente / Product Owner:** `zitrojj` (`sanahujadev` en GitHub)
@@ -98,7 +98,7 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
 
 - **Reemplazar `PDR`/`ADR`, Git o `AGENTS.md`:** la base es un índice relacional y capa blanda, nunca una segunda fuente de verdad.
 - **Dump libre de diarios de sesión o transcripciones completas:** descartado explícitamente para no repetir el problema de ruido de Engram.
-- **Embeddings / búsqueda vectorial en el MVP:** diferidos a etapa evolutiva (`Sprint 017` opcional dentro de `014-memoria-portable`); el grafo tipado + búsqueda textual FTS5 cubre el 95% de los casos con latencia local instantánea y cero modelos externos.
+- **Embeddings / búsqueda vectorial en el MVP:** diferidos a etapa evolutiva (`Sprint 019` opcional dentro de `014-memoria-portable`); el grafo tipado + búsqueda textual FTS5 cubre el 95% de los casos con latencia local instantánea y cero modelos externos.
 - **Docker, servidores HTTP multi-usuario, sincronización cloud o soporte no-Linux:** fuera de alcance (postura *personal-first* en Linux / Fedora).
 - **Lectura o escritura directa desde `@Ingeniero`:** descartado para preservar pureza de rol y disciplina de escritura.
 
@@ -113,7 +113,7 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
 | **`011`** | `docs/sprints/011-memoria-arquitectonica-mcp/011/` | **Núcleo de datos, 3 capas e Ingestor determinista (`memory/` en Go + SQLite FTS5):** modelo tipado de nodos/aristas con procedencia y vigencia, ingestión automática de Git + `docs/sprints/` (Capa 1) y comandos CLI `ingest`, `remember`, `link`, `recall`, `impact`, `context-pack` y `roadmap` con proyecciones por rol. | `implementado` (`ADR-011`, `e2dd8f9`) |
 | **`012`** | `docs/sprints/011-memoria-arquitectonica-mcp/012/` | **Servidor MCP stdio y curación humana:** exponer el contrato MCP acotado sobre el núcleo de `011` con validación estricta de rol (`architect` / `reviewer` / `human`), gestión de ciclo de vida (`needs_review`/`superseded`) y configuración *opt-in* en clientes locales (`opencode` / Antigravity). | `implementado` (`ADR-012`, `05f2474`) |
 | **`013`** | `docs/sprints/011-memoria-arquitectonica-mcp/013/` | **Integración con la tríada (`arquitecto-sprint` / `arquitecto-revisor`) y validación cross-repo:** incorporar el contrato MCP con degradación elegante en ambas skills, validar el flujo real sobre `skills-agents` + repos del autor (`dashboard`/`web`/`api`) y documentar frontera de ownership. | `implementado` (`ADR-013`, `35028f3`) |
-| **`014`** | `docs/sprints/011-memoria-arquitectonica-mcp/014/` | **Búsqueda semántica opcional y auditoría de vigencia (sustituido/desdoblado):** la revisión visual de `needs_review` pasa a [`014-memoria-portable`](../014-memoria-portable/pdr-memoria-portable.md) (`014`–`016`) y los embeddings locales se difieren al **`Sprint 017` opcional**. | `sustituido → 014-memoria-portable` |
+| **`014`** | `docs/sprints/011-memoria-arquitectonica-mcp/014/` | **Búsqueda semántica opcional y auditoría de vigencia (sustituido/desdoblado):** la revisión visual de `needs_review` pasa a [`014-memoria-portable`](../014-memoria-portable/pdr-memoria-portable.md) (`014`–`016`) y los embeddings locales se difieren al **`Sprint 019` opcional**. | `sustituido → 014-memoria-portable` |
 
 ---
 
@@ -159,3 +159,4 @@ Este producto resuelve ambas brechas mediante un **grafo en 3 capas con proyecci
 - **2026-12-09 — v2.2 (`Arquitecto`)**: actualización post-cierre de `ADR-012` (`implementado`, `05f2474`): Sprint `012` marcado `implementado`, preguntas abiertas `§8` cerradas y Sprint `013` pasado a `en planificación` (`PDR-013` `v0`).
 - **2026-12-10 — v2.3 (`Arquitecto`)**: cierre de la implementación base (`011`–`013`) tras sellar `ADR-013` (`implementado`, `35028f3`): Sprint `013` marcado `implementado` y 5/5 criterios de `§6` completados. Inicia ventana de 3 semanas de uso real para evaluar el *kill criterion* (`§7`) antes de decidir sobre el `Sprint 014` opcional.
 - **2026-12-10 — v2.4 (`Arquitecto`)**: reconciliación con `014-memoria-portable` (`I3` de `.minisprints/pdr-memoria-portable-review.md`): se aclara en `RF-08` que el contrato zero-deps rige el flujo por defecto de `install.sh` (admitiendo hooks *opt-in* no bloqueantes) y se actualiza §4/§5 marcando el antiguo `014` como sustituido por `014-memoria-portable` (`014`–`016`) con embeddings diferidos a `Sprint 017` opcional.
+- **2026-12-11 — v2.5 (`Arquitecto`)**: sincronización de numeración global (`I1` de `.minisprints/pdr-remote-ergonomia-review.md`): embeddings opcionales actualizados `017 → 019` al promoverse `017-remote-ergonomia` (`017`–`018`).

@@ -15,14 +15,14 @@ Cada entrada usa `## R-<NNN>: <título corto>` con: **Estado**, **Origen**, **Re
 
 ---
 
-## R-001: Post Sprint 010 — automatización local, notificaciones e identidad evolutiva
+## R-001: Post Sprint 010 — notificaciones e identidad evolutiva *(timers promovidos → `017-remote-ergonomia`)*
 
-- **Estado**: `deferred`
+- **Estado**: `deferred` *(parte de timers `systemd --user` + `install.sh` promovida a `017-remote-ergonomia` `017`–`018`; resto diferido)*
 - **Origen**: `docs/sprints/008-workflow-remoto/pdr-workflow-remoto.md` (`v4.3`); cierre de `ADR-010` (`0f6ce52`).
-- **Resumen**: disparo periódico desatendido con `systemd --user` timers; aviso ligero al móvil al terminar un turno (p. ej. `ntfy`, sin estado fuera de GitHub); integración de timer+poller en `install.sh`; y, opcional, identidad bot separada (notificaciones nativas + `APPROVE` formal con branch protection).
-- **Por qué se difirió**: la iniciativa `008-workflow-remoto` cerró completa y validada (`008`–`010`); `011` es pulido evolutivo/opcional que agrega superficie (unit de `systemd`, servicio externo + secreto, cuenta bot + branch protection) sin un dolor concreto todavía.
-- **Disparador para retomar**: fricción real observable, p. ej. “me olvido de correr `--once`” (→ timers) o “me pierdo el aviso de que terminó el turno” (→ `ntfy`). Prioridad sugerida si se retoma: timers solos → notificaciones → `install.sh` → identidad bot.
-- **Enlaces**: `docs/sprints/008-workflow-remoto/pdr-workflow-remoto.md`; `docs/sprints/008-workflow-remoto/010/adr-010-arquitecto-remoto-y-multirepo.md` (§10).
+- **Resumen**: ~~disparo periódico desatendido con `systemd --user` timers e integración en `install.sh`~~ (promovido a `017-remote-ergonomia`); permanecen diferidos el aviso ligero al móvil al terminar un turno (p. ej. `ntfy`, sin estado fuera de GitHub) y, opcional, la identidad bot separada (notificaciones nativas + `APPROVE` formal con branch protection).
+- **Por qué se difirió**: la automatización por timers (`zpoller`) pasó a `017-remote-ergonomia`; notificaciones externas e identidad bot siguen sin un dolor concreto que justifique servicio externo/secreto o cuenta bot.
+- **Disparador para retomar**: fricción real observable (“me pierdo el aviso de que terminó el turno” → `ntfy`; necesidad de `APPROVE` formal → identidad bot).
+- **Enlaces**: `docs/sprints/008-workflow-remoto/pdr-workflow-remoto.md`; `docs/sprints/017-remote-ergonomia/pdr-remote-ergonomia.md`.
 
 ## R-002: Memoria MCP estructurada (knowledge graph sobre PDR/ADR/Git)
 
@@ -35,9 +35,9 @@ Cada entrada usa `## R-<NNN>: <título corto>` con: **Estado**, **Origen**, **Re
 
 ## R-003: Bootstrap de `remote.conf` y oferta *opt-in* `--with-remote` en `install.sh` (`RN-2`)
 
-- **Estado**: `idea`
+- **Estado**: `promoted` (`017-remote-ergonomia`, Sprints `017`–`018`)
 - **Origen**: auditoría `.minisprints/pdr-memoria-portable-review.md` (`I6` / `RN-2`, 2026-12-10), fuera de alcance de `014-memoria-portable` por pertenecer al ámbito de `008-workflow-remoto`.
-- **Resumen**: crear un bootstrap (script o flujo interactivo) para generar y validar `${XDG_CONFIG_HOME:-$HOME/.config}/skills-agents/remote.conf` reutilizando el contrato de claves de `remote/lib.sh` (`REMOTE_REPOS` requerido; defaults de timeouts/límites) con soporte `--config <ruta>`; y ofrecer en `install.sh` una bandera `--with-remote` / oferta opcional en TUI con pre-check *fail-fast* no bloqueante de `gh` y `gh auth status` (degradando con aviso claro y `exit 0`, sin autoeditar configuraciones de agentes en silencio).
-- **Por qué se difirió**: `008-workflow-remoto` cerró operativamente en `008`–`010` y no debe mezclarse con la iniciativa `014-memoria-portable`.
-- **Disparador para retomar**: al desplegar `remote/poller.sh` en una segunda máquina o al detectar fricción recurrente creando `remote.conf` a mano.
-- **Enlaces**: `docs/sprints/008-workflow-remoto/pdr-workflow-remoto.md`; `remote/lib.sh`; `remote/poller.sh`.
+- **Resumen**: crear un bootstrap guiado (`zpoller config`) para generar y validar `${XDG_CONFIG_HOME:-$HOME/.config}/skills-agents/remote.conf` reutilizando el contrato de claves de `remote/lib.sh` (`REMOTE_REPOS` requerido; defaults de timeouts/límites) con soporte `--config <ruta>`; y ofrecer en `install.sh` una bandera `--with-remote` / oferta opcional post-TUI con pre-check *fail-fast* no bloqueante de `gh` y `gh auth status` (degradando con aviso claro y `exit 0`, sin autoeditar configuraciones de agentes en silencio).
+- **Por qué se difirió**: promovida a iniciativa formal `017-remote-ergonomia` junto con la fachada `zpoller` sobre `systemd --user` + `journald`.
+- **Disparador para retomar**: N/A (promovida a `Sprints 017`–`018`).
+- **Enlaces**: `docs/sprints/017-remote-ergonomia/pdr-remote-ergonomia.md`; `remote/lib.sh`; `remote/poller.sh`.
