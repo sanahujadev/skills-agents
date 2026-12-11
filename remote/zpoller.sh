@@ -12,6 +12,8 @@ source "${REPO_ROOT}/remote/lib.sh"
 DEFAULT_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/skills-agents/remote.conf"
 UNIT_SERVICE="skills-remote-poller.service"
 UNIT_TIMER="skills-remote-poller.timer"
+ALIAS_MARK_START="# >>> skills-agents zpoller >>>"
+ALIAS_MARK_END="# <<< skills-agents zpoller <<<"
 
 usage() {
   cat <<'EOF'
@@ -28,6 +30,7 @@ Subcommands:
   run         Run the poller once / start the service.
   log         Tail journalctl for the service.
   uninstall   Remove units (keeps remote.conf).
+  alias       Install/remove the interactive `zpoller` shell alias.
   -h, --help  Show this help and exit 0.
 
 config options:
@@ -60,6 +63,17 @@ log options:
   -n, --lines <N>          journalctl -n (positive integer)
 uninstall options:
   --dry-run                Preview removal; keeps remote.conf
+
+alias options:
+  --install                Add/update the `zpoller` function in the shell rc.
+  --uninstall              Remove the `zpoller` block from the shell rc.
+  --shell-rc <path>        Explicit rc file (default detected from $SHELL).
+  --dry-run                Preview without writing.
+
+alias blocks (coexist with the `zmem` block):
+  # >>> skills-agents zpoller >>>
+  zpoller() { '<abs-target>' "$@" ; }
+  # <<< skills-agents zpoller <<<
 
 Modes for `config`:
   * Any value flag above -> scriptable mode (no prompts).
@@ -1004,6 +1018,165 @@ cmd_uninstall() {
   exit 0
 }
 
+alias_default_rc() {
+  case "$(basename -- "${SHELL:-}")" in
+    zsh) printf '%s/.zshrc\n' "${ZDOTDIR:-$HOME}" ;;
+    bash) printf '%s/.bashrc\n' "$HOME" ;;
+    fish) printf '%s/fish/config.fish\n' "${XDG_CONFIG_HOME:-$HOME/.config}" ;;
+    *) return 1 ;;
+  esac
+}
+
+alias_kind_for() {
+  local rc="$1" base
+  base="$(basename -- "${SHELL:-}")"
+  if [[ "$(basename -- "$rc")" == "config.fish" || "$base" == "fish" ]]; then
+    printf 'fish\n'
+  else
+    printf 'posix\n'
+  fi
+}
+
+# Per-shell single-quote escaping: POSIX ('->'\'') and fish ('->\').
+alias_escape_value() {
+  local kind="$1" value="$2"
+  if [[ "$kind" == "fish" ]]; then
+    printf '%s' "${value//\'/\\\'}"
+  else
+    printf '%s' "${value//\'/\'\\\'\'}"
+  fi
+}
+
+alias_render_block() {
+  local kind="$1" target="$2" escaped
+  escaped="$(alias_escape_value "$kind" "$target")"
+  printf '%s\n' "$ALIAS_MARK_START"
+  if [[ "$kind" == "fish" ]]; then
+    printf "function zpoller; '%s' \$argv; end\n" "$escaped"
+  else
+    printf "zpoller() { '%s' \"\$@\" ; }\n" "$escaped"
+  fi
+  printf '%s\n' "$ALIAS_MARK_END"
+}
+
+alias_strip_block() {
+  local rc="$1"
+  awk -v s="$ALIAS_MARK_START" -v e="$ALIAS_MARK_END" '
+    $0 == s { skip = 1; next }
+    $0 == e { skip = 0; next }
+    skip != 1 { print }
+  ' "$rc"
+}
+
+# O2: follow an existing rc symlink so the link is preserved on mv.
+alias_resolve_rc() {
+  local rc="$1" resolved
+  if [[ -L "$rc" ]] && resolved="$(readlink -f -- "$rc" 2>/dev/null)"; then
+    printf '%s\n' "$resolved"
+    return 0
+  fi
+  printf '%s\n' "$rc"
+}
+
+cmd_alias() {
+  local do_install=0 do_uninstall=0 shell_rc="" dry_run=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --install)
+        do_install=1
+        shift
+        ;;
+      --uninstall)
+        do_uninstall=1
+        shift
+        ;;
+      --shell-rc)
+        [[ $# -ge 2 && -n "${2:-}" ]] || die_usage "--shell-rc requires a value"
+        shell_rc="$2"
+        shift 2
+        ;;
+      --shell-rc=*)
+        shell_rc="${1#--shell-rc=}"
+        [[ -n "$shell_rc" ]] || die_usage "--shell-rc requires a value"
+        shift
+        ;;
+      --dry-run)
+        dry_run=1
+        shift
+        ;;
+      *)
+        die_usage "unknown option or argument for alias: $1"
+        ;;
+    esac
+  done
+
+  if [[ "$do_install" -eq "$do_uninstall" ]]; then
+    die_usage "alias requires exactly one of --install or --uninstall"
+  fi
+
+  local rc kind target
+  target="${REPO_ROOT}/remote/zpoller.sh"
+  if [[ -n "$shell_rc" ]]; then
+    rc="$shell_rc"
+    kind="$(alias_kind_for "$rc")"
+  elif rc="$(alias_default_rc)"; then
+    kind="$(alias_kind_for "$rc")"
+  else
+    if [[ "$do_install" -eq 1 ]]; then
+      printf 'warning: unsupported shell %q; add this block to your shell rc manually:\n' "${SHELL:-}" >&2
+      alias_render_block "posix" "$target"
+    else
+      printf 'warning: unsupported shell %q; no zpoller alias to remove\n' "${SHELL:-}" >&2
+    fi
+    exit 0
+  fi
+  rc="$(alias_resolve_rc "$rc")"
+
+  if [[ "$dry_run" -eq 1 ]]; then
+    if [[ "$do_install" -eq 1 ]]; then
+      printf '[DRY-RUN] Would write the zpoller block to %s:\n' "$rc"
+      alias_render_block "$kind" "$target"
+    elif [[ -f "$rc" ]] && grep -Fq "$ALIAS_MARK_START" "$rc"; then
+      printf '[DRY-RUN] Would remove the zpoller block from %s\n' "$rc"
+    else
+      printf 'No zpoller block in %s (nothing to do)\n' "$rc"
+    fi
+    exit 0
+  fi
+
+  local mode tmp
+  mode="0644"
+  if [[ -f "$rc" ]]; then
+    mode="$(stat -c '%a' "$rc" 2>/dev/null || printf '0644')"
+  fi
+
+  if [[ "$do_uninstall" -eq 1 ]]; then
+    if [[ ! -f "$rc" ]] || ! grep -Fq "$ALIAS_MARK_START" "$rc"; then
+      printf 'No zpoller block in %s (nothing to do)\n' "$rc"
+      exit 0
+    fi
+    tmp="$(mktemp "${rc}.zpoller.XXXXXX")"
+    alias_strip_block "$rc" >"$tmp"
+    chmod "$mode" -- "$tmp"
+    mv -f -- "$tmp" "$rc"
+    printf 'Removed zpoller block from %s\n' "$rc"
+    exit 0
+  fi
+
+  mkdir -p "$(dirname -- "$rc")"
+  tmp="$(mktemp "${rc}.zpoller.XXXXXX")"
+  {
+    if [[ -f "$rc" ]]; then
+      alias_strip_block "$rc"
+    fi
+    alias_render_block "$kind" "$target"
+  } >"$tmp"
+  chmod "$mode" -- "$tmp"
+  mv -f -- "$tmp" "$rc"
+  printf 'Installed zpoller alias in %s\n' "$rc"
+  exit 0
+}
+
 main() {
   if [[ $# -eq 0 ]]; then
     usage >&2
@@ -1041,6 +1214,10 @@ main() {
     uninstall)
       shift
       cmd_uninstall "$@"
+      ;;
+    alias)
+      shift
+      cmd_alias "$@"
       ;;
     *)
       printf '[ERROR] unknown subcommand: %s\n' "$1" >&2

@@ -153,6 +153,47 @@ EOF
   printf '%s' "$dir/remote/zpoller.sh"
 }
 
+make_alias_path() {
+  local dir="$1" util
+  mkdir -p "$dir"
+  for util in bash dirname basename awk grep mktemp mv rm mkdir chmod stat readlink cat; do
+    ln -sf "$(command -v "$util")" "$dir/$util"
+  done
+}
+
+copy_zpoller_fixture() {
+  local dest="$1"
+  mkdir -p "$dest/remote"
+  cp -- "$ZPOLLER" "$dest/remote/zpoller.sh"
+  cp -- "$REPO_ROOT/remote/lib.sh" "$dest/remote/lib.sh"
+  chmod 0755 "$dest/remote/zpoller.sh"
+  printf '%s' "$dest/remote/zpoller.sh"
+}
+
+run_script_with_path() {
+  local script="$1" path_val="$2" shell_val="$3"
+  shift 3
+  RC=0
+  OUT=""
+  ERR=""
+  set +e
+  env -i HOME="$CASE_HOME" PATH="$path_val" SHELL="$shell_val" LC_ALL=C \
+    "$script" "$@" </dev/null >"$TMP/out" 2>"$TMP/err"
+  RC=$?
+  set -e
+  OUT="$(<"$TMP/out")"
+  ERR="$(<"$TMP/err")"
+}
+
+count_text() {
+  local file="$1" needle="$2"
+  if [[ -f "$file" ]]; then
+    grep -c -F -- "$needle" "$file" 2>/dev/null || true
+  else
+    printf '0'
+  fi
+}
+
 log_contents() {
   local f="$CASE_HOME/calls.log"
   if [[ -f "$f" ]]; then
@@ -716,7 +757,202 @@ test_uninstall_idempotent_and_dry_run() {
   assert_eq "$hash" "$(sha256sum "$cfg")" "config preserved on dry-run"
 }
 
+test_alias_install_bash_zsh_fish_idempotent() {
+  # GIVEN a zpoller fixture under a path with spaces and an rc with prior content + zmem block
+  # WHEN alias --install runs twice for bash, zsh and fish
+  # THEN one spaces-safe zpoller block exists per rc and coexists with zmem
+  # WHY the alias must be idempotent, spaces-safe and independent from zmem
+  local iso="$CASE_DIR/bin" fixture_dir="$CASE_DIR/repo with spaces" fixture bashrc zshrc fishrc content
+  make_alias_path "$iso"
+  fixture="$(copy_zpoller_fixture "$fixture_dir")"
+  bashrc="$CASE_HOME/.bashrc"
+  cat > "$bashrc" <<'EOF'
+# user line
+# >>> skills-agents zmem >>>
+zmem() { 'x' "$@"; }
+# <<< skills-agents zmem <<<
+# after line
+EOF
+  chmod 0640 "$bashrc"
+
+  run_script_with_path "$fixture" "$iso" "/bin/bash" alias --install
+  assert_eq "0" "$RC" "bash alias install"
+  content="$(cat "$bashrc")"
+  assert_contains "$content" "zpoller() { '$fixture' \"\$@\" ; }" "bash function"
+  assert_contains "$content" "# user line" "bash preserves before"
+  assert_contains "$content" "# >>> skills-agents zmem >>>" "bash keeps zmem"
+  assert_eq "1" "$(count_text "$bashrc" "# >>> skills-agents zpoller >>>")" "bash one block"
+  assert_file_mode "$bashrc" "640" "bash rc mode preserved"
+  run_script_with_path "$fixture" "$iso" "/bin/bash" alias --install
+  assert_eq "0" "$RC" "bash alias reinstall"
+  assert_eq "1" "$(count_text "$bashrc" "# >>> skills-agents zpoller >>>")" "bash still one block"
+
+  set +e
+  env -i HOME="$CASE_HOME" PATH="/usr/bin:/bin" bash -c 'source "$1"; zpoller --help' bash "$bashrc" >"$TMP/out" 2>"$TMP/err"
+  RC=$?
+  set -e
+  OUT="$(<"$TMP/out")"
+  assert_eq "0" "$RC" "sourced zpoller exits 0"
+  assert_contains "$OUT" "Usage: remote/zpoller.sh" "sourced help"
+
+  zshrc="$CASE_DIR/.zshrc"
+  printf '# zsh prior\n' > "$zshrc"
+  run_script_with_path "$fixture" "$iso" "/bin/zsh" alias --install --shell-rc "$zshrc"
+  assert_eq "0" "$RC" "zsh alias install"
+  content="$(cat "$zshrc")"
+  assert_contains "$content" "zpoller() { '$fixture' \"\$@\" ; }" "zsh function"
+  assert_contains "$content" "# zsh prior" "zsh preserves"
+  assert_eq "1" "$(count_text "$zshrc" "# >>> skills-agents zpoller >>>")" "zsh one block"
+
+  fishrc="$CASE_DIR/config.fish"
+  printf '# fish prior\n' > "$fishrc"
+  run_script_with_path "$fixture" "$iso" "/usr/bin/fish" alias --install --shell-rc "$fishrc"
+  assert_eq "0" "$RC" "fish alias install"
+  content="$(cat "$fishrc")"
+  assert_contains "$content" "function zpoller; '$fixture' \$argv; end" "fish function"
+  assert_contains "$content" "# fish prior" "fish preserves"
+  assert_eq "1" "$(count_text "$fishrc" "# >>> skills-agents zpoller >>>")" "fish one block"
+}
+
+test_alias_dry_run_no_write() {
+  # GIVEN a missing rc and an installed block
+  # WHEN --dry-run runs for install and uninstall
+  # THEN it previews without touching disk
+  # WHY dry-run must never mutate the user's rc
+  local iso="$CASE_DIR/bin" rc="$CASE_DIR/rc"
+  make_alias_path "$iso"
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/bash" alias --install --dry-run --shell-rc "$rc"
+  assert_eq "0" "$RC" "dry install rc"
+  assert_contains "$OUT" "# >>> skills-agents zpoller >>>" "dry install preview"
+  assert_absent "$rc" "dry install no rc"
+
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/bash" alias --install --shell-rc "$rc"
+  assert_eq "0" "$RC" "install rc"
+  assert_eq "1" "$(count_text "$rc" "# >>> skills-agents zpoller >>>")" "installed block"
+
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/bash" alias --uninstall --dry-run --shell-rc "$rc"
+  assert_eq "0" "$RC" "dry uninstall rc"
+  assert_contains "$OUT" "Would remove" "dry uninstall preview"
+  assert_eq "1" "$(count_text "$rc" "# >>> skills-agents zpoller >>>")" "dry uninstall keeps block"
+}
+
+test_alias_uninstall_idempotent_without_deps() {
+  # GIVEN an rc with zpoller + zmem blocks and sentinel config/units
+  # WHEN alias --uninstall runs twice with an isolated PATH
+  # THEN the zpoller block is removed, zmem/user content survive and nothing else changes
+  # WHY cleanup must work without gh/systemd and never touch remote.conf/units
+  local iso="$CASE_DIR/bin" rc="$CASE_DIR/rc" cfg="$CASE_DIR/remote.conf" unit="$CASE_DIR/unit" h1 h2
+  make_alias_path "$iso"
+  cat > "$rc" <<'EOF'
+user-before
+# >>> skills-agents zmem >>>
+zmem() { 'x' "$@"; }
+# <<< skills-agents zmem <<<
+# >>> skills-agents zpoller >>>
+zpoller() { '/old' "$@"; }
+# <<< skills-agents zpoller <<<
+user-after
+EOF
+  printf 'REMOTE_REPOS=acme/demo\n' > "$cfg"
+  printf 'unit\n' > "$unit"
+  h1="$(sha256sum "$cfg" "$unit")"
+
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/bash" alias --uninstall --shell-rc "$rc"
+  assert_eq "0" "$RC" "uninstall rc1"
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/bash" alias --uninstall --shell-rc "$rc"
+  assert_eq "0" "$RC" "uninstall rc2"
+  local content
+  content="$(cat "$rc")"
+  assert_contains "$content" "user-before" "keeps before"
+  assert_contains "$content" "user-after" "keeps after"
+  assert_contains "$content" "# >>> skills-agents zmem >>>" "keeps zmem"
+  assert_eq "0" "$(count_text "$rc" "# >>> skills-agents zpoller >>>")" "zpoller block removed"
+  h2="$(sha256sum "$cfg" "$unit")"
+  assert_eq "$h1" "$h2" "config/units untouched"
+}
+
+test_alias_unknown_shell_and_cli_errors() {
+  # GIVEN an unsupported $SHELL and invalid CLI shapes
+  # WHEN alias runs
+  # THEN unknown shell prints a snippet/no-op (exit 0) and bad flags exit 2
+  # WHY alias must degrade safely and fail closed on usage
+  local iso="$CASE_DIR/bin"
+  make_alias_path "$iso"
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/csh" alias --install
+  assert_eq "0" "$RC" "unknown shell install rc"
+  assert_contains "$OUT" "# >>> skills-agents zpoller >>>" "unknown shell snippet"
+  assert_absent "$CASE_HOME/.bashrc" "unknown shell creates no rc"
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/csh" alias --uninstall
+  assert_eq "0" "$RC" "unknown shell uninstall rc"
+
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/bash" alias
+  assert_eq "2" "$RC" "no flags"
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/bash" alias --install --uninstall
+  assert_eq "2" "$RC" "both flags"
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/bash" alias --shell-rc
+  assert_eq "2" "$RC" "missing shell-rc value"
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/bash" alias --unknown
+  assert_eq "2" "$RC" "unknown flag"
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/bash" alias --install extra
+  assert_eq "2" "$RC" "positional rejected"
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/bash" alias --help
+  assert_eq "0" "$RC" "alias --help wins"
+  assert_contains "$OUT" "alias" "help lists alias"
+}
+
+test_alias_fish_apostrophe_and_posix_escaping() {
+  # GIVEN a target path containing an apostrophe
+  # WHEN alias is installed for posix and fish
+  # THEN each shell uses its own quote escaping and posix remains sourceable
+  # WHY O1: single-quote escaping differs between POSIX shells and fish
+  local iso="$CASE_DIR/bin" dest="$CASE_DIR/repo'quote" fixture bashrc fishrc content
+  make_alias_path "$iso"
+  fixture="$(copy_zpoller_fixture "$dest")"
+  bashrc="$CASE_DIR/bashrc"
+  run_script_with_path "$fixture" "$iso" "/bin/bash" alias --install --shell-rc "$bashrc"
+  assert_eq "0" "$RC" "posix apostrophe install"
+  content="$(cat "$bashrc")"
+  assert_contains "$content" "repo'\\''quote" "posix escape"
+  set +e
+  env -i HOME="$CASE_HOME" PATH="/usr/bin:/bin" bash -c 'source "$1"; zpoller --help' bash "$bashrc" >"$TMP/out" 2>"$TMP/err"
+  RC=$?
+  set -e
+  OUT="$(<"$TMP/out")"
+  assert_eq "0" "$RC" "apostrophe posix source"
+  assert_contains "$OUT" "Usage: remote/zpoller.sh" "apostrophe source help"
+
+  fishrc="$CASE_DIR/config.fish"
+  run_script_with_path "$fixture" "$iso" "/usr/bin/fish" alias --install --shell-rc "$fishrc"
+  assert_eq "0" "$RC" "fish apostrophe install"
+  content="$(cat "$fishrc")"
+  assert_contains "$content" "repo\\'quote" "fish escape"
+  assert_not_contains "$content" "repo'\\''quote" "fish not posix-escaped"
+}
+
+test_alias_preserves_rc_symlink_and_mode() {
+  # GIVEN an rc that is a symlink to a 0640 file
+  # WHEN alias --install runs against the symlink
+  # THEN the symlink survives and the target keeps its mode
+  # WHY O2/O5: dotfile symlinks and permissions must not be lost
+  local iso="$CASE_DIR/bin" target="$CASE_DIR/realrc" link="$CASE_DIR/linkrc"
+  make_alias_path "$iso"
+  printf 'real-line\n' > "$target"
+  chmod 0640 "$target"
+  ln -sfn "$target" "$link"
+  run_script_with_path "$ZPOLLER" "$iso" "/bin/bash" alias --install --shell-rc "$link"
+  assert_eq "0" "$RC" "symlink install rc"
+  [[ -L "$link" ]] || return 1
+  assert_contains "$(cat "$target")" "# >>> skills-agents zpoller >>>" "symlink target updated"
+  assert_file_mode "$target" "640" "target mode preserved"
+}
+
 run_test test_help_and_unknown_subcommands
+run_test test_alias_install_bash_zsh_fish_idempotent
+run_test test_alias_dry_run_no_write
+run_test test_alias_uninstall_idempotent_without_deps
+run_test test_alias_unknown_shell_and_cli_errors
+run_test test_alias_fish_apostrophe_and_posix_escaping
+run_test test_alias_preserves_rc_symlink_and_mode
 run_test test_init_success_write_units_and_linger
 run_test test_init_config_path_with_spaces
 run_test test_init_every_and_prechecks
