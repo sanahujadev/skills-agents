@@ -126,6 +126,17 @@ systemd_escape_arg() {
   printf '%s' "$value"
 }
 
+# systemd_escape_specifiers escapes only % -> %% for unquoted path directives
+# like WorkingDirectory= (systemd.exec(5) takes the path literally without unquoting).
+systemd_escape_specifiers() {
+  local value="${1:-}"
+  if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+    return 1
+  fi
+  value="${value//%/%%}"
+  printf '%s' "$value"
+}
+
 # build_service_path captures PATH plus common user/system bin dirs, deduped.
 build_service_path() {
   local entry joined="" first=1
@@ -707,8 +718,12 @@ cmd_init() {
     fi
   fi
 
-  local esc_repo esc_config esc_path service_path
+  local esc_repo esc_workdir esc_config esc_path service_path
   if ! esc_repo="$(systemd_escape_arg "$REPO_ROOT")"; then
+    printf '[ERROR] repository path contains a newline.\n' >&2
+    exit 1
+  fi
+  if ! esc_workdir="$(systemd_escape_specifiers "$REPO_ROOT")"; then
     printf '[ERROR] repository path contains a newline.\n' >&2
     exit 1
   fi
@@ -732,7 +747,7 @@ cmd_init() {
     printf 'After=network-online.target\n\n'
     printf '[Service]\n'
     printf 'Type=oneshot\n'
-    printf 'WorkingDirectory="%s"\n' "$esc_repo"
+    printf 'WorkingDirectory=%s\n' "$esc_workdir"
     printf 'Environment="PATH=%s"\n' "$esc_path"
     printf 'ExecStart="%s/remote/poller.sh" --once --config "%s"\n' "$esc_repo" "$esc_config"
     printf 'StandardOutput=journal\n'

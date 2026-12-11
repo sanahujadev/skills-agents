@@ -522,6 +522,8 @@ test_init_success_write_units_and_linger() {
   assert_file_mode "$service" "644" "service mode"
   assert_file_mode "$timer" "644" "timer mode"
   assert_contains "$(cat "$timer")" "OnUnitActiveSec=10m" "timer interval"
+  assert_contains "$(cat "$service")" "WorkingDirectory=$REPO_ROOT" "service WorkingDirectory unquoted"
+  assert_not_contains "$(cat "$service")" 'WorkingDirectory="' "WorkingDirectory must not be double-quoted"
   assert_contains "$(cat "$service")" 'Environment="PATH=' "service PATH"
   assert_contains "$(cat "$service")" 'ExecStart="' "service ExecStart"
   assert_contains "$(cat "$service")" '--once --config "' "service config arg"
