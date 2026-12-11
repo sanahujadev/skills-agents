@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-018 |
 | **Título** | Integración *Opt-In* `--with-remote` en `install.sh` y Función Interactiva `zpoller` |
-| **Estado** | `en implementación — borrador incremental; MS1 registrado` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-12-11 |
 | **PDR de origen** | [`pdr-018-install-with-remote-y-zpoller-alias.md`](pdr-018-install-with-remote-y-zpoller-alias.md), aprobado tras revisión `v1` |
 | **Decisiones relacionadas** | [`../pdr-remote-ergonomia.md`](../pdr-remote-ergonomia.md) (`v2.1`, `aprobado limpio`); [`../017/adr-017-zpoller-tui-y-systemd-user.md`](../017/adr-017-zpoller-tui-y-systemd-user.md) (`remote/zpoller.sh`); [`../../014-memoria-portable/016/adr-016-instalacion-opt-in-mcp-y-zmem.md`](../../014-memoria-portable/016/adr-016-instalacion-opt-in-mcp-y-zmem.md) (simetría `--with-memory`/`zmem`), sin cambios |
@@ -44,6 +44,22 @@ Se mantiene la simetría probada en `ADR-016` delegando la edición del shell rc
 
 ---
 
+## 3.2 Registro incremental: Mini-Sprint 2
+
+### 3.2.1 Detalles técnicos y contratos implementados en MS2
+- `install.sh`: globals `WITH_REMOTE`/`WITH_ZPOLLER_ALIAS` (+`PROMPT_EOF`); flags `--with-remote`/`--with-zpoller-alias` (`--with-zpoller-alias` sin `--with-remote` → `exit 2`; rechazados en `status`/`doctor`/`uninstall`); `usage()` actualizado. Flujo por defecto zero-deps intacto.
+- `run_optional_remote_install` (`O1`/`O2`/`O3`/`I2`): invocada solo con `WITH_REMOTE==1` (final de `cmd_install` + exit de `--dry-run`); `zpoller_script` existe/ejecutable; **alias primero** (`alias --install`, +`--dry-run`) independiente de `gh`/systemd/remote.conf; `gh`/`gh auth` → `[WARN]`+`return 0`; `systemctl --user` informativo; `remote.conf` valida si existe, `[DRY-RUN]`/`[INFO]` si falta, **una sola** pregunta `zpoller config` en TTY; siempre `return 0`.
+- Prompt post-TUI en `main()`: orden **memoria→remoto** con condiciones independientes; `ask_yes` marca `PROMPT_EOF` y devuelve `N` sin volver a leer tras EOF (evita el segundo `read` bloqueante en PTY); aceptar `WITH_REMOTE=1` + pregunta alias + `run_optional_remote_install`.
+- `cleanup_zpoller_alias` (scope propio de `zpoller_script`) en los 3 call sites de `cmd_uninstall` (antes del early-return, `--dry-run`, final), `alias --uninstall` (+`--dry-run`), idempotente/no bloqueante; **no** borra `remote.conf` ni units `systemd --user`.
+- `README.md` aditivo: flags, sección Remote Runner y nota de que `zpoller` apunta a la ruta del clon.
+
+### 3.2.2 Cobertura revisada en código
+- Evidencia determinista (2026-12-11, MS2-018): `bash -n` OK; `./tests/test_install.sh` **50/50** (44+6); `test_zpoller.sh` 26/26; `test_remote_poller` 840/840; `test_validate` 43/43; `test_triad` 40/40; `test_install_memory` 83/83; `go test ./...` 9/9 + `go vet` OK.
+- Tests `MOCK_BIN`: flag dependency `exit 2`; degradación sin `gh` (`exit 0` + alias instalado + `[WARN]`); `--with-remote` sin alias + `--dry-run`; camino `gh`+`systemctl` (bootstrap único, valida existente); `uninstall` limpia `zpoller` preservando `remote.conf`/units; prompt PTY memoria→remoto EOF-safe.
+- `MS2` es el último mini-sprint de `Sprint 018` y cierra `017-remote-ergonomia`: `§7` completo al cerrar; `ADR-018` sellado `implementado`.
+
+---
+
 ## 4. Motivo y alternativas descartadas
 
 - **Duplicar la lógica de bloques delimitados de shell rc dentro de `install.sh`:** descartada en favor de `remote/zpoller.sh alias`, manteniendo `install.sh` liviano y simétrico a `ADR-016`.
@@ -68,17 +84,17 @@ Se mantiene la simetría probada en `ADR-016` delegando la edición del shell rc
 |---|---|
 | `remote/zpoller.sh` | Modificado (`MS1` registrado) — subcomando `alias --install/--uninstall` |
 | `tests/test_zpoller.sh` | Modificado (`MS1` registrado) — tests de `alias` (`bash`/`zsh`/`fish`, espacios, `--dry-run`, idempotencia) |
-| `install.sh` | Pendiente (`MS2`) — `--with-remote`, `--with-zpoller-alias`, prompt post-TUI y `cleanup_zpoller_alias` |
-| `tests/test_install.sh` | Pendiente (`MS2`) — tests con `MOCK_BIN` (`gh`/`systemctl`), degradación y `uninstall` |
-| `README.md` | Pendiente (`MS2`) — documentación de `--with-remote`, `--with-zpoller-alias` y `zpoller` |
+| `install.sh` | Modificado (`MS2` registrado) — `--with-remote`, `--with-zpoller-alias`, prompt post-TUI y `cleanup_zpoller_alias` |
+| `tests/test_install.sh` | Modificado (`MS2` registrado) — tests con `MOCK_BIN` (`gh`/`systemctl`), degradación y `uninstall` |
+| `README.md` | Modificado (`MS2` registrado) — documentación de `--with-remote`, `--with-zpoller-alias` y `zpoller` |
 
 ---
 
 ## 7. Criterio de implementación completa
 
 - [x] `MS1`: `remote/zpoller.sh alias` y tests en `tests/test_zpoller.sh` verificados en verde — registrado en `## 3.1`.
-- [ ] `MS2`: `install.sh` *opt-in*, `tests/test_install.sh` y `README.md` verificados en verde sin regresiones sobre el flujo por defecto zero-deps.
-- [x] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`, `test_remote_poller.sh`, `test_zpoller.sh`, `memory/scripts/test_install_memory.sh`, `cd memory && go test ./... && go vet ./...`) al 100% en verde (`MS1`; `test_install.sh` 44/44 vía overlay de `script`).
+- [x] `MS2`: `install.sh` *opt-in*, `tests/test_install.sh` y `README.md` verificados en verde sin regresiones sobre el flujo por defecto zero-deps — registrado en `## 3.2`.
+- [x] Todas las suites del repositorio (`validate_skills.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `test_install.sh`, `test_remote_poller.sh`, `test_zpoller.sh`, `memory/scripts/test_install_memory.sh`, `cd memory && go test ./... && go vet ./...`) al 100% en verde (`MS1`+`MS2`; `test_install.sh` 50/50 vía overlay de `script`).
 
 ---
 
@@ -87,13 +103,13 @@ Se mantiene la simetría probada en `ADR-016` delegando la edición del shell rc
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
 | MS1 | Subcomando `alias` (`--install`/`--uninstall`/`--shell-rc`/`--dry-run`) en `remote/zpoller.sh` + `tests/test_zpoller.sh` | Código revisado; registrado en ADR (`MS1`) |
-| MS2 | `install.sh` (`--with-remote`, `--with-zpoller-alias`, prompt post-TUI, `cleanup_zpoller_alias`) + `tests/test_install.sh` + `README.md` | Pendiente de implementación y registro |
+| MS2 | `install.sh` (`--with-remote`, `--with-zpoller-alias`, prompt post-TUI, `cleanup_zpoller_alias`) + `tests/test_install.sh` + `README.md` | Código revisado; registrado en ADR (`MS2`) |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-`MS1` entrega la función interactiva `zpoller` gestionada desde `remote/zpoller.sh`: `alias --install/--uninstall` con bloque delimitado propio (coexiste con `zmem`), target absoluto `<REPO_ROOT>/remote/zpoller.sh`, función spaces-safe por shell (POSIX/fish), idempotencia atómica, symlink/modo del rc preservados, sin `gh`/`systemd` y sin tocar `remote.conf`/units. MS2 (integración `install.sh`/TUI/README) queda pendiente.
+`MS2` completa la integración *opt-in* en `install.sh`: `--with-remote`/`--with-zpoller-alias` (sub-flag requiere `--with-remote`), `run_optional_remote_install` (call sites solo con `WITH_REMOTE`, alias primero independiente de `gh`, pre-checks `gh`/`systemctl` no bloqueantes `exit 0`, validación/oferta única de `remote.conf`), prompt post-TUI memoria→remoto EOF-safe, y `cleanup_zpoller_alias` en `uninstall` preservando `remote.conf`/units. Cierra `Sprint 018` y `017-remote-ergonomia` manteniendo el flujo por defecto 100% zero-deps.
 
 ---
 
@@ -108,3 +124,4 @@ Se mantiene la simetría probada en `ADR-016` delegando la edición del shell rc
 
 - **2026-12-11 — `Arquitecto`**: inicialización de `ADR-018` tras sellar `PDR-018` `v1` (`aprobado`, `O1`–`O4` integrados); estado `en implementación`.
 - **2026-12-11 — `Revisor Técnico`**: registro de `MS1` tras `APROBADO para merge` en `git diff --cached` (`remote/zpoller.sh`, `tests/test_zpoller.sh`); anexado `## 3.1`, actualizados `Estado` (`en implementación — borrador incremental; MS1 registrado`), `§6–9` e `Historial`. Evidencia: `bash -n` OK, `test_zpoller.sh` 26/26, `test_remote_poller` 840/840, suites repo verdes. `O1`–`O5` integrados (escape por shell, symlink rc, `case alias`, shell desconocido, permisos). `MS2` pendiente; sin sellar `implementado`.
+- **2026-12-11 — `Revisor Técnico`**: registro de `MS2` tras `APROBADO para merge` en `git diff --cached` (`install.sh`, `tests/test_install.sh`, `README.md`); anexado `## 3.2`, `§6–9` e `Historial` actualizados y `Estado` sellado `implementado` (último mini-sprint de `Sprint 018`, cierre de `017-remote-ergonomia`, `§7` completo). Evidencia: `bash -n` OK, `test_install.sh` 50/50 (44+6), `test_zpoller` 26/26, suites repo verdes. `O1`–`O3`/`M1`–`M5` integrados (call sites, alias-first, `PROMPT_EOF`, cleanup preservando `remote.conf`/units).

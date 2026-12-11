@@ -70,6 +70,32 @@ run_installer_in_env_shell() {
   env -i HOME="$home_val" PATH="$path_val" SHELL="$shell_val" LC_ALL=C "$script_path" "$@"
 }
 
+run_installer_in_env_remote() {
+  local script_path="$1"
+  local home_val="$2"
+  local path_val="$3"
+  local shell_val="$4"
+  local xdg_val="$5"
+  shift 5
+  env -i HOME="$home_val" PATH="$path_val" SHELL="$shell_val" XDG_CONFIG_HOME="$xdg_val" LC_ALL=C "$script_path" "$@"
+}
+
+install_remote_mocks() {
+  local dir="$1"
+  mkdir -p "$dir"
+  cat > "$dir/gh" <<'EOF'
+#!/bin/bash
+printf 'gh %s\n' "$*" >> "${HOME:-/tmp}/remote-calls.log"
+exit 0
+EOF
+  cat > "$dir/systemctl" <<'EOF'
+#!/bin/bash
+printf 'systemctl %s\n' "$*" >> "${HOME:-/tmp}/remote-calls.log"
+exit 0
+EOF
+  chmod 0755 "$dir/gh" "$dir/systemctl"
+}
+
 make_isolated_path() {
   local dir="$1" util src
   mkdir -p "$dir"
@@ -1294,7 +1320,148 @@ test_tui_prompt_optional_memory_degrades_without_go() {
   grep -Fq "Optional skills-memory installation failed/skipped" <<< "$out" || return 1
 }
 
+test_with_remote_flag_requires_with_remote() {
+  # GIVEN --with-zpoller-alias without --with-remote
+  # WHEN install/status run
+  # THEN it exits 2 (flag dependency) and writes nothing
+  # WHY the zpoller alias must not be silently enabled without the remote flow
+  local out="$TMP_BASE/wr_out" err="$TMP_BASE/wr_err" rc=0
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" --all --with-zpoller-alias >"$out" 2>"$err" || rc=$?
+  assert_eq "2" "$rc" "with-zpoller-alias requires with-remote"
+  grep -Fq -- "--with-zpoller-alias requires --with-remote" "$err" || return 1
+  [[ ! -e "$CASE_HOME/.agents" ]] || return 1
+  rc=0
+  run_installer_in_env "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" status --with-remote >"$out" 2>"$err" || rc=$?
+  assert_eq "2" "$rc" "status rejects remote flags"
+}
+
+test_with_remote_alias_degrades_without_gh() {
+  # GIVEN --with-remote --with-zpoller-alias and an isolated PATH without gh/systemd
+  # WHEN install runs
+  # THEN skills install, the zpoller alias IS installed and gh absence is only a warning (exit 0)
+  # WHY O2: the alias must not depend on gh; the workflow degrades
+  local iso="$TMP_BASE/iso-remote-nogh" out="$TMP_BASE/rn_out" err="$TMP_BASE/rn_err" rc=0
+  make_isolated_path "$iso"
+  run_installer_in_env_shell "$INSTALLER" "$CASE_HOME" "$iso" "/bin/bash" --all --with-remote --with-zpoller-alias >"$out" 2>"$err" || rc=$?
+  assert_eq "0" "$rc" "remote without gh degrades to 0"
+  [[ -d "$CASE_HOME/.agents/skills/arquitecto-sprint" ]] || return 1
+  grep -Fq "# >>> skills-agents zpoller >>>" "$CASE_HOME/.bashrc" || return 1
+  grep -Fq "zpoller() {" "$CASE_HOME/.bashrc" || return 1
+  grep -Fq "remote/zpoller.sh" "$CASE_HOME/.bashrc" || return 1
+  grep -Fq "'gh' CLI not found" "$err" || return 1
+}
+
+test_with_remote_without_alias_and_dry_run() {
+  # GIVEN --with-remote without the alias flag, then --dry-run with the alias
+  # WHEN install runs
+  # THEN no alias is written, and dry-run previews remote.conf without touching the rc
+  # WHY M4: --with-remote is useful without the shell function; dry-run stays read-only
+  local iso="$TMP_BASE/iso-remote-noalias" out="$TMP_BASE/rna_out" err="$TMP_BASE/rna_err" rc=0
+  make_isolated_path "$iso"
+  run_installer_in_env_shell "$INSTALLER" "$CASE_HOME" "$iso" "/bin/bash" --all --with-remote >"$out" 2>"$err" || rc=$?
+  assert_eq "0" "$rc" "with-remote no alias rc"
+  [[ ! -e "$CASE_HOME/.bashrc" ]] || return 1
+  grep -Fq "'gh' CLI not found" "$err" || return 1
+
+  install_remote_mocks "$MOCK_BIN"
+  local xdg="$CASE_HOME/.config"
+  rc=0
+  run_installer_in_env_remote "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "/bin/bash" "$xdg" \
+    --all --dry-run --with-remote --with-zpoller-alias >"$out" 2>"$err" < /dev/null || rc=$?
+  assert_eq "0" "$rc" "remote dry-run rc"
+  [[ ! -e "$CASE_HOME/.bashrc" ]] || return 1
+  [[ ! -f "$xdg/skills-agents/remote.conf" ]] || return 1
+  grep -Fq "[DRY-RUN] remote.conf not found" "$out" || return 1
+}
+
+test_with_remote_full_with_mocks() {
+  # GIVEN gh+systemctl mocks and no remote.conf, then a valid remote.conf
+  # WHEN install --with-remote --with-zpoller-alias runs non-interactively
+  # THEN it installs the alias, instructs zpoller config and validates the existing config
+  # WHY O3: bootstrap is a single guided step, never invented config
+  install_remote_mocks "$MOCK_BIN"
+  local xdg="$CASE_HOME/.config" out="$TMP_BASE/rf_out" err="$TMP_BASE/rf_err" rc=0
+  run_installer_in_env_remote "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "/bin/bash" "$xdg" \
+    --all --with-remote --with-zpoller-alias >"$out" 2>"$err" < /dev/null || rc=$?
+  assert_eq "0" "$rc" "remote full rc"
+  grep -Fq "# >>> skills-agents zpoller >>>" "$CASE_HOME/.bashrc" || return 1
+  grep -Fq "[INFO] remote.conf not found" "$out" || return 1
+  [[ ! -f "$xdg/skills-agents/remote.conf" ]] || return 1
+  grep -Fq "gh auth status" "$CASE_HOME/remote-calls.log" || return 1
+
+  mkdir -p "$xdg/skills-agents"
+  printf 'REMOTE_REPOS=acme/demo\n' > "$xdg/skills-agents/remote.conf"
+  rc=0
+  run_installer_in_env_remote "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "/bin/bash" "$xdg" \
+    --all --with-remote --with-zpoller-alias >"$out" 2>"$err" < /dev/null || rc=$?
+  assert_eq "0" "$rc" "remote full with existing config rc"
+  ! grep -Fq "failed validation" "$err" || return 1
+}
+
+test_uninstall_cleans_zpoller_preserving_remote_state() {
+  # GIVEN a zpoller block plus remote.conf and a timer unit
+  # WHEN uninstall runs (and then a dry-run)
+  # THEN the alias block is removed while remote.conf/units stay intact
+  # WHY I3: cleanup must be additive-safe and never delete remote state
+  local xdg cfg timer
+  xdg="$CASE_HOME/.config"
+  cfg="$xdg/skills-agents/remote.conf"
+  timer="$xdg/systemd/user/skills-remote-poller.timer"
+  mkdir -p "$(dirname -- "$cfg")" "$(dirname -- "$timer")"
+  printf 'REMOTE_REPOS=acme/demo\n' > "$cfg"
+  printf 'unit\n' > "$timer"
+  cat > "$CASE_HOME/.bashrc" <<'EOF'
+user-line
+# >>> skills-agents zpoller >>>
+zpoller() { '/old' "$@" ; }
+# <<< skills-agents zpoller <<<
+after-line
+EOF
+  local h1 h2 out="$TMP_BASE/ru_out" err="$TMP_BASE/ru_err" rc=0
+  h1="$(sha256sum "$cfg" "$timer")"
+  run_installer_in_env_remote "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "/bin/bash" "$xdg" uninstall >"$out" 2>"$err" </dev/null || rc=$?
+  assert_eq "0" "$rc" "uninstall zpoller rc"
+  local content
+  content="$(cat "$CASE_HOME/.bashrc")"
+  [[ "$content" == *"user-line"* ]] || return 1
+  [[ "$content" == *"after-line"* ]] || return 1
+  [[ "$content" != *"skills-agents zpoller"* ]] || return 1
+  h2="$(sha256sum "$cfg" "$timer")"
+  assert_eq "$h1" "$h2" "remote.conf/units preserved"
+
+  cat >> "$CASE_HOME/.bashrc" <<'EOF'
+# >>> skills-agents zpoller >>>
+zpoller() { '/old' "$@" ; }
+# <<< skills-agents zpoller <<<
+EOF
+  rc=0
+  run_installer_in_env_remote "$INSTALLER" "$CASE_HOME" "$MOCK_BIN:/usr/bin:/bin" "/bin/bash" "$xdg" uninstall --dry-run >"$out" 2>"$err" </dev/null || rc=$?
+  assert_eq "0" "$rc" "uninstall dry-run rc"
+  grep -Fq "# >>> skills-agents zpoller >>>" "$CASE_HOME/.bashrc" || return 1
+}
+
+test_tui_remote_prompt_after_memory() {
+  # GIVEN a PTY install answering yes to memory then yes to the remote prompt
+  # WHEN prompts run after the TUI (no go, no gh available)
+  # THEN memory degrades, the remote prompt appears, and gh absence warns (exit 0)
+  # WHY O1/O3: prompt order is memory → remote and both are EOF/set-e safe
+  mkdir -p "$CASE_HOME/.gemini/antigravity"
+  local iso="$TMP_BASE/iso-remote-tui" out rc=0
+  make_isolated_path "$iso"
+  out="$(run_in_pty "$INSTALLER" "$CASE_HOME" "$iso" "xterm-256color" '\ny\nn\nn\ny\nn\n')" || rc=$?
+  assert_eq "0" "$rc" "TUI remote prompt degrades to 0"
+  grep -Fq "Install optional skills-memory binary" <<< "$out" || return 1
+  grep -Fq "Configure optional remote workflow" <<< "$out" || return 1
+  grep -Fq "'gh' CLI not found" <<< "$out" || return 1
+}
+
 run_test test_optional_memory_flags_require_with_memory_and_no_prompt
+run_test test_with_remote_flag_requires_with_remote
+run_test test_with_remote_alias_degrades_without_gh
+run_test test_with_remote_without_alias_and_dry_run
+run_test test_with_remote_full_with_mocks
+run_test test_uninstall_cleans_zpoller_preserving_remote_state
+run_test test_tui_remote_prompt_after_memory
 run_test test_optional_memory_degrades_without_go
 run_test test_optional_memory_success_with_go_mock
 run_test test_optional_memory_dry_run_without_binary

@@ -72,7 +72,7 @@ in.
 ### CLI Subcommands, Options & Exit Codes
 
 - **Subcommands**: `install` (default), `status` (read-only diagnostics), `doctor` (alias for `status`), `uninstall` (zero-trace removal of managed entries).
-- **Options**: `--all`, `--tools <csv>`, `--custom-dir <dir>` (repeatable), `--dev-link`, `--force`, `--dry-run`, `--yes` (`-y`), `--help` (`-h`), and the opt-in memory flags `--with-memory`, `--configure-mcp` (requires `--with-memory`), `--with-zmem-alias` (requires `--with-memory`).
+- **Options**: `--all`, `--tools <csv>`, `--custom-dir <dir>` (repeatable), `--dev-link`, `--force`, `--dry-run`, `--yes` (`-y`), `--help` (`-h`), the opt-in memory flags `--with-memory`, `--configure-mcp` (requires `--with-memory`), `--with-zmem-alias` (requires `--with-memory`), and the opt-in remote flags `--with-remote`, `--with-zpoller-alias` (requires `--with-remote`).
 - **Exit codes**: `0` success / healthy status / clean uninstall; `1` runtime, environment, corrupt-manifest, or degraded/not-installed status; `2` invalid CLI usage or boundary violation; `130` cancelled in TUI or interrupted by signal.
 
 ### Supported Tools Matrix (`10` slugs)
@@ -134,6 +134,14 @@ Configuration highlights: set `ENGINEER_CMD` (empty means no `run:ingeniero`, pr
 - `uninstall [--dry-run]` — removes units idempotently and preserves `remote.conf`.
 
 `ZPOLLER_SYSTEMD_DIR` overrides the unit directory (used by the isolated tests, which never touch the host `systemd`).
+
+Opt-in from the installer: `./install.sh --all --with-remote --with-zpoller-alias`
+installs the skills, adds the interactive `zpoller` function to your shell rc, and
+(when `gh` is authenticated) validates an existing `remote.conf` or offers a single
+guided bootstrap. Without `gh` it degrades non-blocking (`exit 0`) and still installs
+the alias. `./install.sh uninstall` removes the `zpoller` block while preserving
+`remote.conf` and the `systemd --user` units. The function points at the absolute
+path of this clone, so re-run `remote/zpoller.sh alias --install` if you move it.
 
 ## Validation
 

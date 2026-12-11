@@ -14,6 +14,9 @@ OPT_TUI=0
 WITH_MEMORY=0
 CONFIGURE_MCP=0
 WITH_ZMEM_ALIAS=0
+WITH_REMOTE=0
+WITH_ZPOLLER_ALIAS=0
+PROMPT_EOF=0
 TUI_ACTIVE=0
 TUI_SAVED_STTY=""
 TUI_PRELOADED=0
@@ -162,6 +165,8 @@ Options:
   --with-memory      Also build/install the optional skills-memory binary (needs Go >= 1.24.0)
   --configure-mcp    Merge skills-memory MCP entries into OpenCode/Antigravity (requires --with-memory)
   --with-zmem-alias  Add the interactive zmem alias to your shell rc (requires --with-memory)
+  --with-remote      Also enable the optional remote workflow (zpoller; needs gh)
+  --with-zpoller-alias Add the interactive zpoller function to your shell rc (requires --with-remote)
   -h, --help         Show this help message and exit 0
 
 Supported tools:
@@ -316,6 +321,14 @@ parse_cli_args() {
         WITH_ZMEM_ALIAS=1
         shift
         ;;
+      --with-remote)
+        WITH_REMOTE=1
+        shift
+        ;;
+      --with-zpoller-alias)
+        WITH_ZPOLLER_ALIAS=1
+        shift
+        ;;
       --dry-run)
         OPT_DRY_RUN=1
         shift
@@ -337,6 +350,10 @@ parse_cli_args() {
   fi
   if [[ "$WITH_ZMEM_ALIAS" -eq 1 && "$WITH_MEMORY" -eq 0 ]]; then
     printf '[ERROR] --with-zmem-alias requires --with-memory\n' >&2
+    exit 2
+  fi
+  if [[ "$WITH_ZPOLLER_ALIAS" -eq 1 && "$WITH_REMOTE" -eq 0 ]]; then
+    printf '[ERROR] --with-zpoller-alias requires --with-remote\n' >&2
     exit 2
   fi
 
@@ -805,8 +822,12 @@ in_array() {
 
 ask_yes() {
   local prompt="$1" ans=""
+  if [[ "${PROMPT_EOF:-0}" -eq 1 ]]; then
+    return 1
+  fi
   printf '%s' "$prompt"
   if ! IFS= read -r ans; then
+    PROMPT_EOF=1
     ans=""
   fi
   case "$ans" in
@@ -888,6 +909,89 @@ cleanup_zmem_alias() {
   fi
   if ! "$mem_script" "${args[@]}"; then
     printf '[WARN] Could not clean up zmem alias (non-fatal).\n' >&2
+  fi
+  return 0
+}
+
+run_optional_remote_install() {
+  [[ "$WITH_REMOTE" -eq 1 ]] || return 0
+  local zpoller_script="${REPO_ROOT}/remote/zpoller.sh"
+  if [[ ! -x "$zpoller_script" ]]; then
+    printf '[WARN] Optional remote workflow skipped: missing executable %s\n' "$zpoller_script" >&2
+    return 0
+  fi
+
+  # O2: install the alias first, independent of gh/systemd/remote.conf.
+  if [[ "$WITH_ZPOLLER_ALIAS" -eq 1 ]]; then
+    local -a alias_args=(alias --install)
+    if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+      alias_args+=(--dry-run)
+    fi
+    local alias_rc=0
+    "$zpoller_script" "${alias_args[@]}" || alias_rc=$?
+    if [[ "$alias_rc" -ne 0 ]]; then
+      printf '[WARN] Could not install the zpoller shell function (non-fatal).\n' >&2
+    fi
+  fi
+
+  if ! command -v gh >/dev/null 2>&1; then
+    printf "[WARN] Optional remote workflow: 'gh' CLI not found in PATH; the zpoller alias (if requested) is installed, but runs need 'gh auth login'.\n" >&2
+    return 0
+  fi
+  if ! gh auth status >/dev/null 2>&1; then
+    printf "[WARN] Optional remote workflow: 'gh' is not authenticated; the zpoller alias (if requested) is installed, but runs need 'gh auth login'.\n" >&2
+    return 0
+  fi
+
+  if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user show-environment >/dev/null 2>&1; then
+    printf "[WARN] systemd --user is not available; zpoller config and 'zpoller run --dry-run' work, but periodic timers require systemd --user.\n" >&2
+  fi
+
+  local remote_conf="${XDG_CONFIG_HOME:-$HOME/.config}/skills-agents/remote.conf"
+  if [[ -f "$remote_conf" ]]; then
+    local validate_rc=0
+    "$zpoller_script" config --validate --config "$remote_conf" || validate_rc=$?
+    if [[ "$validate_rc" -ne 0 ]]; then
+      printf "[WARN] Existing remote.conf failed validation; run '%s config' to review.\n" "$zpoller_script" >&2
+    fi
+  elif [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] remote.conf not found; run: "%s" config\n' "$zpoller_script"
+  elif [[ "$OPT_YES" -eq 0 && -t 0 && -t 1 ]]; then
+    if ask_yes "remote.conf not found. Run guided 'zpoller config' now? [y/N]: "; then
+      local cfg_rc=0
+      "$zpoller_script" config || cfg_rc=$?
+      if [[ "$cfg_rc" -ne 0 ]]; then
+        printf '[WARN] zpoller config failed or was cancelled (non-fatal).\n' >&2
+      fi
+    fi
+  else
+    printf "[INFO] remote.conf not found. Run 'zpoller config' (or '%s config') to configure repositories.\n" "$zpoller_script"
+  fi
+  return 0
+}
+
+run_optional_remote_prompt() {
+  if ! ask_yes "Configure optional remote workflow (zpoller; needs gh for runs)? [y/N]: "; then
+    return 0
+  fi
+  WITH_REMOTE=1
+  if ask_yes "Add interactive shell function 'zpoller' to your shell rc? [y/N]: "; then
+    WITH_ZPOLLER_ALIAS=1
+  fi
+  run_optional_remote_install
+}
+
+cleanup_zpoller_alias() {
+  local zpoller_script="${REPO_ROOT}/remote/zpoller.sh"
+  if [[ ! -x "$zpoller_script" ]]; then
+    return 0
+  fi
+  local -a args=(alias --uninstall)
+  if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
+    args+=(--dry-run)
+  fi
+  if ! "$zpoller_script" "${args[@]}"; then
+    printf '[WARN] Could not clean up zpoller alias (non-fatal).\n' >&2
   fi
   return 0
 }
@@ -1159,6 +1263,7 @@ cmd_install() {
   # 6. Dry-run exit, gentle-ai hook, and manifest write
   if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
     run_optional_memory_install
+    run_optional_remote_install
     exit 0
   fi
 
@@ -1208,6 +1313,7 @@ cmd_install() {
   write_manifest "$desired_mode"
 
   run_optional_memory_install
+  run_optional_remote_install
 }
 
 cmd_status() {
@@ -1547,6 +1653,7 @@ cmd_uninstall() {
   if [[ "${#UNINSTALL_LINKS[@]}" -eq 0 && "${#UNINSTALL_HUB_SKILLS[@]}" -eq 0 && ! -e "$MANIFEST_PATH" && ! -L "$MANIFEST_PATH" && "${#orphan_temps[@]}" -eq 0 ]]; then
     printf '[INFO] Nothing to uninstall (already clean).\n'
     cleanup_zmem_alias
+    cleanup_zpoller_alias
     return 0
   fi
 
@@ -1615,6 +1722,7 @@ cmd_uninstall() {
 
   if [[ "$OPT_DRY_RUN" -eq 1 ]]; then
     cleanup_zmem_alias
+    cleanup_zpoller_alias
     return 0
   fi
 
@@ -1662,6 +1770,7 @@ cmd_uninstall() {
   fi
 
   cleanup_zmem_alias
+  cleanup_zpoller_alias
 }
 
 read_tui_key() {
@@ -2038,6 +2147,9 @@ main() {
       cmd_install
       if [[ "$OPT_TUI" -eq 1 && "$OPT_DRY_RUN" -eq 0 && "$OPT_YES" -eq 0 && "$WITH_MEMORY" -eq 0 ]]; then
         run_optional_memory_prompt
+      fi
+      if [[ "$OPT_TUI" -eq 1 && "$OPT_DRY_RUN" -eq 0 && "$OPT_YES" -eq 0 && "$WITH_REMOTE" -eq 0 ]]; then
+        run_optional_remote_prompt
       fi
       ;;
     status|doctor)
