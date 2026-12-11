@@ -103,7 +103,7 @@ Additional symlink targets outside the catalog can be added with `--custom-dir <
 
 - `install.sh` — Dependency-free Bash `5+` installer, TUI, status diagnostics, and uninstaller.
 - `skills/` — Self-contained skill packages (`SKILL.md`, `assets/`, and `references/`).
-- `remote/` — GitHub-first remote runner for the triad: `lib.sh` (pure contract library) and `poller.sh` (one-shot engine).
+- `remote/` — GitHub-first remote runner for the triad: `lib.sh` (pure contract library), `poller.sh` (one-shot engine) and `zpoller.sh` (systemd --user + journald facade).
 - `memory/` — Opt-in Go `skills-memory` (MCP server, read-only dashboard, portable JSON, install DX) with its own tests.
 - `docs/sprints/` — Sprint PDRs and incremental ADRs documenting repository evolution.
 - `tests/` — Automated validation scripts and isolated sociable test suites.
@@ -121,6 +121,20 @@ Multi-repo is opt-in via `REMOTE_REPOS`, a comma-separated list of `owner/repo` 
 
 Configuration highlights: set `ENGINEER_CMD` (empty means no `run:ingeniero`, preserving reviewer-only setups), and keep `MAX_ENGINEER_RUNS` in `1..2` for a trusted-budget circuit breaker. `--dry-run` reports planned work without cloning, pushing, or mutating GitHub.
 
+### `remote/zpoller.sh` (systemd --user + journald)
+
+`remote/zpoller.sh` is an opt-in ergonomic facade over the poller and `systemd --user`:
+
+- `config` — guided (TTY) or scriptable `remote.conf` assistant, validated with `remote/lib.sh`; preserves advanced keys, supports `--validate`/`--dry-run`, and writes atomically (`0600`) with `.bak.<ts>.<4hex>` backups.
+- `init [--every <30s..24h>]` — writes `skills-remote-poller.{service,timer}` with safe quoting for paths with spaces, explicit `PATH` and journald logging, then enables the timer; `--dry-run` previews.
+- `status` — read-only timer + `remote.conf` summary; exits `0` even before `init`.
+- `pause` / `resume` — stop / start the timer.
+- `run [--dry-run]` — start the service (journald) or run the poller directly.
+- `log [-f] [--error] [--since <win>] [-n <N>]` — `journalctl`; `--error` keeps `state:blocked` lines.
+- `uninstall [--dry-run]` — removes units idempotently and preserves `remote.conf`.
+
+`ZPOLLER_SYSTEMD_DIR` overrides the unit directory (used by the isolated tests, which never touch the host `systemd`).
+
 ## Validation
 
 ```bash
@@ -129,6 +143,7 @@ Configuration highlights: set `ENGINEER_CMD` (empty means no `run:ingeniero`, pr
 ./tests/test_validate_skills.sh
 ./tests/test_triad_skills.sh
 ./tests/test_install.sh
+./tests/test_zpoller.sh
 ./memory/scripts/test_install_memory.sh
 (cd memory && go test ./... && go vet ./...)
 ```

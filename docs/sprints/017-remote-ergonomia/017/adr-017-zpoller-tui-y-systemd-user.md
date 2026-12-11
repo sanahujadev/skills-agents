@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-017 |
 | **Título** | Asistente de `remote.conf` y Fachada `zpoller` (`systemd --user` + `journald`) |
-| **Estado** | `en implementación — borrador incremental; MS1 registrado` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-12-11 |
 | **PDR de origen** | [`pdr-017-zpoller-tui-y-systemd-user.md`](pdr-017-zpoller-tui-y-systemd-user.md), aprobado tras revisión `v1` |
 | **Decisiones relacionadas** | [`../pdr-remote-ergonomia.md`](../pdr-remote-ergonomia.md) (`v2`, `aprobado limpio`); [`../../008-workflow-remoto/010/adr-010-arquitecto-remoto-y-multirepo.md`](../../008-workflow-remoto/010/adr-010-arquitecto-remoto-y-multirepo.md) (`remote/lib.sh`, `remote/poller.sh`), sin cambios |
@@ -43,6 +43,21 @@ Se incorpora `remote/zpoller.sh` en Bash `5+` puro (sin dependencias externas y 
 
 ---
 
+## 3.2 Registro incremental: Mini-Sprint 2
+
+### 3.2.1 Detalles técnicos y contratos implementados en MS2
+- Helpers: `systemd_escape_arg` (`\`→`\\`, `"`→`\"`, `%`→`%%`, rechaza newline/CR; `I1`), `build_service_path` (captura `$PATH` + `~/.local/bin`, `~/.local/share/pnpm`, `/usr/local/bin`, `/usr/bin`, `/bin`, dedup y rechazo de newline/quote), `validate_every_interval` (`^[1-9][0-9]*[smh]$`, `30..86400` s), `systemd_user_dir` (override `ZPOLLER_SYSTEMD_DIR`), `write_unit_file` (`mktemp`+`chmod 0644`+`mv`), `systemctl_user_available` (`command -v` + `show-environment`).
+- `init [--every] [--config] [--dry-run]`: valida `remote.conf`, `gh`/`gh auth`, `systemctl --user`; genera `skills-remote-poller.{service,timer}` con quoting systemd, `Environment="PATH=..."`, `SyslogIdentifier`, `OnUnitActiveSec=<every>`, `Persistent`, `WantedBy=timers.target`; real → `daemon-reload`+`enable --now`; `--dry-run` → preview + `[WARN]` (no falla) si faltan `gh`/systemd (`M1`); hint `loginctl enable-linger` sin `sudo`.
+- `status` (siempre `exit 0`: not-initialized o `systemctl --user show` por propiedad con fallback + resumen `remote.conf`), `pause`/`resume` (`exit 1` sin init; stop/start del `.timer`), `run [--dry-run]` (`poller.sh --dry-run` o `systemctl start .service`; fallback `poller.sh --once` con aviso, propagando exit), `log [-f] [--error] [--since] [-n]` (`journalctl`; `--error` filtra la salida completa conservando `state:blocked`; sin coincidencias → `exit 0`), `uninstall [--dry-run]` (idempotente; `disable --now` + borra units + `daemon-reload`; preserva `remote.conf`).
+- `usage()` actualizado; `README.md` aditivo (layout + sección `zpoller` + `test_zpoller.sh` en validación).
+
+### 3.2.2 Cobertura revisada en código
+- Evidencia determinista (2026-12-11, MS2-017): `bash -n` OK; `./tests/test_zpoller.sh` **20/20** (11+9); `test_remote_poller` 840/840; `test_validate` 43/43; `test_triad` 40/40; `test_install.sh` 44/44 (overlay de `script`); `test_install_memory` 83/83; `go test ./...` 9/9 + `go vet` OK.
+- Tests 100% aislados (`MOCK_BIN` systemctl/journalctl/gh/loginctl, `ZPOLLER_SYSTEMD_DIR`/`HOME` en `mktemp -d`, `run` con stub poller): init+units+linger, ruta con espacios (`I1`), `--every`/prechecks, `--dry-run` con warnings, status sin/con init, pause/resume, run systemd/fallback, `log --error` con `state:blocked` (sin coincidencias `exit 0`), uninstall idempotente preservando `remote.conf`.
+- `MS2` es el último mini-sprint de `Sprint 017`: `§7` completo al cerrar; `ADR-017` sellado `implementado`.
+
+---
+
 ## 4. Motivo y alternativas descartadas
 
 - **TUI raw-mode para 18 claves:** descartada frente al flujo canónico guiado con preservación de claves avanzadas.
@@ -66,17 +81,17 @@ Se incorpora `remote/zpoller.sh` en Bash `5+` puro (sin dependencias externas y 
 
 | Módulo | Tipo de cambio |
 |---|---|
-| `remote/zpoller.sh` | Nuevo (`MS1` registrado: `config`; `MS2` pendiente: `systemd`/`journald`) |
-| `tests/test_zpoller.sh` | Nuevo (`MS1` registrado: tests `config`; `MS2` pendiente) |
-| `README.md` | Pendiente (`MS2`) — documentación de `remote/zpoller.sh` y `tests/test_zpoller.sh` |
+| `remote/zpoller.sh` | Modificado (`MS1`+`MS2` registrados) — `config` + `init`/`status`/`pause`/`resume`/`run`/`log`/`uninstall` |
+| `tests/test_zpoller.sh` | Modificado (`MS1`+`MS2` registrados) — 20 tests sociables aislados con `MOCK_BIN` |
+| `README.md` | Modificado (`MS2` registrado) — `zpoller.sh` en layout/Remote Runner y `test_zpoller.sh` en validación |
 
 ---
 
 ## 7. Criterio de implementación completa
 
 - [x] `MS1`: `remote/zpoller.sh` (`config`) y tests `config` en `tests/test_zpoller.sh` verificados en verde — registrado en `## 3.1`.
-- [ ] `MS2`: `init`/`status`/`pause`/`resume`/`run`/`log`/`uninstall`, tests con `MOCK_BIN` y `README.md` verificados en verde.
-- [x] Cero cambios en `remote/lib.sh`, `remote/poller.sh`, `install.sh` ni `memory/`, y todas las suites del repositorio en verde sin regresiones (`MS1`; `test_install.sh` 44/44 vía overlay de `script`).
+- [x] `MS2`: `init`/`status`/`pause`/`resume`/`run`/`log`/`uninstall`, tests con `MOCK_BIN` y `README.md` verificados en verde — registrado en `## 3.2`.
+- [x] Cero cambios en `remote/lib.sh`, `remote/poller.sh`, `install.sh` ni `memory/`, y todas las suites del repositorio en verde sin regresiones (`MS1`+`MS2`; `test_install.sh` 44/44 vía overlay de `script`).
 
 ---
 
@@ -85,13 +100,13 @@ Se incorpora `remote/zpoller.sh` en Bash `5+` puro (sin dependencias externas y 
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
 | MS1 | `remote/zpoller.sh` (CLI + `config` guiado/scriptable/validación/backup `0600`) + `tests/test_zpoller.sh` | Código revisado; registrado en ADR (`MS1`) |
-| MS2 | `remote/zpoller.sh` (`init`/`status`/`pause`/`resume`/`run`/`log`/`uninstall`) + `tests/test_zpoller.sh` + `README.md` | Pendiente de implementación y registro |
+| MS2 | `remote/zpoller.sh` (`init`/`status`/`pause`/`resume`/`run`/`log`/`uninstall`) + `tests/test_zpoller.sh` + `README.md` | Código revisado; registrado en ADR (`MS2`) |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-`MS1` entrega el esqueleto de `zpoller` y el asistente `config`: modo guiado canónico y scriptable, validación delegada a `remote_load_config`, preservación de claves avanzadas, sugerencia de slug Git, `--validate`/`--dry-run` headless, backup `.bak.<ts>.<4hex>` `0600` y escritura atómica. `MS2` (fachada `systemd --user`/`journald`: `init/status/pause/resume/run/log/uninstall`) y `README` quedan pendientes.
+`Sprint 017` entrega `remote/zpoller.sh` completo: asistente `config` (guiado/scriptable, validación con `remote_load_config`, claves avanzadas, backup+atómico `0600`, `--validate`/`--dry-run`) y la fachada `systemd --user`/`journald` (`init` con quoting systemd y `PATH` explícito, `status` read-only, `pause`/`resume`, `run` con fallback directo, `log --error` conservando `state:blocked`, `uninstall` idempotente preservando `remote.conf`), 100% aditivo sobre `remote/lib.sh`/`poller.sh` y testable sin `systemd` real. La integración `--with-remote` en `install.sh` queda para `Sprint 018`.
 
 ---
 
@@ -106,3 +121,4 @@ Se incorpora `remote/zpoller.sh` en Bash `5+` puro (sin dependencias externas y 
 
 - **2026-12-11 — `Arquitecto`**: inicialización de `ADR-017` tras sellar `PDR-017` `v1` (`aprobado`); estado `en implementación`.
 - **2026-12-11 — `Revisor Técnico`**: registro de `MS1` tras `APROBADO para merge` en `git diff --cached` (`remote/zpoller.sh`, `tests/test_zpoller.sh`); anexado `## 3.1`, actualizados `Estado` (`en implementación — borrador incremental; MS1 registrado`), `§6–9` e `Historial`. Evidencia: `bash -n` OK, `test_zpoller.sh` 11/11, `test_remote_poller` 840/840, suites repo verdes. I1 (`--validate`/`--dry-run` antes de la regla de modo) y M1–M7 integrados. `MS2`/`README` pendientes; sin sellar `implementado`.
+- **2026-12-11 — `Revisor Técnico`**: registro de `MS2` tras `APROBADO para merge` en `git diff --cached` (`remote/zpoller.sh`, `tests/test_zpoller.sh`, `README.md`); anexado `## 3.2`, `§6–9` e `Historial` actualizados y `Estado` sellado `implementado` (último mini-sprint de `Sprint 017`, `§7` completo). Evidencia: `bash -n` OK, `test_zpoller.sh` 20/20, `test_remote_poller` 840/840, suites repo verdes. Quoting systemd (`I1`), `PATH` explícito, `--every`, `show-environment`, `status exit 0`, `log --error` con `state:blocked` y `uninstall` preservando `remote.conf` verificados; tests 100% `MOCK_BIN`.

@@ -10,6 +10,8 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
 source "${REPO_ROOT}/remote/lib.sh"
 
 DEFAULT_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/skills-agents/remote.conf"
+UNIT_SERVICE="skills-remote-poller.service"
+UNIT_TIMER="skills-remote-poller.timer"
 
 usage() {
   cat <<'EOF'
@@ -18,14 +20,14 @@ Usage: remote/zpoller.sh [--help] <subcommand> [options]
 Ergonomic facade over remote/lib.sh and systemd --user timers.
 
 Subcommands:
-  config      Create/edit/validate remote.conf (implemented)
-  init        Install the systemd --user service+timer (MS2)
-  status      Show timer/config status (MS2)
-  pause       Stop the timer (MS2)
-  resume      Start the timer (MS2)
-  run         Run the poller once / start the service (MS2)
-  log         Tail journalctl for the service (MS2)
-  uninstall   Remove units, keep remote.conf (MS2)
+  config      Create/edit/validate remote.conf.
+  init        Install the systemd --user service+timer and enable it.
+  status      Show timer status and the remote.conf summary (read-only).
+  pause       Stop the timer.
+  resume      Start the timer.
+  run         Run the poller once / start the service.
+  log         Tail journalctl for the service.
+  uninstall   Remove units (keeps remote.conf).
   -h, --help  Show this help and exit 0.
 
 config options:
@@ -42,17 +44,35 @@ config options:
   --architect-timeout <sec> ARCHITECT_TIMEOUT_SEC (60..3600; default 480)
   --max-engineer-runs <n>  MAX_ENGINEER_RUNS (1..2; default 2)
 
+init options:
+  --every <30s..24h>       Timer interval (default 5m)
+  --config <path>          remote.conf path
+  --dry-run                Print the units and systemctl plan; write nothing
+
+status/run options:
+  --config <path>
+run also accepts --dry-run (delegates to poller.sh --dry-run).
+pause/resume take no options.
+log options:
+  -f, --follow             Follow the journal
+  --error                  Only error-ish lines (incl. state:blocked)
+  --since <window>         journalctl --since
+  -n, --lines <N>          journalctl -n (positive integer)
+uninstall options:
+  --dry-run                Preview removal; keeps remote.conf
+
 Modes for `config`:
   * Any value flag above -> scriptable mode (no prompts).
   * No value flag + a TTY (or ZPOLLER_FORCE_INTERACTIVE=1 for tests) -> guided mode.
   * No value flag + no TTY -> usage error (exit 2), unless --validate/--dry-run.
 
-Advanced keys (REVISOR_SKILL_DIR, ENGINEER_SKILL_DIR, ARCHITECT_SKILL_DIR,
+Advanced config keys (REVISOR_SKILL_DIR, ENGINEER_SKILL_DIR, ARCHITECT_SKILL_DIR,
 AGENT_ENV_ALLOWLIST, AGENT_CONFIG_SEED, AGENT_SANDBOX_CMD, MAX_COMMENTS_CONTEXT,
 MAX_DIFF_LINES, REVIEWER_MAX_ATTEMPTS) are preserved when already present.
 
 Exit codes:
-  0 success / valid config; 1 validation or I/O error; 2 invalid CLI usage.
+  0 success / valid config / healthy status; 1 validation, environment or systemd
+  error; 2 invalid CLI usage.
 EOF
 }
 
@@ -74,6 +94,80 @@ parse_help_first() {
 die_usage() {
   printf '[ERROR] %s\n' "$1" >&2
   exit 2
+}
+
+systemd_user_dir() {
+  printf '%s\n' "${ZPOLLER_SYSTEMD_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}"
+}
+
+# systemd_escape_arg escapes \, " and % (-> %%) and rejects newlines.
+systemd_escape_arg() {
+  local value="${1:-}"
+  if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+    return 1
+  fi
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  value="${value//%/%%}"
+  printf '%s' "$value"
+}
+
+# build_service_path captures PATH plus common user/system bin dirs, deduped.
+build_service_path() {
+  local entry joined="" first=1
+  local -a roots=()
+  local -A seen=()
+  IFS=':' read -r -a roots <<< "${PATH:-}"
+  for entry in "${roots[@]}" "$HOME/.local/bin" "$HOME/.local/share/pnpm" /usr/local/bin /usr/bin /bin; do
+    [[ -n "$entry" ]] || continue
+    if [[ "$entry" == *$'\n'* || "$entry" == *$'\r'* || "$entry" == *'"'* ]]; then
+      return 1
+    fi
+    if [[ -z "${seen[$entry]:-}" ]]; then
+      seen[$entry]=1
+      if [[ "$first" -eq 1 ]]; then
+        first=0
+      else
+        joined+=":"
+      fi
+      joined+="$entry"
+    fi
+  done
+  printf '%s' "$joined"
+}
+
+EVERY_VALUE="5m"
+validate_every_interval() {
+  local interval="${1:-}" n unit sec
+  if [[ ! "$interval" =~ ^([1-9][0-9]*)([smh])$ ]]; then
+    die_usage "invalid --every value (expected e.g. 30s, 5m, 2h): $interval"
+  fi
+  n=$((10#${BASH_REMATCH[1]}))
+  unit="${BASH_REMATCH[2]}"
+  case "$unit" in
+    s) sec=$n ;;
+    m) sec=$((n * 60)) ;;
+    h) sec=$((n * 3600)) ;;
+    *) die_usage "invalid --every unit: $interval" ;;
+  esac
+  if (( sec < 30 || sec > 86400 )); then
+    die_usage "--every out of range (30s..24h): $interval"
+  fi
+  EVERY_VALUE="$interval"
+}
+
+write_unit_file() {
+  local path="$1" content="$2" dir tmp
+  dir="$(dirname -- "$path")"
+  tmp="$(mktemp "${dir}/.zpoller-unit.XXXXXX")"
+  printf '%s\n' "$content" >"$tmp"
+  chmod 0644 -- "$tmp"
+  mv -f -- "$tmp" "$path"
+}
+
+systemctl_user_available() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  systemctl --user show-environment >/dev/null 2>&1
 }
 
 key_in_file() {
@@ -517,6 +611,399 @@ cmd_config() {
   exit 0
 }
 
+print_linger_hint() {
+  command -v loginctl >/dev/null 2>&1 || return 0
+  local user linger
+  user="${USER:-$(id -un)}"
+  linger="$(loginctl show-user "$user" -p Linger --value 2>/dev/null || true)"
+  if [[ "$linger" != "yes" ]]; then
+    printf 'Hint: to keep polling when logged out, run: loginctl enable-linger %s\n' "$user"
+  fi
+}
+
+cmd_init() {
+  local interval="5m" config_path="$DEFAULT_CONFIG" dry_run=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --every)
+        [[ $# -ge 2 && -n "${2:-}" ]] || die_usage "--every requires a value"
+        interval="$2"
+        shift 2
+        ;;
+      --every=*)
+        interval="${1#--every=}"
+        [[ -n "$interval" ]] || die_usage "--every requires a value"
+        shift
+        ;;
+      --config)
+        [[ $# -ge 2 && -n "${2:-}" ]] || die_usage "--config requires a value"
+        config_path="$2"
+        shift 2
+        ;;
+      --config=*)
+        config_path="${1#--config=}"
+        [[ -n "$config_path" ]] || die_usage "--config requires a value"
+        shift
+        ;;
+      --dry-run)
+        dry_run=1
+        shift
+        ;;
+      *)
+        die_usage "unknown option or argument for init: $1"
+        ;;
+    esac
+  done
+
+  validate_every_interval "$interval"
+
+  if [[ ! -f "$config_path" ]]; then
+    printf '[ERROR] config not found: %s\n' "$config_path" >&2
+    exit 1
+  fi
+  if ! ( remote_load_config "$config_path" ); then
+    printf '[ERROR] invalid remote.conf: %s\n' "$config_path" >&2
+    exit 1
+  fi
+
+  local gh_ok=1 sys_ok=1
+  if ! command -v gh >/dev/null 2>&1; then
+    gh_ok=0
+  elif ! gh auth status >/dev/null 2>&1; then
+    gh_ok=0
+  fi
+  if ! systemctl_user_available; then
+    sys_ok=0
+  fi
+  if [[ "$dry_run" -eq 1 ]]; then
+    if [[ "$gh_ok" -eq 0 ]]; then
+      printf '[WARN] gh missing/not authenticated; a real init would fail this pre-check.\n' >&2
+    fi
+    if [[ "$sys_ok" -eq 0 ]]; then
+      printf '[WARN] systemctl --user unavailable; a real init would fail this pre-check.\n' >&2
+    fi
+  else
+    if [[ "$gh_ok" -eq 0 ]]; then
+      printf '[ERROR] gh is required and must be authenticated (gh auth status).\n' >&2
+      exit 1
+    fi
+    if [[ "$sys_ok" -eq 0 ]]; then
+      printf '[ERROR] systemctl --user is unavailable (systemd user session required).\n' >&2
+      exit 1
+    fi
+  fi
+
+  local esc_repo esc_config esc_path service_path
+  if ! esc_repo="$(systemd_escape_arg "$REPO_ROOT")"; then
+    printf '[ERROR] repository path contains a newline.\n' >&2
+    exit 1
+  fi
+  if ! esc_config="$(systemd_escape_arg "$config_path")"; then
+    printf '[ERROR] config path contains a newline.\n' >&2
+    exit 1
+  fi
+  if ! service_path="$(build_service_path)"; then
+    printf '[ERROR] PATH contains a newline or double quote.\n' >&2
+    exit 1
+  fi
+  if ! esc_path="$(systemd_escape_arg "$service_path")"; then
+    printf '[ERROR] PATH could not be escaped for systemd.\n' >&2
+    exit 1
+  fi
+
+  local service_content timer_content
+  service_content="$(
+    printf '[Unit]\n'
+    printf 'Description=Skills Agents Remote Triad Poller\n'
+    printf 'After=network-online.target\n\n'
+    printf '[Service]\n'
+    printf 'Type=oneshot\n'
+    printf 'WorkingDirectory="%s"\n' "$esc_repo"
+    printf 'Environment="PATH=%s"\n' "$esc_path"
+    printf 'ExecStart="%s/remote/poller.sh" --once --config "%s"\n' "$esc_repo" "$esc_config"
+    printf 'StandardOutput=journal\n'
+    printf 'StandardError=journal\n'
+    printf 'SyslogIdentifier=skills-remote-poller\n'
+  )"
+  timer_content="$(
+    printf '[Unit]\n'
+    printf 'Description=Run Skills Agents Remote Triad Poller periodically\n\n'
+    printf '[Timer]\n'
+    printf 'OnBootSec=1m\n'
+    printf 'OnUnitActiveSec=%s\n' "$EVERY_VALUE"
+    printf 'Persistent=true\n'
+    printf 'Unit=%s\n\n' "$UNIT_SERVICE"
+    printf '[Install]\n'
+    printf 'WantedBy=timers.target\n'
+  )"
+
+  local unit_dir
+  unit_dir="$(systemd_user_dir)"
+
+  if [[ "$dry_run" -eq 1 ]]; then
+    printf '[DRY-RUN] Unit: %s/%s\n' "$unit_dir" "$UNIT_SERVICE"
+    printf '%s\n' "$service_content"
+    printf '[DRY-RUN] Unit: %s/%s\n' "$unit_dir" "$UNIT_TIMER"
+    printf '%s\n' "$timer_content"
+    printf '[DRY-RUN] systemctl --user daemon-reload\n'
+    printf '[DRY-RUN] systemctl --user enable --now %s\n' "$UNIT_TIMER"
+    print_linger_hint
+    exit 0
+  fi
+
+  mkdir -p "$unit_dir"
+  write_unit_file "$unit_dir/$UNIT_SERVICE" "$service_content"
+  write_unit_file "$unit_dir/$UNIT_TIMER" "$timer_content"
+  systemctl --user daemon-reload
+  systemctl --user enable --now "$UNIT_TIMER"
+  printf 'Initialized: %s/%s and %s/%s\n' "$unit_dir" "$UNIT_SERVICE" "$unit_dir" "$UNIT_TIMER"
+  print_linger_hint
+  exit 0
+}
+
+cmd_status() {
+  local config_path="$DEFAULT_CONFIG"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --config)
+        [[ $# -ge 2 && -n "${2:-}" ]] || die_usage "--config requires a value"
+        config_path="$2"
+        shift 2
+        ;;
+      --config=*)
+        config_path="${1#--config=}"
+        [[ -n "$config_path" ]] || die_usage "--config requires a value"
+        shift
+        ;;
+      *)
+        die_usage "unknown option or argument for status: $1"
+        ;;
+    esac
+  done
+
+  local unit_dir
+  unit_dir="$(systemd_user_dir)"
+  if [[ ! -f "$unit_dir/$UNIT_TIMER" ]]; then
+    printf "Timer: not initialized (run 'zpoller init')\n"
+  elif systemctl_user_available; then
+    local active="" unitfile="" last="" next=""
+    active="$(systemctl --user show "$UNIT_TIMER" -p ActiveState --value 2>/dev/null)" || active=""
+    unitfile="$(systemctl --user show "$UNIT_TIMER" -p UnitFileState --value 2>/dev/null)" || unitfile=""
+    last="$(systemctl --user show "$UNIT_TIMER" -p LastTriggerUSec --value 2>/dev/null)" || last=""
+    next="$(systemctl --user show "$UNIT_TIMER" -p NextElapseUSecRealtime --value 2>/dev/null)" || next=""
+    if [[ -z "$active$unitfile$last$next" ]]; then
+      printf 'Timer: unit files present; systemd --user status unavailable.\n'
+    else
+      printf 'Timer: active=%s unit=%s last=%s next=%s\n' "${active:-?}" "${unitfile:-?}" "${last:-?}" "${next:-?}"
+    fi
+  else
+    printf 'Timer: unit files present; systemd --user unavailable (status unavailable).\n'
+  fi
+
+  if [[ ! -f "$config_path" ]]; then
+    printf 'Config: %s (not found)\n' "$config_path"
+  elif remote_load_config "$config_path" 2>/dev/null; then
+    printf 'Config: %s (REMOTE_REPOS=%s)\n' "$config_path" "$REMOTE_REPOS"
+  else
+    printf 'Config: %s (invalid)\n' "$config_path"
+  fi
+  exit 0
+}
+
+cmd_pause() {
+  [[ $# -eq 0 ]] || die_usage "pause takes no options: $1"
+  local unit_dir
+  unit_dir="$(systemd_user_dir)"
+  if [[ ! -f "$unit_dir/$UNIT_TIMER" ]]; then
+    printf "[ERROR] Timer not initialized; run 'zpoller init'.\n" >&2
+    exit 1
+  fi
+  if ! command -v systemctl >/dev/null 2>&1; then
+    printf '[ERROR] systemctl is not available.\n' >&2
+    exit 1
+  fi
+  systemctl --user stop "$UNIT_TIMER"
+  printf 'Paused: %s\n' "$UNIT_TIMER"
+  exit 0
+}
+
+cmd_resume() {
+  [[ $# -eq 0 ]] || die_usage "resume takes no options: $1"
+  local unit_dir
+  unit_dir="$(systemd_user_dir)"
+  if [[ ! -f "$unit_dir/$UNIT_TIMER" ]]; then
+    printf "[ERROR] Timer not initialized; run 'zpoller init'.\n" >&2
+    exit 1
+  fi
+  if ! command -v systemctl >/dev/null 2>&1; then
+    printf '[ERROR] systemctl is not available.\n' >&2
+    exit 1
+  fi
+  systemctl --user start "$UNIT_TIMER"
+  printf 'Resumed: %s\n' "$UNIT_TIMER"
+  exit 0
+}
+
+cmd_run() {
+  local config_path="$DEFAULT_CONFIG" dry_run=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --config)
+        [[ $# -ge 2 && -n "${2:-}" ]] || die_usage "--config requires a value"
+        config_path="$2"
+        shift 2
+        ;;
+      --config=*)
+        config_path="${1#--config=}"
+        [[ -n "$config_path" ]] || die_usage "--config requires a value"
+        shift
+        ;;
+      --dry-run)
+        dry_run=1
+        shift
+        ;;
+      *)
+        die_usage "unknown option or argument for run: $1"
+        ;;
+    esac
+  done
+
+  if [[ "$dry_run" -eq 1 ]]; then
+    "$REPO_ROOT/remote/poller.sh" --dry-run --config "$config_path"
+    exit $?
+  fi
+
+  local unit_dir
+  unit_dir="$(systemd_user_dir)"
+  if [[ -f "$unit_dir/$UNIT_SERVICE" ]] && systemctl_user_available; then
+    systemctl --user start "$UNIT_SERVICE"
+    printf 'Started: %s (journald)\n' "$UNIT_SERVICE"
+    exit 0
+  fi
+  printf '[WARN] systemd --user not initialized; running poller directly.\n' >&2
+  "$REPO_ROOT/remote/poller.sh" --once --config "$config_path"
+  exit $?
+}
+
+cmd_log() {
+  local follow=0 error_only=0 since="" lines=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -f|--follow)
+        follow=1
+        shift
+        ;;
+      --error)
+        error_only=1
+        shift
+        ;;
+      --since)
+        [[ $# -ge 2 && -n "${2:-}" ]] || die_usage "--since requires a value"
+        since="$2"
+        shift 2
+        ;;
+      --since=*)
+        since="${1#--since=}"
+        [[ -n "$since" ]] || die_usage "--since requires a value"
+        shift
+        ;;
+      -n|--lines)
+        [[ $# -ge 2 && -n "${2:-}" ]] || die_usage "$1 requires a value"
+        lines="$2"
+        shift 2
+        ;;
+      --lines=*)
+        lines="${1#--lines=}"
+        [[ -n "$lines" ]] || die_usage "--lines requires a value"
+        shift
+        ;;
+      *)
+        die_usage "unknown option or argument for log: $1"
+        ;;
+    esac
+  done
+
+  if [[ -n "$lines" && ! "$lines" =~ ^[1-9][0-9]*$ ]]; then
+    die_usage "invalid --lines (positive integer required): $lines"
+  fi
+  if ! command -v journalctl >/dev/null 2>&1; then
+    printf '[ERROR] journalctl is not available.\n' >&2
+    exit 1
+  fi
+
+  local -a args=(--user -u "$UNIT_SERVICE")
+  if [[ "$follow" -eq 0 ]]; then
+    args+=(--no-pager)
+  else
+    args+=(-f)
+  fi
+  [[ -n "$since" ]] && args+=(--since "$since")
+  [[ -n "$lines" ]] && args+=(-n "$lines")
+
+  local pattern='state:blocked|Main process exited|Failed|\[ERROR\]|bloqueado|error:'
+  if [[ "$error_only" -eq 0 ]]; then
+    journalctl "${args[@]}"
+    exit 0
+  fi
+
+  if [[ "$follow" -eq 1 ]]; then
+    journalctl "${args[@]}" 2>&1 | grep --line-buffered -Ei "$pattern" || true
+    exit 0
+  fi
+
+  local output rc=0
+  output="$(journalctl "${args[@]}" 2>&1)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    printf '%s\n' "$output" >&2
+    exit 1
+  fi
+  if printf '%s\n' "$output" | grep -Ei "$pattern" >/dev/null 2>&1; then
+    printf '%s\n' "$output" | grep -Ei "$pattern"
+    exit 0
+  fi
+  printf 'No matching error entries found.\n'
+  exit 0
+}
+
+cmd_uninstall() {
+  local dry_run=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run)
+        dry_run=1
+        shift
+        ;;
+      *)
+        die_usage "unknown option or argument for uninstall: $1"
+        ;;
+    esac
+  done
+
+  local unit_dir service_path timer_path
+  unit_dir="$(systemd_user_dir)"
+  service_path="$unit_dir/$UNIT_SERVICE"
+  timer_path="$unit_dir/$UNIT_TIMER"
+
+  if [[ "$dry_run" -eq 1 ]]; then
+    printf '[DRY-RUN] systemctl --user disable --now %s\n' "$UNIT_TIMER"
+    [[ -e "$timer_path" ]] && printf '[DRY-RUN] Would remove %s\n' "$timer_path"
+    [[ -e "$service_path" ]] && printf '[DRY-RUN] Would remove %s\n' "$service_path"
+    printf '[DRY-RUN] systemctl --user daemon-reload\n'
+    printf '[DRY-RUN] remote.conf preserved (not touched).\n'
+    exit 0
+  fi
+
+  if systemctl_user_available; then
+    systemctl --user disable --now "$UNIT_TIMER" 2>/dev/null || true
+  fi
+  rm -f -- "$timer_path" "$service_path" 2>/dev/null || true
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user daemon-reload 2>/dev/null || true
+  fi
+  printf 'Uninstalled zpoller units; remote.conf preserved.\n'
+  exit 0
+}
+
 main() {
   if [[ $# -eq 0 ]]; then
     usage >&2
@@ -527,9 +1014,33 @@ main() {
       shift
       cmd_config "$@"
       ;;
-    init|status|pause|resume|run|log|uninstall)
-      printf '[ERROR] subcommand %q is not implemented yet (PDR-017 MS2)\n' "$1" >&2
-      exit 2
+    init)
+      shift
+      cmd_init "$@"
+      ;;
+    status)
+      shift
+      cmd_status "$@"
+      ;;
+    pause)
+      shift
+      cmd_pause "$@"
+      ;;
+    resume)
+      shift
+      cmd_resume "$@"
+      ;;
+    run)
+      shift
+      cmd_run "$@"
+      ;;
+    log)
+      shift
+      cmd_log "$@"
+      ;;
+    uninstall)
+      shift
+      cmd_uninstall "$@"
       ;;
     *)
       printf '[ERROR] unknown subcommand: %s\n' "$1" >&2

@@ -17,6 +17,8 @@ TESTS=0
 FAIL=0
 CASE_DIR=""
 CASE_HOME=""
+CASE_MOCK=""
+CASE_UNITS=""
 RC=0
 OUT=""
 ERR=""
@@ -24,7 +26,9 @@ ERR=""
 new_case() {
   CASE_DIR="$(mktemp -d "$TMP/case.XXXXXX")"
   CASE_HOME="$CASE_DIR/home"
-  mkdir -p "$CASE_HOME"
+  CASE_MOCK="$CASE_DIR/mock"
+  CASE_UNITS="$CASE_DIR/units"
+  mkdir -p "$CASE_HOME" "$CASE_MOCK"
 }
 
 run_zp() {
@@ -52,6 +56,115 @@ run_guided_input() {
   set -e
   OUT="$(<"$TMP/out")"
   ERR="$(<"$TMP/err")"
+}
+
+make_remote_mocks() {
+  mkdir -p "$CASE_MOCK"
+  cat > "$CASE_MOCK/gh" <<'EOF'
+#!/bin/bash
+echo "gh $*" >> "${HOME:-/tmp}/calls.log"
+if [[ -e "${HOME:-/tmp}/gh-fail" ]]; then exit 1; fi
+exit 0
+EOF
+  cat > "$CASE_MOCK/systemctl" <<'EOF'
+#!/bin/bash
+echo "systemctl $*" >> "${HOME:-/tmp}/calls.log"
+if [[ -e "${HOME:-/tmp}/systemctl-fail" ]]; then exit 1; fi
+case "$*" in
+  *"show "*"-p ActiveState --value"*) echo active ;;
+  *"show "*"-p UnitFileState --value"*) echo enabled ;;
+  *"show "*"-p LastTriggerUSec --value"*) echo "Mon 2026-12-11 10:00:00 UTC" ;;
+  *"show "*"-p NextElapseUSecRealtime --value"*) echo "Mon 2026-12-11 10:10:00 UTC" ;;
+esac
+exit 0
+EOF
+  cat > "$CASE_MOCK/journalctl" <<'EOF'
+#!/bin/bash
+echo "journalctl $*" >> "${HOME:-/tmp}/calls.log"
+echo "normal line"
+if [[ ! -e "${HOME:-/tmp}/journal-clean" ]]; then
+  echo "state:blocked waiting on PR"
+  echo "Failed to do something"
+fi
+exit 0
+EOF
+  cat > "$CASE_MOCK/loginctl" <<'EOF'
+#!/bin/bash
+echo "loginctl $*" >> "${HOME:-/tmp}/calls.log"
+echo "no"
+exit 0
+EOF
+  chmod 0755 "$CASE_MOCK"/*
+}
+
+make_bash_only_path() {
+  local dir="$1"
+  mkdir -p "$dir"
+  ln -sf "$(command -v bash)" "$dir/bash"
+  ln -sf "$(command -v dirname)" "$dir/dirname"
+}
+
+run_script_mock() {
+  local script="$1"
+  shift
+  RC=0
+  OUT=""
+  ERR=""
+  set +e
+  env -i HOME="$CASE_HOME" PATH="$CASE_MOCK:/usr/bin:/bin" \
+    ZPOLLER_SYSTEMD_DIR="${ZP_UNITS_OVERRIDE:-$CASE_UNITS}" LC_ALL=C \
+    "$script" "$@" </dev/null >"$TMP/out" 2>"$TMP/err"
+  RC=$?
+  set -e
+  OUT="$(<"$TMP/out")"
+  ERR="$(<"$TMP/err")"
+}
+
+run_zp_mock() {
+  run_script_mock "$ZPOLLER" "$@"
+}
+
+run_zp_with_path() {
+  local path_val="$1"
+  shift
+  RC=0
+  OUT=""
+  ERR=""
+  set +e
+  env -i HOME="$CASE_HOME" PATH="$path_val" ZPOLLER_SYSTEMD_DIR="$CASE_UNITS" LC_ALL=C \
+    "$ZPOLLER" "$@" </dev/null >"$TMP/out" 2>"$TMP/err"
+  RC=$?
+  set -e
+  OUT="$(<"$TMP/out")"
+  ERR="$(<"$TMP/err")"
+}
+
+make_poller_fixture() {
+  local dir="$CASE_DIR/fixture"
+  mkdir -p "$dir/remote"
+  cp -- "$ZPOLLER" "$dir/remote/zpoller.sh"
+  cp -- "$REPO_ROOT/remote/lib.sh" "$dir/remote/lib.sh"
+  cat > "$dir/remote/poller.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${HOME:-/tmp}/poller.log"
+exit 0
+EOF
+  chmod 0755 "$dir/remote/poller.sh" "$dir/remote/zpoller.sh"
+  printf '%s' "$dir/remote/zpoller.sh"
+}
+
+log_contents() {
+  local f="$CASE_HOME/calls.log"
+  if [[ -f "$f" ]]; then
+    cat "$f"
+  fi
+}
+
+file_contents() {
+  local f="$1"
+  if [[ -f "$f" ]]; then
+    cat "$f"
+  fi
 }
 
 assert_eq() {
@@ -130,17 +243,16 @@ run_test() {
   fi
 }
 
-test_help_and_reserved_subcommands() {
+test_help_and_unknown_subcommands() {
   # GIVEN zpoller.sh
-  # WHEN --help / reserved / unknown subcommands are invoked
-  # THEN help exits 0, reserved/unknown exit 2
-  # WHY the MS1 skeleton must be discoverable and fail closed
+  # WHEN --help / unknown subcommands are invoked
+  # THEN help exits 0 and lists the operational subcommands; unknown exits 2
+  # WHY the CLI must be discoverable and fail closed
   run_zp --help
   assert_eq "0" "$RC" "help rc"
   assert_contains "$OUT" "config" "help lists config"
-  assert_contains "$OUT" "MS2" "help mentions MS2"
-  run_zp init
-  assert_eq "2" "$RC" "reserved init exits 2"
+  assert_contains "$OUT" "init" "help lists init"
+  assert_contains "$OUT" "uninstall" "help lists uninstall"
   run_zp bogus
   assert_eq "2" "$RC" "unknown subcommand exits 2"
   run_zp
@@ -353,7 +465,267 @@ test_corrupt_previous_is_reconstructed() {
   assert_eq "1" "$(count_backups "$cfg")" "corrupt backup"
 }
 
-run_test test_help_and_reserved_subcommands
+test_init_success_write_units_and_linger() {
+  # GIVEN mocks for gh/systemctl/loginctl and a valid config
+  # WHEN init --every 10m runs
+  # THEN units are written with systemd-safe content, enable/reload run, linger is hinted
+  # WHY initialization must produce valid, journald-backed systemd units
+  make_remote_mocks
+  local cfg="$CASE_DIR/remote.conf" service timer calls
+  run_zp config --config "$cfg" --repos acme/demo --reviewer-cmd "opencode run"
+  run_zp_mock init --every 10m --config "$cfg"
+  assert_eq "0" "$RC" "init rc"
+  service="$CASE_UNITS/skills-remote-poller.service"
+  timer="$CASE_UNITS/skills-remote-poller.timer"
+  [[ -f "$service" && -f "$timer" ]] || return 1
+  assert_file_mode "$service" "644" "service mode"
+  assert_file_mode "$timer" "644" "timer mode"
+  assert_contains "$(cat "$timer")" "OnUnitActiveSec=10m" "timer interval"
+  assert_contains "$(cat "$service")" 'Environment="PATH=' "service PATH"
+  assert_contains "$(cat "$service")" 'ExecStart="' "service ExecStart"
+  assert_contains "$(cat "$service")" '--once --config "' "service config arg"
+  assert_contains "$(cat "$service")" "SyslogIdentifier=skills-remote-poller" "syslog id"
+  calls="$(log_contents)"
+  assert_contains "$calls" "systemctl --user daemon-reload" "daemon-reload called"
+  assert_contains "$calls" "systemctl --user enable --now skills-remote-poller.timer" "enable called"
+  assert_contains "$OUT" "loginctl enable-linger" "linger hint"
+}
+
+test_init_config_path_with_spaces() {
+  # GIVEN a remote.conf living under a directory with spaces
+  # WHEN init writes the service
+  # THEN ExecStart quotes the config path correctly (I1)
+  # WHY systemd must survive paths with spaces
+  make_remote_mocks
+  local dir="$CASE_DIR/dir with spaces" cfg="$CASE_DIR/dir with spaces/remote.conf"
+  mkdir -p "$dir"
+  run_zp config --config "$cfg" --repos acme/demo --reviewer-cmd "opencode run"
+  run_zp_mock init --config "$cfg"
+  assert_eq "0" "$RC" "init spaces rc"
+  assert_contains "$(cat "$CASE_UNITS/skills-remote-poller.service")" "--config \"$cfg\"" "quoted config path"
+}
+
+test_init_every_and_prechecks() {
+  # GIVEN invalid intervals/configs and failing pre-checks
+  # WHEN init runs
+  # THEN invalid --every exits 2; missing config/gh/systemctl exit 1; nothing is written
+  # WHY init must fail fast before touching unit files
+  make_remote_mocks
+  local cfg="$CASE_DIR/remote.conf" timer="$CASE_UNITS/skills-remote-poller.timer"
+  run_zp config --config "$cfg" --repos acme/demo --reviewer-cmd "opencode run"
+  local bad
+  for bad in 10s 48h abc; do
+    run_zp_mock init --every "$bad" --config "$cfg"
+    assert_eq "2" "$RC" "every invalid $bad"
+    [[ ! -e "$timer" ]] || return 1
+  done
+
+  run_zp_mock init --config "$CASE_DIR/missing.conf"
+  assert_eq "1" "$RC" "missing config"
+  [[ ! -e "$timer" ]] || return 1
+
+  touch "$CASE_HOME/gh-fail"
+  run_zp_mock init --config "$cfg"
+  assert_eq "1" "$RC" "gh auth failure"
+  [[ ! -e "$timer" ]] || return 1
+  rm -f "$CASE_HOME/gh-fail"
+
+  touch "$CASE_HOME/systemctl-fail"
+  run_zp_mock init --config "$cfg"
+  assert_eq "1" "$RC" "systemctl unavailable"
+  [[ ! -e "$timer" ]] || return 1
+  rm -f "$CASE_HOME/systemctl-fail"
+
+  run_zp_mock init --every 30s --config "$cfg"
+  assert_eq "0" "$RC" "every lower bound"
+  assert_contains "$(cat "$timer")" "OnUnitActiveSec=30s" "30s interval"
+  run_zp_mock init --every 24h --config "$cfg"
+  assert_eq "0" "$RC" "every upper bound"
+  assert_contains "$(cat "$timer")" "OnUnitActiveSec=24h" "24h interval"
+}
+
+test_init_dry_run_and_warnings() {
+  # GIVEN init --dry-run with mocks, and an isolated PATH without gh/systemctl
+  # WHEN it runs
+  # THEN it previews units without writing/enabling, while missing prereqs only warn (M1)
+  # WHY dry-run must work on a bare machine to inspect the plan
+  make_remote_mocks
+  local cfg="$CASE_DIR/remote.conf"
+  run_zp config --config "$cfg" --repos acme/demo --reviewer-cmd "opencode run"
+  run_zp_mock init --dry-run --every 10m --config "$cfg"
+  assert_eq "0" "$RC" "dry-run rc"
+  assert_contains "$OUT" "[DRY-RUN] Unit:" "dry-run unit header"
+  assert_contains "$OUT" "ExecStart=" "dry-run service content"
+  [[ ! -e "$CASE_UNITS/skills-remote-poller.service" ]] || return 1
+  assert_not_contains "$(log_contents)" "enable --now" "dry-run does not enable"
+
+  local iso="$CASE_DIR/bash-only"
+  make_bash_only_path "$iso"
+  run_zp_with_path "$iso" init --dry-run --config "$cfg"
+  assert_eq "0" "$RC" "isolated dry-run rc"
+  assert_contains "$ERR" "gh missing/not authenticated" "gh warning"
+  assert_contains "$ERR" "systemctl --user unavailable" "systemctl warning"
+  assert_contains "$OUT" "ExecStart=" "isolated dry-run preview"
+}
+
+test_status_without_and_with_init() {
+  # GIVEN no units, then initialized units and a valid config
+  # WHEN status runs
+  # THEN it always exits 0, shows not-initialized or active/last/next + repo summary
+  # WHY status must be safe and informative without systemd access
+  make_remote_mocks
+  local cfg="$CASE_DIR/remote.conf" bogus="$CASE_DIR/bogus.conf"
+  run_zp config --config "$cfg" --repos acme/demo --reviewer-cmd "opencode run"
+  printf 'BOGUS=1\n' > "$bogus"
+
+  run_zp_mock status --config "$cfg"
+  assert_eq "0" "$RC" "status not init rc"
+  assert_contains "$OUT" "not initialized" "status not init message"
+
+  run_zp_mock init --config "$cfg"
+  run_zp_mock status --config "$cfg"
+  assert_eq "0" "$RC" "status init rc"
+  assert_contains "$OUT" "active=active" "status active"
+  assert_contains "$OUT" "last=Mon" "status last"
+  assert_contains "$OUT" "next=Mon" "status next"
+  assert_contains "$OUT" "REMOTE_REPOS=acme/demo" "status repo summary"
+
+  run_zp_mock status --config "$CASE_DIR/missing.conf"
+  assert_eq "0" "$RC" "status missing rc"
+  assert_contains "$OUT" "(not found)" "status missing config"
+
+  run_zp_mock status --config "$bogus"
+  assert_eq "0" "$RC" "status invalid rc"
+  assert_contains "$OUT" "(invalid)" "status invalid config"
+
+  touch "$CASE_HOME/systemctl-fail"
+  run_zp_mock status --config "$cfg"
+  assert_eq "0" "$RC" "status fallback rc"
+  assert_contains "$OUT" "unavailable" "status fallback message"
+}
+
+test_pause_resume_require_init_and_call_timer() {
+  # GIVEN no units, then initialized units
+  # WHEN pause/resume run
+  # THEN they exit 1 without init and stop/start the timer after init
+  # WHY timer lifecycle must be explicit
+  make_remote_mocks
+  local cfg="$CASE_DIR/remote.conf" calls
+  run_zp_mock pause
+  assert_eq "1" "$RC" "pause without init"
+  run_zp_mock resume
+  assert_eq "1" "$RC" "resume without init"
+
+  run_zp config --config "$cfg" --repos acme/demo --reviewer-cmd "opencode run"
+  run_zp_mock init --config "$cfg"
+  run_zp_mock pause
+  assert_eq "0" "$RC" "pause rc"
+  run_zp_mock resume
+  assert_eq "0" "$RC" "resume rc"
+  calls="$(log_contents)"
+  assert_contains "$calls" "systemctl --user stop skills-remote-poller.timer" "pause stop"
+  assert_contains "$calls" "systemctl --user start skills-remote-poller.timer" "resume start"
+  run_zp_mock pause --bogus
+  assert_eq "2" "$RC" "pause unknown flag"
+}
+
+test_run_systemd_and_fallback() {
+  # GIVEN initialized units, then a fixture with a stub poller
+  # WHEN run is invoked with/without systemd and with --dry-run
+  # THEN it starts the service or delegates to poller.sh with the exact args
+  # WHY run must use journald when available and degrade to a direct run otherwise
+  make_remote_mocks
+  local cfg="$CASE_DIR/remote.conf" calls
+  run_zp config --config "$cfg" --repos acme/demo --reviewer-cmd "opencode run"
+  run_zp_mock init --config "$cfg"
+  run_zp_mock run --config "$cfg"
+  assert_eq "0" "$RC" "run systemd rc"
+  assert_contains "$(log_contents)" "systemctl --user start skills-remote-poller.service" "run starts service"
+
+  local fixture
+  fixture="$(make_poller_fixture)"
+  run_script_mock "$fixture" run --dry-run --config "$cfg"
+  assert_eq "0" "$RC" "run dry fixture rc"
+  assert_contains "$(file_contents "$CASE_HOME/poller.log")" "--dry-run --config $cfg" "poller dry args"
+
+  ZP_UNITS_OVERRIDE="$CASE_DIR/no-units" run_script_mock "$fixture" run --config "$cfg"
+  assert_eq "0" "$RC" "run fallback rc"
+  assert_contains "$(file_contents "$CASE_HOME/poller.log")" "--once --config $cfg" "poller once args"
+}
+
+test_log_error_filters_but_keeps_state_blocked() {
+  # GIVEN journalctl output with a normal line, state:blocked and Failed
+  # WHEN log --error / log / log --error with no matches run
+  # THEN only error-ish lines are shown, no-match is exit 0, invalid flags exit 2
+  # WHY state:blocked must never be lost by a -p err prefilter
+  make_remote_mocks
+  run_zp_mock log --error
+  assert_eq "0" "$RC" "log --error rc"
+  assert_contains "$OUT" "state:blocked" "keeps state:blocked"
+  assert_contains "$OUT" "Failed" "keeps Failed"
+  assert_not_contains "$OUT" "normal line" "filters normal"
+
+  touch "$CASE_HOME/journal-clean"
+  run_zp_mock log --error
+  assert_eq "0" "$RC" "log no matches rc"
+  assert_contains "$OUT" "No matching error entries found." "no matches message"
+
+  run_zp_mock log
+  assert_eq "0" "$RC" "log plain rc"
+  assert_contains "$OUT" "normal line" "plain log includes normal"
+
+  run_zp_mock log -n 0
+  assert_eq "2" "$RC" "log invalid lines"
+  run_zp_mock log --since
+  assert_eq "2" "$RC" "log missing since"
+
+  local iso="$CASE_DIR/bash-only"
+  make_bash_only_path "$iso"
+  run_zp_with_path "$iso" log --error
+  assert_eq "1" "$RC" "log missing journalctl"
+  assert_contains "$ERR" "journalctl is not available" "journalctl error"
+}
+
+test_uninstall_idempotent_and_dry_run() {
+  # GIVEN initialized units and a config
+  # WHEN uninstall runs twice, then a dry-run preview runs
+  # THEN units are removed, remote.conf is preserved and operations are idempotent
+  # WHY uninstall must be safe to repeat and never delete user config
+  make_remote_mocks
+  local cfg="$CASE_DIR/remote.conf" service timer hash
+  run_zp config --config "$cfg" --repos acme/demo --reviewer-cmd "opencode run"
+  run_zp_mock init --config "$cfg"
+  service="$CASE_UNITS/skills-remote-poller.service"
+  timer="$CASE_UNITS/skills-remote-poller.timer"
+  hash="$(sha256sum "$cfg")"
+
+  run_zp_mock uninstall
+  assert_eq "0" "$RC" "uninstall rc"
+  [[ ! -e "$service" && ! -e "$timer" ]] || return 1
+  assert_eq "$hash" "$(sha256sum "$cfg")" "config preserved"
+  assert_contains "$(log_contents)" "systemctl --user disable --now skills-remote-poller.timer" "disable called"
+  assert_contains "$(log_contents)" "systemctl --user daemon-reload" "daemon-reload called"
+  run_zp_mock uninstall
+  assert_eq "0" "$RC" "uninstall idempotent"
+
+  run_zp_mock init --config "$cfg"
+  run_zp_mock uninstall --dry-run
+  assert_eq "0" "$RC" "uninstall dry-run rc"
+  [[ -f "$service" && -f "$timer" ]] || return 1
+  assert_contains "$OUT" "[DRY-RUN]" "dry-run preview"
+  assert_eq "$hash" "$(sha256sum "$cfg")" "config preserved on dry-run"
+}
+
+run_test test_help_and_unknown_subcommands
+run_test test_init_success_write_units_and_linger
+run_test test_init_config_path_with_spaces
+run_test test_init_every_and_prechecks
+run_test test_init_dry_run_and_warnings
+run_test test_status_without_and_with_init
+run_test test_pause_resume_require_init_and_call_timer
+run_test test_run_systemd_and_fallback
+run_test test_log_error_filters_but_keeps_state_blocked
+run_test test_uninstall_idempotent_and_dry_run
 run_test test_scriptable_creation_permissions_and_validation
 run_test test_preserves_advanced_keys_and_backup
 run_test test_guided_mode_via_force_hook
