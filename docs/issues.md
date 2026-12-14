@@ -118,3 +118,63 @@ Crear previamente `state:blocked` (ver workaround de `ISSUE-002`) o retirar manu
 
 1. En `apply_surface_state` (o en los helpers `*_block` de `remote/poller.sh`), si la llamada combinada `--add-label state:blocked --remove-label <run:*>` falla, ejecutar un **fallback inmediato de solo retiro** (`--remove-label <run:*>` únicamente) para garantizar que el trigger `run:*` siempre se consuma incluso si `state:blocked` no existe.
 2. Cubrir el escenario en `tests/test_remote_poller.sh` (fallo de `--add-label state:blocked` verificando que se invoca el fallback `--remove-label run:*`).
+
+---
+
+## ISSUE-004: `setup-mcp` falla cerrado con el `mcp_config.json` vacío de Antigravity (0 bytes) y no configura el MCP
+
+- **Estado**: Resuelto
+- **Fecha**: 2026-12-14
+- **Resuelto**: 2026-12-14 — `ADR-016` `## Addendum Arquitectónico` (vacío → `{}` + backup; fail-closed preservado)
+- **Componente afectado**: `memory/internal/setupmcp/setupmcp.go` (parse de config), `install.sh` (paso *opt-in* “Configure MCP entries”), `~/.gemini/config/mcp_config.json` (Antigravity)
+
+### Síntoma
+
+Al correr `./install.sh` y aceptar el paso *opt-in* de MCP, OpenCode se actualiza correctamente pero Antigravity falla cerrado y **no** recibe las entradas MCP, aunque el instalador imprime el snippet válido:
+
+```text
+opencode: updated (/home/<user>/.config/opencode/opencode.json)
+  backup: /home/<user>/.config/opencode/opencode.json.bak.20261214T091136Z.32a9
+  note: updated the managed entries
+antigravity: error_invalid_json (/home/<user>/.gemini/config/mcp_config.json)
+  note: root is not a JSON object (invalid, null or .jsonc); failing closed
+{ "mcpServers": { "skills-memory-architect": { ... }, "skills-memory-reviewer": { ... } } }
+setup-mcp: setupmcp: invalid JSON: /home/<user>/.gemini/config/mcp_config.json
+[WARN] MCP configuration reported an issue; skills and skills-memory remain installed.
+```
+
+El archivo `~/.gemini/config/mcp_config.json` existe pero está **vacío (0 bytes)** en una instalación nueva de Antigravity.
+
+### Causa raíz
+
+- `memory/internal/setupmcp/setupmcp.go:243-248` hace: `trimmed := bytes.TrimSpace(data); if len(trimmed) == 0 || trimmed[0] != '{' { error_invalid_json; fail-closed }`. Un archivo **vacío** (`len(trimmed)==0`) se trata igual que un JSON inválido, un `null` o un `.jsonc` (comentarios/trailing commas).
+- Antigravity crea `~/.gemini/config/mcp_config.json` **vacío** (0 bytes) recién instalado; todavía no es un objeto JSON. El caso “archivo inexistente” sí está cubierto (`StatusSkippedMissing`, `:233-237`), pero el caso “archivo vacío” no.
+- Resultado: OpenCode (objeto válido) → `updated`; Antigravity (vacío) → `error_invalid_json` *fail-closed*. `install.sh` lo trata como no fatal (`WARN`), por eso el binario y las skills quedan instalados pero Antigravity queda sin MCP.
+- El mensaje (“invalid, null or .jsonc”) oculta el caso real “archivo vacío”, dificultando el diagnóstico.
+
+### Workaround temporal
+
+1. Inicializar el archivo vacío como `{}` (con backup) y re-ejecutar `setup-mcp`:
+
+```bash
+cp -p ~/.gemini/config/mcp_config.json ~/.gemini/config/mcp_config.json.bak.manual
+printf '{}\n' > ~/.gemini/config/mcp_config.json
+~/.local/share/skills-agents-memory/bin/skills-memory --role human \
+  setup-mcp --client antigravity
+```
+
+2. O pegar manualmente el snippet `mcpServers` que imprime el instalador dentro de `~/.gemini/config/mcp_config.json`.
+
+### Siguiente paso propuesto
+
+1. En `memory/internal/setupmcp/setupmcp.go`, distinguir **archivo vacío/whitespace** de JSON inválido: si `len(trimmed)==0`, tratarlo como objeto raíz vacío `{}` e inicializar+mergear con backup, en lugar de `error_invalid_json`. Mantener *fail-closed* para `trimmed[0] != '{'` (JSONC/corrupto/null).
+2. Tests: (a) archivo vacío → `updated`/`would_update` con root `{}` (y backup creado); (b) JSONC/comentarios → `error_invalid_json` (regresión del *fail-closed* actual).
+3. Afinar el diagnóstico (`error_invalid_json`) para distinguir “vacíos/sin config” de “corrupto/JSONC” en el mensaje y en el `WARN` de `install.sh`.
+4. (Opcional) En `install.sh`, ante el caso “archivo vacío”, ofrecer inicializar `{}` automáticamente con backup en lugar de solo advertir.
+
+### Resolución (2026-12-14)
+
+- `memory/internal/setupmcp/setupmcp.go`: un archivo **vacío/whitespace** se trata como objeto raíz `{}` y se inicializa+mergea con backup; el *fail-closed* se mantiene para `.jsonc`/comentarios, `null`, arrays y JSON corrupto (`trimmed[0] != '{'`).
+- Test nuevo `TestRunEmptyConfigInitializes` (vacío → `updated` + backup + segunda corrida `unchanged`); `TestRunFailClosed` preserva la cobertura de `.jsonc`/`null`/array/truncado.
+- Verificación: `cd memory && CGO_ENABLED=0 go test ./...` (9/9) + `go vet ./...` OK.
+- Detalle: `docs/sprints/014-memoria-portable/016/adr-016-instalacion-opt-in-mcp-y-zmem.md` (`## Addendum Arquitectónico`).

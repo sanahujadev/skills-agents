@@ -150,3 +150,16 @@ Se separa limpiamente la automatización Bash de la manipulación JSON en Go (ce
 - **2026-12-10 — `Revisor Técnico`**: registro de `MS1` tras `APROBADO para merge` en `git diff --cached` (`install-memory.sh`, `test_install_memory.sh`); anexado `## 3.1`, actualizados `Estado` (`en implementación — borrador incremental; MS1 registrado`), `§6–9` e `Historial`. Evidencia: `bash -n` OK, `test_install_memory.sh` 83/83, suites repo verdes, `go test ./...` 8/8. I1 (alias como función spaces-safe) y M1–M6 integrados. `MS2`/`MS3` pendientes; sin sellar `implementado`.
 - **2026-12-10 — `Revisor Técnico`**: registro de `MS2` tras `APROBADO para merge` en `git diff --cached` (`setupmcp.go`/`setupmcp_test.go`, `main.go`/`main_test.go`, `memory/README.md`); anexado `## 3.2`, actualizados `Estado` (`en implementación — MS1–MS2 registrados`), `§6–9` e `Historial`. Evidencia: setupmcp 8 tests+7 subtests, CLI 11 tests, `go test ./...` 9/9, `go vet`/`-race` OK, suites repo verdes. `setup-mcp` antes de `store.Open`; fail-closed root/contenedor `null` integrado (M1–M6). `MS3` pendiente; sin sellar `implementado`.
 - **2026-12-10 — `Revisor Técnico`**: registro de `MS3` tras `APROBADO para merge` en `git diff --cached` (`install.sh`, `tests/test_install.sh`, `README.md`); anexado `## 3.3`, `§6–9` e `Historial` actualizados y `Estado` sellado `implementado` (último mini-sprint de `Sprint 016` y cierre de la base `014-memoria-portable`, `§7` completo). Evidencia: `bash -n` OK, `test_install.sh` 44/44 (38+6), `test_install_memory` 83/83, triad/validate/remote verdes, `go test ./...` 9/9. I1 (`OPT_TUI/OPT_DRY_RUN/OPT_YES`+`WITH_MEMORY`) e I2 (`cleanup_zmem_alias` antes del early-return) integrados; prompt post-TUI EOF→`N` y degradación `exit 0` verificados.
+
+---
+
+## Addendum Arquitectónico
+
+- **[2026-12-14] `Arquitecto` — Corrección post-cierre (`ISSUE-004`).** `setup-mcp` fallaba cerrado (`error_invalid_json`) cuando el `~/.gemini/config/mcp_config.json` de Antigravity existía **vacío (0 bytes)** —estado típico de una instalación nueva—, de modo que las entradas MCP no se configuraban (OpenCode sí, por tener un objeto válido). Se ajusta `memory/internal/setupmcp/setupmcp.go`: un archivo **vacío/whitespace** se trata como objeto raíz `{}` y se inicializa+mergea (con backup `.bak.<ts>.<4hex>`), mientras que el *fail-closed* se mantiene para `.jsonc`/comentarios, `null`, arrays y JSON corrupto (`trimmed[0] != '{'`). Test nuevo `TestRunEmptyConfigInitializes` (vacío → `updated` + backup + segunda corrida `unchanged`); `TestRunFailClosed` sigue cubriendo `.jsonc`/`null`/array/truncado. No se altera `## 3.1–3.3`; `Estado` permanece `implementado` (amplía el caso “sin config”, no cambia el contrato).
+  - Archivos: `memory/internal/setupmcp/setupmcp.go`, `memory/internal/setupmcp/setupmcp_test.go`.
+  - Verificación: `cd memory && CGO_ENABLED=0 go test ./...` (9/9) + `go vet ./...` OK (2026-12-14).
+
+---
+
+## Historial de superación
+*(Se completa únicamente si este ADR es superado en el futuro por una decisión posterior)*

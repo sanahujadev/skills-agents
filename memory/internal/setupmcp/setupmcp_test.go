@@ -344,6 +344,50 @@ func TestRunAntigravitySchema(t *testing.T) {
 	}
 }
 
+func TestRunEmptyConfigInitializes(t *testing.T) {
+	// GIVEN an empty (0-byte) Antigravity config, as a fresh install leaves it
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "mcp_config.json")
+	bin := filepath.Join(dir, "skills-memory")
+	writeFileMode(t, cfg, "", 0o600)
+
+	// WHEN merging as antigravity
+	report, err := Run(Options{Client: ClientAntigravity, BinPath: bin, AntigravityConfig: cfg})
+	// THEN it initializes {} and writes the managed entries (with a backup)
+	// WHY an empty file is "no config yet", not corrupt (ISSUE-004 / ADR-016 Addendum)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	res := report.Results[0]
+	if res.Status != StatusUpdated || res.BackupPath == "" {
+		t.Fatalf("result = %+v", res)
+	}
+	root := decodeRoot(t, cfg)
+	var container map[string]json.RawMessage
+	if err := json.Unmarshal(root["mcpServers"], &container); err != nil {
+		t.Fatalf("decode mcpServers: %v", err)
+	}
+	if len(container) != 2 {
+		t.Fatalf("mcpServers has %d entries, want 2: %+v", len(container), container)
+	}
+	for _, key := range []string{"skills-memory-architect", "skills-memory-reviewer"} {
+		if _, ok := container[key]; !ok {
+			t.Fatalf("missing %s", key)
+		}
+	}
+
+	// WHEN running again on the now-populated config
+	report, err = Run(Options{Client: ClientAntigravity, BinPath: bin, AntigravityConfig: cfg})
+	// THEN it is idempotent (unchanged)
+	// WHY setup-mcp must be safe to re-run
+	if err != nil {
+		t.Fatalf("Run again: %v", err)
+	}
+	if report.Results[0].Status != StatusUnchanged {
+		t.Fatalf("second run = %+v", report.Results[0])
+	}
+}
+
 func TestRunAllClientsAndInvalidClient(t *testing.T) {
 	// GIVEN both configs
 	dir := t.TempDir()

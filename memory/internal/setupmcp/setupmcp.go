@@ -241,16 +241,22 @@ func mergeClient(client, override, defaultPath, binPath string, dryRun bool) (Cl
 	}
 
 	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
+	// ISSUE-004: an empty (0-byte/whitespace-only) config is a legitimate
+	// "no config yet" state (e.g. a fresh Antigravity install leaves the file
+	// empty); initialize it as {} and merge. Non-empty configs that are not JSON
+	// objects (invalid/.jsonc/null/array) still fail closed.
+	if len(trimmed) > 0 && trimmed[0] != '{' {
 		res.Status = StatusErrorInvalidJSON
 		res.Message = "root is not a JSON object (invalid, null or .jsonc); failing closed"
 		return res, fmt.Errorf("%w: %s", errInvalidJSON, cfg)
 	}
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &root); err != nil || root == nil {
-		res.Status = StatusErrorInvalidJSON
-		res.Message = "invalid JSON (comments/.jsonc or corrupt); failing closed"
-		return res, fmt.Errorf("%w: %s", errInvalidJSON, cfg)
+	root := map[string]json.RawMessage{}
+	if len(trimmed) > 0 {
+		if err := json.Unmarshal(trimmed, &root); err != nil || root == nil {
+			res.Status = StatusErrorInvalidJSON
+			res.Message = "invalid JSON (comments/.jsonc or corrupt); failing closed"
+			return res, fmt.Errorf("%w: %s", errInvalidJSON, cfg)
+		}
 	}
 
 	containerMap := map[string]json.RawMessage{}
