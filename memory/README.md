@@ -291,6 +291,14 @@ CGO_ENABLED=0 go vet ./...
 The installer test validates the opt-in install and both MCP templates. It requires
 `jq` for JSON validation and fails early with a clear message if `jq` is missing.
 
+## Migration from Engram
+
+For a one-off migration from Engram (export → `go run ./cmd/engram-migrate convert`
+→ quarantine review → import) and for unifying databases across machines with
+`scrub-check` and explicit human confirmation, follow the step-by-step runbook
+[`docs/runbooks/migracion-engram-zmem.md`](../docs/runbooks/migracion-engram-zmem.md).
+It also covers per-role/MCP/UI verification and the assisted `disable-engram` cutover.
+
 ## Roadmap
 
 The MCP `stdio` transport is implemented in Sprint 012. Integration with the

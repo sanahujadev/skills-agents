@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-021 |
 | **Título** | Cutover Asistido de Engram, E2E Bidireccional PC ↔ Portátil y Runbook Multi-Equipo |
-| **Estado** | `en implementación — borrador incremental; MS1 registrado` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-12-16 |
 | **PDR de origen** | [`pdr-021-verificacion-cutover-y-runbook-multi-equipo.md`](pdr-021-verificacion-cutover-y-runbook-multi-equipo.md), aprobado tras revisión `v2` |
 | **Decisiones relacionadas** | [`../pdr-migracion-engram-skills-memory.md`](../pdr-migracion-engram-skills-memory.md) (`v2`, `aprobado`); [`../020/adr-020-migracion-engram-converter-y-cuarentena.md`](../020/adr-020-migracion-engram-converter-y-cuarentena.md) (`implementado`, `86e1179`/`6207f7c`); [`../../014-memoria-portable/014/adr-014-portabilidad-json-export-import.md`](../../014-memoria-portable/014/adr-014-portabilidad-json-export-import.md) (`Snapshot JSON v1`, sin cambios); [`../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion.md`](../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion.md) (roles/MCP, sin cambios) |
@@ -45,7 +45,20 @@ Se mantiene el aislamiento total sin modificar `skills-memory`, `setupmcp`, `por
 ### 3.1.2 Cobertura revisada en código
 - Evidencia determinista reportada (2026-12-16, MS1-021): focused 46 PASS/0 FAIL (`go test -v ./internal/engrammigrate/... ./cmd/engram-migrate/...`); `go test -race ./...` 11/11; `go test ./...` 11/11; `go vet ./...` sin hallazgos; línea base `cf9be19` verde (11/11 + vet); suites Bash `test_install.sh` 50/50 (bwrap+script), `test_install_memory.sh` 83/83, `test_zpoller.sh` 26/26, `test_validate_skills.sh` 43/43, `test_triad_skills.sh` 40/40, `test_remote_poller.sh` 840/840, `validate_skills.sh` 3 skills; `gofmt -l` vacío.
 - Auditoría estática del `git diff --cached`: exactamente 4 archivos (2 nuevos `cutover*.go`, 2 modificados `main*.go`; +1740/−3), `worktree == index`, 0 untracked; `migrate.go`/`scrub.go`/`adr_promote.go`/`migrate_test.go`, `cmd/skills-memory/**`, `internal/{domain,portable,store,query,ui,mcp,setupmcp}`, `go.mod`/`go.sum`, scripts y docs intactos.
-- `MS2` (runbook `docs/runbooks/migracion-engram-zmem.md` + `memory/README.md`) permanece **pendiente**; `Estado` no se sella `implementado`.
+- (MS2 se registra en `## 3.2`; `Estado` permanece `en implementación — borrador incremental; MS1 registrado`.)
+
+## 3.2 Registro incremental: Mini-Sprint 2
+
+### 3.2.1 Detalles técnicos y contratos implementados en MS2
+- `docs/runbooks/migracion-engram-zmem.md` (665 líneas, español neutro/profesional): runbook operativo copy-paste con Pasos 0–7: (`0`) variables de sesión `REPO_DIR`, `MIG_DIR` (`0700` fuera de Git), `DB_PATH`, `SKILLS_MEMORY`, `SKILLS_MEMORY_DB="$DB_PATH"`, `TERM_QUERY`, `umask 077`, comprobaciones y funciones `backup_memory_db` (WAL-safe: detiene clientes; `sqlite3 .backup` o copia coherente `memory.db` + `-wal`/`-shm`, permisos `0600`, parada si vacío) y `local_repo_path`/`bind_unlinked_repos`; (`1`) backup preventivo y `engram export --all` read-only `0600`; (`2`) `convert` dry-run/real con `--repo-root` reales, revisión `report.json`/ecuaciones/`input_sha256` y cuarentena; (`3`) scratch `--dry-run`, backup WAL-safe pre-import, preview y carga real + segunda corrida idempotente; (`4`) `repo add`+`ingest` para `unlinked_repos` con mapeo real y requisito Git/`--role human`/`--slug`; (`5`) verificación por roles (`architect` L3, `reviewer`/`human` L1–L3, `engineer` exit 2), FTS5, `ui` 8787/MCPs y criterio concreto de `0` prompts/`session_summary`; (`6`) unificación bidireccional PC↔portátil con `export` → `scrub-check` (`exit 0`) → confirmación humana explícita `SUBIR` → transferencia/`sha256sum -c` → backup → `import --on-conflict newest` → `bind_unlinked_repos` → idempotencia; (`7`) `disable-engram --dry-run`/`--yes`, verificación `setup-mcp --dry-run`, checklist de reglas/instrucciones locales, archivo seguro sin borrar `~/.engram/engram.db` y rollback de configs/SQLite WAL-safe.
+- `memory/README.md`: sección aditiva en inglés `## Migration from Engram` (8 líneas) antes de `## Roadmap`, con enlace relativo válido a `../docs/runbooks/migracion-engram-zmem.md`; resto de secciones/contratos intactos.
+- Ajustes A1–A2/M1–M5 integrados: backup WAL-safe con fallback coherente y rollback WAL; DB fijada por `SKILLS_MEMORY_DB` y `--db "$DB_PATH"` en todos los comandos principales (scratch con `--db "$MIG_DIR/scratch.db"`); evidencia `go test ./...` + suites; rutas reales/repo Git; `umask 077`/`chmod 600`; criterio `0` prompts/`session_summary`; README aditivo en inglés.
+
+### 3.2.2 Cobertura revisada en código
+- Evidencia determinista reportada (2026-12-16, MS2-021): `cd memory && go test ./...` 11/11; `go test -race ./...` 11/11; `go vet ./...` sin hallazgos; `git diff --check` sin errores; suites Bash `test_install.sh` 50/50 (bwrap+script), `test_install_memory.sh` 83/83, `test_zpoller.sh` 26/26, `test_validate_skills.sh` 43/43, `test_triad_skills.sh` 40/40, `test_remote_poller.sh` 840/840, `validate_skills.sh` 3 skills; expresiones `jq` del runbook verificadas 4/4 contra JSON sintético.
+- Verificación manual reportada: flags/subcomandos del runbook coinciden con `memory/cmd/engram-migrate/main.go` y `memory/cmd/skills-memory/main.go`; enlace `../docs/runbooks/migracion-engram-zmem.md` desde `memory/README.md` resuelve al archivo existente.
+- Auditoría estática del `git diff --cached`: exactamente 2 archivos (`docs/runbooks/migracion-engram-zmem.md` nuevo +665, `memory/README.md` +8), `worktree == index`, 0 untracked; `memory/cmd/**`, `memory/internal/**`, `go.mod`/`go.sum`, `docs/sprints/**`, scripts, `skills/**`, `install.sh` y `README.md` raíz intactos.
+- `MS2` es el último mini-sprint planificado de `ADR-021`: `§7` completo; `ADR-021` sellado `implementado` (Sprint `021` cerrado; iniciativa `020-migracion-engram-skills-memory` cerrada en implementación).
 
 ---
 
@@ -78,16 +91,16 @@ Se mantiene el aislamiento total sin modificar `skills-memory`, `setupmcp`, `por
 | `memory/internal/engrammigrate/cutover_test.go` | Nuevo (`MS1` registrado) — tests sociables de `DisableEngram` |
 | `memory/cmd/engram-migrate/main.go` | Modificado (`MS1` registrado) — subcomando `disable-engram` |
 | `memory/cmd/engram-migrate/main_test.go` | Modificado (`MS1` registrado) — tests CLI `disable-engram` + `TestE2EBidirectionalUnification` |
-| `docs/runbooks/migracion-engram-zmem.md` | Nuevo (`MS2` pendiente) — runbook algorítmico repetible PC ↔ portátil y cutover |
-| `memory/README.md` | Modificado (`MS2` pendiente) — enlace aditivo al runbook |
+| `docs/runbooks/migracion-engram-zmem.md` | Nuevo (`MS2` registrado) — runbook algorítmico repetible PC ↔ portátil y cutover |
+| `memory/README.md` | Modificado (`MS2` registrado) — enlace aditivo al runbook |
 
 ---
 
 ## 7. Criterio de implementación completa
 
 - [x] `MS1`: `cutover.go`, `cutover_test.go`, `disable-engram` en `main.go` y tests CLI + `TestE2EBidirectionalUnification` en `main_test.go` verificados en verde — registrado en `## 3.1`.
-- [ ] `MS2`: `docs/runbooks/migracion-engram-zmem.md` y enlace aditivo en `memory/README.md` verificados contra comandos reales del CLI — pendiente de registro en `## 3.2`.
-- [ ] Todas las suites del repositorio (`go test -race ./...`, `go vet ./...`, `test_install.sh`, `test_install_memory.sh`, `test_zpoller.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`) al 100% en verde.
+- [x] `MS2`: `docs/runbooks/migracion-engram-zmem.md` y enlace aditivo en `memory/README.md` verificados contra comandos reales del CLI — registrado en `## 3.2`.
+- [x] Todas las suites del repositorio (`go test -race ./...`, `go vet ./...`, `test_install.sh`, `test_install_memory.sh`, `test_zpoller.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`) al 100% en verde.
 
 ---
 
@@ -96,14 +109,14 @@ Se mantiene el aislamiento total sin modificar `skills-memory`, `setupmcp`, `por
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
 | MS1 | `memory/internal/engrammigrate/{cutover.go,cutover_test.go}` + `memory/cmd/engram-migrate/{main.go,main_test.go}` | Código revisado; registrado en ADR (`MS1`) |
-| MS2 | `docs/runbooks/migracion-engram-zmem.md` + `memory/README.md` | Pendiente |
+| MS2 | `docs/runbooks/migracion-engram-zmem.md` + `memory/README.md` | Código revisado; registrado en ADR (`MS2`) |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
 - **MS1** — cutover asistido + E2E bidireccional: `cutover.go` (`DisableEngram`, symlinks preservados, preflight global, claves estrictas, backups `O_EXCL` 0600), subcomando CLI `disable-engram` con guardia `--dry-run`/`--yes` y tests sociables (46 PASS) + `TestE2EBidirectionalUnification` sobre dos `*store.Store` (PC ↔ portátil, `AddRepo`, `UnlinkedRepos`, `root_path`, `query.New` por rol e idempotencia).
-- **MS2** — pendiente: runbook `docs/runbooks/migracion-engram-zmem.md` y enlace aditivo en `memory/README.md`.
+- **MS2** — runbook `docs/runbooks/migracion-engram-zmem.md` (665 líneas, Pasos 0–7, backup WAL-safe, `SKILLS_MEMORY_DB`/`--db`, unificación bidireccional con `scrub-check` + confirmación humana, cutover/rollback) + referencia aditiva en inglés en `memory/README.md`; `Sprint 021` completo.
 
 ---
 
@@ -118,3 +131,4 @@ Se mantiene el aislamiento total sin modificar `skills-memory`, `setupmcp`, `por
 
 - **2026-12-16 — `Arquitecto`**: inicialización de `ADR-021` tras sellar `PDR-021` `v2` (`aprobado`, `I1`–`I3`, `I1-v1` y `M1`–`M5` integrados); estado `en implementación`.
 - **2026-12-16 — `Revisor Técnico`**: registro de `MS1` tras `APROBADO para merge` en `git diff --cached` (4 archivos: 2 nuevos `memory/internal/engrammigrate/cutover*.go`, 2 modificados `memory/cmd/engram-migrate/main*.go`; +1740/−3); anexado `## 3.1`, actualizados `Estado` (`en implementación — borrador incremental; MS1 registrado`), `§6–10` e `Historial`. Evidencia reportada: focused 46 PASS, `go test -race ./...` 11/11, `go test ./...` 11/11, `go vet` OK, baseline `cf9be19` verde, `test_install` 50/50 (bwrap+script), `test_install_memory` 83/83, `test_zpoller` 26/26, `test_validate_skills` 43/43, `test_triad_skills` 40/40, `test_remote_poller` 840/840, `validate_skills` 3 skills, `gofmt -l` vacío. `MS2` pendiente; sin sellar `implementado`.
+- **2026-12-16 — `Revisor Técnico`**: registro de `MS2` tras `APROBADO para merge` en `git diff --cached` (2 archivos: nuevo `docs/runbooks/migracion-engram-zmem.md` +665 líneas, `memory/README.md` +8 líneas aditivas); anexado `## 3.2`, actualizados `§6–10` y `Estado` sellado `implementado` (último mini-sprint; `§7` completo; cierre Sprint 021). Evidencia reportada: `go test ./...` 11/11, `go test -race ./...` 11/11, `go vet` OK, `git diff --check` OK, `test_install` 50/50 (bwrap+script), `test_install_memory` 83/83, `test_zpoller` 26/26, `test_validate_skills` 43/43, `test_triad_skills` 40/40, `test_remote_poller` 840/840, `validate_skills` 3 skills, `jq` del runbook 4/4; verificación manual de flags/enlace relativo; `worktree == index`, 0 untracked, protected files intactos.
