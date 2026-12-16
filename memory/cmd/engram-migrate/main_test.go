@@ -9,6 +9,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -586,5 +588,507 @@ func TestCLIUsageHelpAndErrors(t *testing.T) {
 	code, _, stderr := runCLI("convert", "--in", validIn, "--dry-run", "--slug-map", validSlugMap)
 	if code != 0 || stderr != "" {
 		t.Fatalf("valid slug map rc=%d stderr=%q", code, stderr)
+	}
+}
+
+func cutoverCLIBackups(t *testing.T, path string) []string {
+	t.Helper()
+	matches, err := filepath.Glob(path + ".bak.*")
+	if err != nil {
+		t.Fatalf("glob backups: %v", err)
+	}
+	sort.Strings(matches)
+	return matches
+}
+
+func TestDisableEngramCLIHelpGuardDryRunApplyAndErrors(t *testing.T) {
+	// GIVEN OpenCode/Antigravity configs with Engram entries, a corrupt config, and malformed invocations
+	// WHEN running disable-engram via the CLI with help, missing confirmation, --dry-run, --yes, bad client/positionals
+	// THEN help exits 0 on stdout, missing --dry-run/--yes exits 2 without touching files, dry-run reports
+	//      would_update without writes/backups, --yes --client opencode updates one result with a 0600 backup,
+	//      corrupt config exits 1 fail-closed, and bad client/positionals exit 2
+	// WHY PDR-021 §4.2 and review M2: explicit guard, machine-readable JSON, deterministic exit codes and help
+	dir := t.TempDir()
+	openCodePath := filepath.Join(dir, "opencode", "opencode.json")
+	antigravityPath := filepath.Join(dir, "antigravity", "mcp_config.json")
+	openCodeContent := `{"theme":"dark","mcp":{"engram":{"command":"engram"},"context7":{"url":"https://example.invalid"},"my-engram-notes":{"note":"decoy"}}}`
+	antiContent := `{"mcpServers":{"engram":{"command":"engram"},"gentle-ai-engram_extra":{"command":"x"},"skills-memory-architect":{"command":"skills-memory"}}}`
+	writeFileT(t, openCodePath, []byte(openCodeContent))
+	writeFileT(t, antigravityPath, []byte(antiContent))
+
+	// Root and subcommand help (review M2).
+	code, stdout, stderr := runCLI("--help")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "disable-engram") {
+		t.Fatalf("root help rc=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	for _, args := range [][]string{
+		{"disable-engram", "--help"},
+		{"disable-engram", "-h"},
+		{"disable-engram", "help"},
+	} {
+		code, stdout, stderr = runCLI(args...)
+		if code != 0 || stderr != "" || !strings.Contains(stdout, "engram-migrate disable-engram") || !strings.Contains(stdout, "--dry-run") || !strings.Contains(stdout, "--yes") {
+			t.Fatalf("help %v rc=%d stdout=%q stderr=%q", args, code, stdout, stderr)
+		}
+	}
+
+	// Guard: neither --dry-run nor --yes => exit 2, no mutation/backup.
+	code, stdout, stderr = runCLI("disable-engram", "--client", "opencode", "--opencode-config", openCodePath)
+	if code != 2 {
+		t.Fatalf("guard rc=%d, want 2 (stdout=%q stderr=%q)", code, stdout, stderr)
+	}
+	if stdout != "" || !strings.Contains(stderr, "--dry-run") || !strings.Contains(stderr, "--yes") {
+		t.Fatalf("guard output stdout=%q stderr=%q", stdout, stderr)
+	}
+	if got, _ := os.ReadFile(openCodePath); string(got) != openCodeContent {
+		t.Fatalf("guard mutated config: %q", got)
+	}
+	if backups := cutoverCLIBackups(t, openCodePath); len(backups) != 0 {
+		t.Fatalf("guard created backups: %v", backups)
+	}
+
+	// Dry-run --json => exit 0, would_update, no writes/backups.
+	code, stdout, stderr = runCLI("disable-engram", "--client", "opencode", "--opencode-config", openCodePath, "--dry-run", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("dry-run rc=%d stderr=%q", code, stderr)
+	}
+	var dryReport engrammigrate.DisableEngramReport
+	if err := json.Unmarshal([]byte(stdout), &dryReport); err != nil {
+		t.Fatalf("decode dry-run report: %v\n%s", err, stdout)
+	}
+	if !dryReport.DryRun || len(dryReport.Results) != 1 {
+		t.Fatalf("dry-run report = %+v", dryReport)
+	}
+	dryRes := dryReport.Results[0]
+	if dryRes.Client != engrammigrate.ClientOpenCode || dryRes.Action != "would_update" || dryRes.ConfigPath != openCodePath ||
+		!reflect.DeepEqual(dryRes.RemovedKeys, []string{"engram"}) || dryRes.BackupPath != "" {
+		t.Fatalf("dry-run result = %+v", dryRes)
+	}
+	if got, _ := os.ReadFile(openCodePath); string(got) != openCodeContent {
+		t.Fatalf("dry-run mutated config: %q", got)
+	}
+	if backups := cutoverCLIBackups(t, openCodePath); len(backups) != 0 {
+		t.Fatalf("dry-run created backups: %v", backups)
+	}
+
+	// Human dry-run summary on antigravity.
+	code, stdout, stderr = runCLI("disable-engram", "--client", "antigravity", "--antigravity-config", antigravityPath, "--dry-run")
+	if code != 0 || stderr != "" {
+		t.Fatalf("human dry-run rc=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stdout, "disable-engram [dry-run]") || !strings.Contains(stdout, "client=antigravity") ||
+		!strings.Contains(stdout, "action=would_update") || !strings.Contains(stdout, "engram,gentle-ai-engram_extra") {
+		t.Fatalf("human dry-run stdout = %q", stdout)
+	}
+	if got, _ := os.ReadFile(antigravityPath); string(got) != antiContent {
+		t.Fatalf("human dry-run mutated config: %q", got)
+	}
+
+	// Apply --yes --json --client opencode => exit 0, exactly 1 result, non-null removed_keys, 0600 backup.
+	code, stdout, stderr = runCLI("disable-engram", "--client", "opencode", "--opencode-config", openCodePath, "--yes", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("apply rc=%d stderr=%q", code, stderr)
+	}
+	var applyReport engrammigrate.DisableEngramReport
+	if err := json.Unmarshal([]byte(stdout), &applyReport); err != nil {
+		t.Fatalf("decode apply report: %v\n%s", err, stdout)
+	}
+	if applyReport.DryRun || len(applyReport.Results) != 1 {
+		t.Fatalf("apply report = %+v", applyReport)
+	}
+	applyRes := applyReport.Results[0]
+	if applyRes.Client != engrammigrate.ClientOpenCode || applyRes.Action != "updated" ||
+		applyRes.RemovedKeys == nil || !reflect.DeepEqual(applyRes.RemovedKeys, []string{"engram"}) ||
+		applyRes.BackupPath == "" || applyRes.ContainerKey != "mcp" {
+		t.Fatalf("apply result = %+v", applyRes)
+	}
+	if mode := permOf(t, applyRes.BackupPath); mode != 0o600 {
+		t.Fatalf("backup mode = %o, want 600", mode)
+	}
+	if got, _ := os.ReadFile(applyRes.BackupPath); string(got) != openCodeContent {
+		t.Fatalf("backup content = %q", got)
+	}
+	var updated map[string]any
+	updatedRaw, err := os.ReadFile(openCodePath)
+	if err != nil {
+		t.Fatalf("read updated config: %v", err)
+	}
+	if err := json.Unmarshal(updatedRaw, &updated); err != nil {
+		t.Fatalf("decode updated config: %v", err)
+	}
+	mcpMap, _ := updated["mcp"].(map[string]any)
+	if _, exists := mcpMap["engram"]; exists {
+		t.Fatal("engram key not removed from OpenCode config")
+	}
+	if _, exists := mcpMap["context7"]; !exists {
+		t.Fatal("context7 key lost from OpenCode config")
+	}
+	if _, exists := mcpMap["my-engram-notes"]; !exists {
+		t.Fatal("decoy my-engram-notes key lost from OpenCode config")
+	}
+	if updated["theme"] != "dark" {
+		t.Fatalf("root theme changed: %#v", updated["theme"])
+	}
+	if got, _ := os.ReadFile(antigravityPath); string(got) != antiContent {
+		t.Fatalf("opencode-only run mutated antigravity config: %q", got)
+	}
+	if backups := cutoverCLIBackups(t, antigravityPath); len(backups) != 0 {
+		t.Fatalf("opencode-only run created antigravity backups: %v", backups)
+	}
+
+	// Missing config reports not_found with non-null empty removed_keys.
+	missingPath := filepath.Join(dir, "missing", "mcp_config.json")
+	code, stdout, stderr = runCLI("disable-engram", "--client", "antigravity", "--antigravity-config", missingPath, "--dry-run", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("not_found rc=%d stderr=%q", code, stderr)
+	}
+	var missingReport engrammigrate.DisableEngramReport
+	if err := json.Unmarshal([]byte(stdout), &missingReport); err != nil {
+		t.Fatalf("decode not_found report: %v\n%s", err, stdout)
+	}
+	if len(missingReport.Results) != 1 || missingReport.Results[0].Action != "not_found" ||
+		missingReport.Results[0].RemovedKeys == nil || len(missingReport.Results[0].RemovedKeys) != 0 {
+		t.Fatalf("not_found report = %+v", missingReport)
+	}
+	if strings.Contains(stdout, `"removed_keys": null`) {
+		t.Fatalf("not_found removed_keys must not be null: %s", stdout)
+	}
+
+	// Corrupt config => exit 1 fail-closed without mutation or backup.
+	corruptPath := filepath.Join(dir, "corrupt.json")
+	corruptContent := "{\"mcp\": {\"engram\": {}}} // invalid jsonc\n"
+	writeFileT(t, corruptPath, []byte(corruptContent))
+	code, stdout, stderr = runCLI("disable-engram", "--client", "opencode", "--opencode-config", corruptPath, "--yes", "--json")
+	if code != 1 {
+		t.Fatalf("corrupt rc=%d, want 1 (stdout=%q stderr=%q)", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "disable-engram") {
+		t.Fatalf("corrupt stderr = %q", stderr)
+	}
+	if got, _ := os.ReadFile(corruptPath); string(got) != corruptContent {
+		t.Fatalf("corrupt config mutated: %q", got)
+	}
+	if backups := cutoverCLIBackups(t, corruptPath); len(backups) != 0 {
+		t.Fatalf("corrupt config created backups: %v", backups)
+	}
+
+	// Invalid client and positional arguments => exit 2.
+	freshPath := filepath.Join(dir, "fresh.json")
+	writeFileT(t, freshPath, []byte(openCodeContent))
+	for _, args := range [][]string{
+		{"disable-engram", "--client", "foo", "--opencode-config", freshPath, "--dry-run"},
+		{"disable-engram", "--opencode-config", freshPath, "--dry-run", "extra"},
+		{"disable-engram", "extra", "--opencode-config", freshPath, "--dry-run"},
+		{"disable-engram", "--opencode-config", freshPath, "--dry-run", "--unknown"},
+	} {
+		code, _, stderr = runCLI(args...)
+		if code != 2 {
+			t.Fatalf("args %v rc=%d, want 2 (stderr=%q)", args, code, stderr)
+		}
+	}
+	if got, _ := os.ReadFile(freshPath); string(got) != openCodeContent {
+		t.Fatalf("usage error mutated config: %q", got)
+	}
+	if backups := cutoverCLIBackups(t, freshPath); len(backups) != 0 {
+		t.Fatalf("usage error created backups: %v", backups)
+	}
+}
+
+func reposBySlugT(t *testing.T, st *store.Store, ctx context.Context) map[string]domain.Repo {
+	t.Helper()
+	repos, err := st.ListRepos(ctx)
+	if err != nil {
+		t.Fatalf("ListRepos: %v", err)
+	}
+	out := make(map[string]domain.Repo, len(repos))
+	for _, r := range repos {
+		out[r.Slug] = r
+	}
+	return out
+}
+
+func recallNodeSetT(t *testing.T, st *store.Store, ctx context.Context, role domain.Role, q string) (map[string]domain.Node, []string) {
+	t.Helper()
+	nodes, err := query.New(st).Recall(ctx, role, query.RecallParams{Query: q, Limit: 100})
+	if err != nil {
+		t.Fatalf("Recall(%s): %v", role, err)
+	}
+	byID := make(map[string]domain.Node, len(nodes))
+	ids := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+		ids = append(ids, n.ID)
+	}
+	sort.Strings(ids)
+	return byID, ids
+}
+
+func TestE2EBidirectionalUnification(t *testing.T) {
+	// GIVEN two independent stores (PC and laptop) with different root_path values for skills-agents,
+	//       a converted Engram snapshot (L2/L3 nodes + supersedes edge + second repo agentes-n8n) and
+	//       a laptop-only L3 fact
+	// WHEN exporting/scanning/importing PC -> laptop, linking unlinked repos, exporting/importing laptop -> PC,
+	//      re-importing both directions, and querying role projections
+	// THEN UnlinkedRepos is exact, local root_path values are preserved, the laptop fact reaches PC,
+	//      re-imports are idempotent (0 inserted/updated), and architect/reviewer/human Recall sets converge
+	//      while per-machine L1 repo:<slug> nodes stay local
+	// WHY PDR-021 §4.3 / RF-07 defines the bidirectional unification contract over portable + store + query
+	ctx := context.Background()
+	tmp := t.TempDir()
+	pcSkillsDir := filepath.Join(tmp, "pc", "skills-agents")
+	laptopSkillsDir := filepath.Join(tmp, "laptop", "work", "skills-agents")
+	laptopN8nDir := filepath.Join(tmp, "laptop", "work", "agentes-n8n")
+	for _, d := range []string{pcSkillsDir, laptopSkillsDir, laptopN8nDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	pcStore, err := store.Open(filepath.Join(tmp, "pc.db"))
+	if err != nil {
+		t.Fatalf("open pc store: %v", err)
+	}
+	defer func() { _ = pcStore.Close() }()
+	laptopStore, err := store.Open(filepath.Join(tmp, "laptop.db"))
+	if err != nil {
+		t.Fatalf("open laptop store: %v", err)
+	}
+	defer func() { _ = laptopStore.Close() }()
+
+	if err := pcStore.AddRepo(ctx, domain.Repo{Slug: "sanahujadev/skills-agents", RootPath: pcSkillsDir}); err != nil {
+		t.Fatalf("pc AddRepo: %v", err)
+	}
+	if err := laptopStore.AddRepo(ctx, domain.Repo{Slug: "sanahujadev/skills-agents", RootPath: laptopSkillsDir}); err != nil {
+		t.Fatalf("laptop AddRepo: %v", err)
+	}
+
+	// Convert an Engram export and import it into PC.
+	export := engrammigrate.EngramExport{
+		Version:    "0.2.0",
+		ExportedAt: "2026-12-16T00:00:00Z",
+		Observations: []engrammigrate.EngramObservation{
+			{ID: 1, Type: "pattern", Project: "skills-agents", SyncID: "pc-l2-a", Title: "Unification invariant alpha", Content: "unification body alpha", CreatedAt: "2026-12-16T01:00:00Z", UpdatedAt: "2026-12-16T01:00:00Z"},
+			{ID: 2, Type: "bugfix", Project: "skills-agents", SyncID: "pc-l2-b", Title: "Unification incident beta", Content: "unification body beta", CreatedAt: "2026-12-16T01:00:00Z", UpdatedAt: "2026-12-16T02:00:00Z"},
+			{ID: 3, Type: "architecture", Project: "skills-agents", SyncID: "pc-l3-a", Title: "Unification architecture gamma", Content: "unification body gamma", CreatedAt: "2026-12-16T01:00:00Z", UpdatedAt: "2026-12-16T01:00:00Z"},
+			{ID: 4, Type: "pattern", Project: "agentes-n8n", SyncID: "n8n-l2", Title: "Unification n8n invariant", Content: "unification body n8n", CreatedAt: "2026-12-16T01:00:00Z", UpdatedAt: "2026-12-16T01:00:00Z"},
+		},
+		Relations: []engrammigrate.EngramRelation{
+			{SyncID: "pc-rel-1", SourceID: "pc-l2-a", TargetID: "pc-l2-b", Relation: "supersedes", Reason: "newer invariant", CreatedAt: "2026-12-16T03:00:00Z"},
+		},
+	}
+	inPath := filepath.Join(tmp, "export.json")
+	writeFileT(t, inPath, mustMarshalT(t, export))
+	snapPath := filepath.Join(tmp, "converted", "snap.json")
+	reportPath := filepath.Join(tmp, "converted", "report.json")
+	quarantinePath := filepath.Join(tmp, "converted", "quarantine.md")
+	code, _, stderr := runCLI("convert", "--in", inPath, "--out", snapPath, "--report", reportPath, "--quarantine", quarantinePath)
+	if code != 0 {
+		t.Fatalf("convert rc=%d stderr=%q", code, stderr)
+	}
+	convertedSnap, err := portable.ReadSnapshotFile(snapPath)
+	if err != nil {
+		t.Fatalf("ReadSnapshotFile: %v", err)
+	}
+	if len(convertedSnap.Nodes) != 4 || len(convertedSnap.Edges) != 1 || len(convertedSnap.Repos) != 2 {
+		t.Fatalf("converted snapshot counts nodes=%d edges=%d repos=%d", len(convertedSnap.Nodes), len(convertedSnap.Edges), len(convertedSnap.Repos))
+	}
+	pcInitialImport, err := portable.Import(ctx, pcStore.DB(), convertedSnap, portable.ImportOptions{OnConflict: portable.ConflictNewest})
+	if err != nil {
+		t.Fatalf("pc initial Import: %v", err)
+	}
+	if pcInitialImport.Nodes.Inserted != 4 || pcInitialImport.Edges.Inserted != 1 {
+		t.Fatalf("pc initial import = %+v", pcInitialImport)
+	}
+	if !reflect.DeepEqual(pcInitialImport.UnlinkedRepos, []string{"sanahujadev/agentes-n8n"}) {
+		t.Fatalf("pc initial UnlinkedRepos = %v", pcInitialImport.UnlinkedRepos)
+	}
+
+	// Laptop-only L3 fact (newer updated_at and unique ID).
+	slugSkills := "sanahujadev/skills-agents"
+	laptopNodeID := "laptop:contract:unification"
+	if err := laptopStore.UpsertNode(ctx, domain.Node{
+		ID:        laptopNodeID,
+		Layer:     domain.LayerMacro,
+		Kind:      domain.KindContract,
+		RepoSlug:  &slugSkills,
+		Title:     "Unification laptop solution",
+		Body:      "unification laptop body",
+		Source:    "laptop:manual",
+		Status:    domain.StatusActive,
+		CreatedAt: "2026-12-17T00:00:00Z",
+		UpdatedAt: "2026-12-17T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("laptop UpsertNode: %v", err)
+	}
+
+	// PC -> laptop.
+	snapPC, err := portable.Export(ctx, pcStore.DB(), portable.ExportOptions{Layers: []int{2, 3}})
+	if err != nil {
+		t.Fatalf("Export PC: %v", err)
+	}
+	if findings := engrammigrate.ScanSnapshot(snapPC); len(findings) != 0 {
+		t.Fatalf("snapPC scrub findings = %+v", findings)
+	}
+	if len(snapPC.Nodes) != 4 || len(snapPC.Edges) != 1 || len(snapPC.Repos) != 2 {
+		t.Fatalf("snapPC counts nodes=%d edges=%d repos=%d", len(snapPC.Nodes), len(snapPC.Edges), len(snapPC.Repos))
+	}
+	pcToLaptop, err := portable.Import(ctx, laptopStore.DB(), snapPC, portable.ImportOptions{OnConflict: portable.ConflictNewest})
+	if err != nil {
+		t.Fatalf("Import PC -> laptop: %v", err)
+	}
+	if pcToLaptop.Nodes.Inserted != 4 || pcToLaptop.Edges.Inserted != 1 || pcToLaptop.Repos.Inserted != 1 {
+		t.Fatalf("pc->laptop report = %+v", pcToLaptop)
+	}
+	wantUnlinked := []string{"sanahujadev/agentes-n8n"}
+	if !reflect.DeepEqual(pcToLaptop.UnlinkedRepos, wantUnlinked) {
+		t.Fatalf("pc->laptop UnlinkedRepos = %v, want %v", pcToLaptop.UnlinkedRepos, wantUnlinked)
+	}
+	laptopRepos := reposBySlugT(t, laptopStore, ctx)
+	if got := laptopRepos[slugSkills].RootPath; got != laptopSkillsDir {
+		t.Fatalf("laptop skills-agents root_path = %q, want %q", got, laptopSkillsDir)
+	}
+	laptopSkillRepo, err := laptopStore.GetRepo(ctx, slugSkills)
+	if err != nil || laptopSkillRepo.RootPath != laptopSkillsDir {
+		t.Fatalf("laptop GetRepo skills-agents = %+v, err=%v", laptopSkillRepo, err)
+	}
+	if err := laptopStore.AddRepo(ctx, domain.Repo{Slug: "sanahujadev/agentes-n8n", RootPath: laptopN8nDir}); err != nil {
+		t.Fatalf("laptop AddRepo n8n: %v", err)
+	}
+	laptopRepos = reposBySlugT(t, laptopStore, ctx)
+	if got := laptopRepos["sanahujadev/agentes-n8n"].RootPath; got != laptopN8nDir {
+		t.Fatalf("laptop n8n root_path = %q, want %q", got, laptopN8nDir)
+	}
+	if n8nRepoNode, err := laptopStore.GetNode(ctx, "repo:sanahujadev/agentes-n8n"); err != nil || n8nRepoNode.Layer != domain.LayerHard || n8nRepoNode.Kind != domain.KindRepo {
+		t.Fatalf("laptop L1 n8n node = %+v, err=%v", n8nRepoNode, err)
+	}
+
+	// Laptop -> PC.
+	snapLaptop, err := portable.Export(ctx, laptopStore.DB(), portable.ExportOptions{Layers: []int{2, 3}})
+	if err != nil {
+		t.Fatalf("Export laptop: %v", err)
+	}
+	if findings := engrammigrate.ScanSnapshot(snapLaptop); len(findings) != 0 {
+		t.Fatalf("snapLaptop scrub findings = %+v", findings)
+	}
+	if len(snapLaptop.Nodes) != 5 || len(snapLaptop.Edges) != 1 {
+		t.Fatalf("snapLaptop counts nodes=%d edges=%d", len(snapLaptop.Nodes), len(snapLaptop.Edges))
+	}
+	for _, n := range snapLaptop.Nodes {
+		if n.Layer == 1 {
+			t.Fatalf("snapLaptop unexpectedly exported L1 node %s (ref_only=%v)", n.ID, n.RefOnly)
+		}
+	}
+	laptopToPC, err := portable.Import(ctx, pcStore.DB(), snapLaptop, portable.ImportOptions{OnConflict: portable.ConflictNewest})
+	if err != nil {
+		t.Fatalf("Import laptop -> PC: %v", err)
+	}
+	if laptopToPC.Nodes.Inserted != 1 || laptopToPC.Nodes.Updated != 0 || laptopToPC.Edges.Inserted != 0 || laptopToPC.Edges.Updated != 0 {
+		t.Fatalf("laptop->PC report = %+v", laptopToPC)
+	}
+	if len(laptopToPC.UnlinkedRepos) != 0 {
+		t.Fatalf("laptop->PC UnlinkedRepos = %v, want empty", laptopToPC.UnlinkedRepos)
+	}
+	if gotNode, err := pcStore.GetNode(ctx, laptopNodeID); err != nil || gotNode.Layer != domain.LayerMacro || gotNode.Kind != domain.KindContract {
+		t.Fatalf("pc laptop node = %+v, err=%v", gotNode, err)
+	}
+	pcRepos := reposBySlugT(t, pcStore, ctx)
+	if got := pcRepos[slugSkills].RootPath; got != pcSkillsDir {
+		t.Fatalf("pc skills-agents root_path = %q, want %q", got, pcSkillsDir)
+	}
+	pcSkillRepo, err := pcStore.GetRepo(ctx, slugSkills)
+	if err != nil || pcSkillRepo.RootPath != pcSkillsDir {
+		t.Fatalf("pc GetRepo skills-agents = %+v, err=%v", pcSkillRepo, err)
+	}
+
+	// Convergence and idempotency in both directions.
+	pcReimport, err := portable.Import(ctx, pcStore.DB(), snapLaptop, portable.ImportOptions{OnConflict: portable.ConflictNewest})
+	if err != nil {
+		t.Fatalf("pc re-import: %v", err)
+	}
+	if pcReimport.Nodes.Inserted != 0 || pcReimport.Nodes.Updated != 0 || pcReimport.Edges.Inserted != 0 || pcReimport.Edges.Updated != 0 {
+		t.Fatalf("pc re-import not idempotent: %+v", pcReimport)
+	}
+	laptopReimport, err := portable.Import(ctx, laptopStore.DB(), snapPC, portable.ImportOptions{OnConflict: portable.ConflictNewest})
+	if err != nil {
+		t.Fatalf("laptop re-import: %v", err)
+	}
+	if laptopReimport.Nodes.Inserted != 0 || laptopReimport.Nodes.Updated != 0 || laptopReimport.Edges.Inserted != 0 || laptopReimport.Edges.Updated != 0 {
+		t.Fatalf("laptop re-import not idempotent: %+v", laptopReimport)
+	}
+
+	// Local L1 repo:<slug> nodes stay per-machine (PC only linked skills-agents; laptop linked both).
+	if n, err := pcStore.GetNode(ctx, "repo:"+slugSkills); err != nil || n.Layer != domain.LayerHard || n.Kind != domain.KindRepo {
+		t.Fatalf("pc L1 skills-agents node = %+v, err=%v", n, err)
+	}
+	if _, err := pcStore.GetNode(ctx, "repo:sanahujadev/agentes-n8n"); !errors.Is(err, store.ErrNodeNotFound) {
+		t.Fatalf("pc unexpectedly has local L1 n8n node: err=%v", err)
+	}
+	for _, slug := range []string{slugSkills, "sanahujadev/agentes-n8n"} {
+		if n, err := laptopStore.GetNode(ctx, "repo:"+slug); err != nil || n.Layer != domain.LayerHard || n.Kind != domain.KindRepo {
+			t.Fatalf("laptop L1 %s node = %+v, err=%v", slug, n, err)
+		}
+	}
+
+	// Role projections converge for L3 (architect) and L2-L3 (reviewer/human), with 0 L1/L2 for architect.
+	archPC, archPCIDs := recallNodeSetT(t, pcStore, ctx, domain.RoleArchitect, "unification")
+	archLaptop, archLaptopIDs := recallNodeSetT(t, laptopStore, ctx, domain.RoleArchitect, "unification")
+	if !reflect.DeepEqual(archPCIDs, archLaptopIDs) {
+		t.Fatalf("architect IDs differ: pc=%v laptop=%v", archPCIDs, archLaptopIDs)
+	}
+	if len(archPCIDs) != 2 {
+		t.Fatalf("architect results = %v, want 2 L3 nodes", archPCIDs)
+	}
+	for _, set := range []map[string]domain.Node{archPC, archLaptop} {
+		for id, n := range set {
+			if n.Layer != domain.LayerMacro {
+				t.Fatalf("architect saw non-L3 node %s (layer=%d)", id, n.Layer)
+			}
+			if strings.HasPrefix(id, "repo:") {
+				t.Fatalf("architect saw L1 repo node %s", id)
+			}
+		}
+	}
+	wantArch := map[string]bool{
+		"engram:sync:pc-l3-a": true,
+		laptopNodeID:          true,
+	}
+	for id := range archPC {
+		if !wantArch[id] {
+			t.Fatalf("unexpected architect node %s", id)
+		}
+	}
+	for id := range wantArch {
+		if _, ok := archPC[id]; !ok {
+			t.Fatalf("missing architect node %s", id)
+		}
+	}
+
+	wantReviewerIDs := []string{
+		"engram:sync:n8n-l2",
+		"engram:sync:pc-l2-a",
+		"engram:sync:pc-l2-b",
+		"engram:sync:pc-l3-a",
+		laptopNodeID,
+	}
+	sort.Strings(wantReviewerIDs)
+	for _, role := range []domain.Role{domain.RoleReviewer, domain.RoleHuman} {
+		pcSet, pcIDs := recallNodeSetT(t, pcStore, ctx, role, "unification")
+		laptopSet, laptopIDs := recallNodeSetT(t, laptopStore, ctx, role, "unification")
+		if !reflect.DeepEqual(pcIDs, laptopIDs) {
+			t.Fatalf("%s IDs differ: pc=%v laptop=%v", role, pcIDs, laptopIDs)
+		}
+		if !reflect.DeepEqual(pcIDs, wantReviewerIDs) {
+			t.Fatalf("%s IDs = %v, want %v", role, pcIDs, wantReviewerIDs)
+		}
+		for _, set := range []map[string]domain.Node{pcSet, laptopSet} {
+			for id, n := range set {
+				if n.Layer != domain.LayerGranular && n.Layer != domain.LayerMacro {
+					t.Fatalf("%s saw unexpected layer %d for %s", role, n.Layer, id)
+				}
+				if strings.HasPrefix(id, "repo:") {
+					t.Fatalf("%s saw local L1 repo node %s", role, id)
+				}
+			}
+		}
 	}
 }

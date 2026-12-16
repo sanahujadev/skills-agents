@@ -23,9 +23,10 @@ import (
 const usageRoot = `Usage: engram-migrate <command> [options]
 
 Commands:
-  convert      Convert an engram export (0.2.0) into Snapshot JSON v1 + report.json + quarantine.md
-  scrub-check  Scan a Snapshot JSON v1 for potential secrets/PII
-  -h, --help   Show this help and exit 0
+  convert        Convert an engram export (0.2.0) into Snapshot JSON v1 + report.json + quarantine.md
+  scrub-check    Scan a Snapshot JSON v1 for potential secrets/PII
+  disable-engram Remove Engram entries from OpenCode/Antigravity MCP configs with backups
+  -h, --help     Show this help and exit 0
 
 Exit codes:
   0 success / clean scrub-check
@@ -57,6 +58,24 @@ Options:
 Exit codes: 0 clean, 1 I/O or invalid snapshot, 2 usage error, 3 findings.
 `
 
+const usageDisableEngram = `Usage: engram-migrate disable-engram [options]
+
+Removes only exact Engram MCP entries (engram, gentle-ai-engram,
+gentle-ai-engram_engram, gentle-ai-engram_*) from the selected client configs,
+preserving other servers and root keys. Requires --dry-run or --yes.
+
+Options:
+  --client <name>             opencode | antigravity | all (default "all")
+  --opencode-config <path>    default ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json
+  --antigravity-config <path> default $HOME/.gemini/config/mcp_config.json
+  --dry-run                   Preview changes without writing or creating backups
+  --yes                       Confirm writes (creates 0600 .bak.<ts>.<4hex> backups)
+  --json                      Emit the report as JSON on stdout
+  -h, --help                  Show this help and exit 0
+
+Exit codes: 0 success, 1 I/O or invalid config, 2 usage/confirmation error.
+`
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -75,6 +94,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runConvert(args[1:], stdout, stderr)
 	case "scrub-check":
 		return runScrubCheck(args[1:], stdout, stderr)
+	case "disable-engram":
+		return runDisableEngram(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "engram-migrate: unknown subcommand %q\n", args[0])
 		return 2
@@ -342,4 +363,78 @@ func writeFileAtomic0600(path string, data []byte) error {
 	}
 	ok = true
 	return nil
+}
+
+func runDisableEngram(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "help" {
+		fmt.Fprint(stdout, usageDisableEngram)
+		return 0
+	}
+	fs := flag.NewFlagSet("disable-engram", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {}
+
+	var client, openCodeConfig, antigravityConfig string
+	var dryRun, yes, jsonOut bool
+	fs.StringVar(&client, "client", "all", "opencode | antigravity | all")
+	fs.StringVar(&openCodeConfig, "opencode-config", "", "OpenCode config path")
+	fs.StringVar(&antigravityConfig, "antigravity-config", "", "Antigravity config path")
+	fs.BoolVar(&dryRun, "dry-run", false, "preview without writing")
+	fs.BoolVar(&yes, "yes", false, "confirm writes")
+	fs.BoolVar(&jsonOut, "json", false, "JSON output")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stdout, usageDisableEngram)
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "disable-engram: unexpected positional arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
+	if !dryRun && !yes {
+		fmt.Fprintln(stderr, "disable-engram: refusing to modify configs without confirmation; pass --dry-run to preview or --yes to write with backups")
+		return 2
+	}
+
+	report, err := engrammigrate.DisableEngram(engrammigrate.DisableEngramOptions{
+		Client:            engrammigrate.CutoverClient(client),
+		OpenCodeConfig:    openCodeConfig,
+		AntigravityConfig: antigravityConfig,
+		DryRun:            dryRun,
+	})
+	if err != nil {
+		if errors.Is(err, engrammigrate.ErrInvalidCutoverClient) {
+			fmt.Fprintf(stderr, "disable-engram: %v\n", err)
+			return 2
+		}
+		fmt.Fprintf(stderr, "disable-engram: %v\n", err)
+		return 1
+	}
+
+	if jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(report); err != nil {
+			fmt.Fprintf(stderr, "disable-engram: encode output: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	mode := "applied"
+	if report.DryRun {
+		mode = "dry-run"
+	}
+	fmt.Fprintf(stdout, "disable-engram [%s]: %d result(s)\n", mode, len(report.Results))
+	for _, res := range report.Results {
+		fmt.Fprintf(stdout, "- client=%s action=%s config=%s container=%s removed=%s\n",
+			res.Client, res.Action, res.ConfigPath, res.ContainerKey, strings.Join(res.RemovedKeys, ","))
+		if res.BackupPath != "" {
+			fmt.Fprintf(stdout, "  backup=%s\n", res.BackupPath)
+		}
+	}
+	return 0
 }
