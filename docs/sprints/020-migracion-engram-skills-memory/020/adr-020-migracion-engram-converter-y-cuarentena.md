@@ -4,10 +4,10 @@
 |---|---|
 | **ID** | ADR-020 |
 | **Título** | Converter *One-Off* Engram → `Snapshot JSON v1`, Cuarentena, Scrub y Promoción por ADRs |
-| **Estado** | `en implementación` |
+| **Estado** | `en implementación — borrador incremental; MS1 registrado` |
 | **Fecha** | 2026-12-16 |
 | **PDR de origen** | [`pdr-020-migracion-engram-converter-y-cuarentena.md`](pdr-020-migracion-engram-converter-y-cuarentena.md), aprobado tras revisión `v1` |
-| **Decisiones relacionadas** | [`../pdr-migracion-engram-skills-memory.md`](../pdr-migracion-engram-skills-memory.md) (`v2`, `aprobado`); [`../../014-memoria-portable/014/adr-014-portabilidad-json-export-import.md`](../../014-memoria-portable/014/adr-014-portabilidad-json-export-import.md) (`Snapshot JSON v1`, sin cambios); [`../../011-memoria-arquitectonica-mcp/012/adr-012-contrato-capas-roles-mcp.md`](../../011-memoria-arquitectonica-mcp/012/adr-012-contrato-capas-roles-mcp.md) (matriz de roles y capas, sin cambios) |
+| **Decisiones relacionadas** | [`../pdr-migracion-engram-skills-memory.md`](../pdr-migracion-engram-skills-memory.md) (`v2`, `aprobado`); [`../../014-memoria-portable/014/adr-014-portabilidad-json-export-import.md`](../../014-memoria-portable/014/adr-014-portabilidad-json-export-import.md) (`Snapshot JSON v1`, sin cambios); [`../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion.md`](../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion.md) (matriz de roles y capas, sin cambios) |
 
 ---
 
@@ -28,7 +28,19 @@ Se implementa la herramienta *one-off* de forma completamente aislada dentro del
 
 > `@Arquitecto` inicializa este ADR (`§1, §2, §4, §5` y tablas base) al aprobarse el PDR técnico. `@Revisor Técnico` anexa `## 3.1`..`## 3.X` al emitir `APROBADO para merge`, actualiza `Estado`, `§6–10` e `Historial`, y sella `implementado` al aprobar el último mini-sprint.
 
-*(Pendiente de registro incremental por `@Revisor Técnico` tras aprobación de MS1 y MS2.)*
+## 3.1 Registro incremental: Mini-Sprint 1
+
+### 3.1.1 Detalles técnicos y contratos implementados en MS1
+- `memory/internal/engrammigrate/migrate.go`: API exportada (`DefaultSlugMap`, `ValidateSlugMap`, `ParseExport`, `ConvertBytes`, `Convert`, `RenderQuarantineMarkdown`) y DTOs/JSON tags exactos (`Report`, `QuarantineItem`, findings); parseo `engram export` 0.2.0 con `relations`; normalización de timestamps a RFC3339 UTC; mapa explícito verificado de slugs; filtrado determinista (`soft_deleted` defensivo, `session_summary`, `unmapped_project`, `missing_title_or_content`, `unknown_or_ambiguous_type`, `invalid_timestamp`); IDs/procedencia cross-máquina por `topic_key → sync_id → hash` y `sync_id`; cabecera `Snapshot v1` (`SchemaVersion`, `ExportedAt`, `Filters{Layers:[2,3]}`); orden determinista de Repos/Nodes/Edges/Quarantine/Promotions/SkippedDetails; mapeo `supersedes` (`source_id → FromID`, `target_id → ToID`) con validación de extremos/capa/timestamp/dedupe y reporte de no soportadas/omitidas; `portable.ValidateSnapshot` y ambas ecuaciones de cuadre.
+- `memory/internal/engrammigrate/scrub.go`: `ScrubText`/`ScanSnapshot` con RE2 puro, 8 categorías, exclusión `@example.com`/`@example.org` en lógica Go, contadores por categoría y sin exponer valores secretos.
+- `memory/internal/engrammigrate/adr_promote.go`: escáner restringido a `<repo_root>/docs/sprints/**/adr-*.md` (archivos regulares, 0 escaneo de código), parser estricto de estado exacto `implementado` en primeras 60 líneas y matcher determinista `ADR|PDR-S?NNN` por `repo_slug`; evidencia ordenada por `node_id` y `adr_corpus` ordenado.
+- `memory/internal/engrammigrate/migrate_test.go`: 8 tests sociables `GIVEN/WHEN/THEN/WHY` (fixture 0.2.0 con `relations`, bordes de cuarentena, dirección/skips de relaciones, determinismo mismo-hash/reordenado, dedupe/`deleted_at`, scrub y `ScanSnapshot`, promoción ADR sin escaneo de código, API `DefaultSlugMap`/`ValidateSlugMap`/`ParseExport`/render).
+- `MS2` (CLI `memory/cmd/engram-migrate` + `main_test.go` y E2E) permanece **pendiente**; `Estado` no se sella `implementado`.
+
+### 3.1.2 Cobertura revisada en código
+- Evidencia determinista reportada (2026-12-16, MS1-020): `cd memory && go test -v ./internal/engrammigrate/...` 8/8 PASS; `go test -race ./...` 10/10 paquetes ok; `go test ./...` 10/10; `go vet ./...` sin hallazgos; línea base `5d5b65f` verde; suites Bash `test_install.sh` 50/50 (bwrap+script), `test_install_memory.sh` 83/83, `test_zpoller.sh` 26/26, `test_remote_poller.sh` 840/840, `test_validate_skills.sh` 43/43, `test_triad_skills.sh` 40/40, `validate_skills.sh` 3 skills.
+- Auditoría estática del `git diff --cached`: exactamente 4 archivos nuevos (+1983 líneas), `worktree == index`, 0 untracked, protected files (`go.mod`, `go.sum`, `store`, `portable`, `domain`, `skills-memory`, `install.sh`) intactos; `MS2` y suites de cierre final pendientes.
+- Se corrigió en este registro el enlace de ADR-012 (referencia correcta `adr-012-servidor-mcp-stdio-y-curacion.md`); sin cambio de alcance.
 
 ---
 
@@ -58,10 +70,10 @@ Se implementa la herramienta *one-off* de forma completamente aislada dentro del
 
 | Módulo | Tipo de cambio |
 |---|---|
-| `memory/internal/engrammigrate/migrate.go` | Nuevo (`MS1` pendiente) — parseo `0.2.0` + `relations`, clasificación, cuarentena, snapshot determinista |
-| `memory/internal/engrammigrate/scrub.go` | Nuevo (`MS1` pendiente) — scrub RE2 para snapshot, cuarentena y `ScanSnapshot` |
-| `memory/internal/engrammigrate/adr_promote.go` | Nuevo (`MS1` pendiente) — escáner `docs/sprints/**/adr-*.md` estado `implementado` (0 código) |
-| `memory/internal/engrammigrate/migrate_test.go` | Nuevo (`MS1` pendiente) — tests unitarios/sociables con fixture real (`relations` incluidas) |
+| `memory/internal/engrammigrate/migrate.go` | Nuevo (`MS1` registrado) — parseo `0.2.0` + `relations`, clasificación, cuarentena, snapshot determinista |
+| `memory/internal/engrammigrate/scrub.go` | Nuevo (`MS1` registrado) — scrub RE2 para snapshot, cuarentena y `ScanSnapshot` |
+| `memory/internal/engrammigrate/adr_promote.go` | Nuevo (`MS1` registrado) — escáner `docs/sprints/**/adr-*.md` estado `implementado` (0 código) |
+| `memory/internal/engrammigrate/migrate_test.go` | Nuevo (`MS1` registrado) — tests unitarios/sociables con fixture real (`relations` incluidas) |
 | `memory/cmd/engram-migrate/main.go` | Nuevo (`MS2` pendiente) — CLI standalone `convert` y `scrub-check` |
 | `memory/cmd/engram-migrate/main_test.go` | Nuevo (`MS2` pendiente) — tests CLI y E2E (`portable.Import` + `query.Service` + `domain.ParseRole`) |
 
@@ -69,7 +81,7 @@ Se implementa la herramienta *one-off* de forma completamente aislada dentro del
 
 ## 7. Criterio de implementación completa
 
-- [ ] `MS1`: paquete `memory/internal/engrammigrate` y `migrate_test.go` verificados en verde (`go test ./...`, `go vet ./...`) — pendiente de registro en `## 3.1`.
+- [x] `MS1`: paquete `memory/internal/engrammigrate` y `migrate_test.go` verificados en verde (`go test ./...`, `go vet ./...`) — registrado en `## 3.1`.
 - [ ] `MS2`: CLI `memory/cmd/engram-migrate` y `main_test.go` (E2E `portable.Import` + proyecciones `query.Service` + rechazo `engineer`) verificados en verde sin tocar `skills-memory` ni `go.mod` — pendiente de registro en `## 3.2`.
 - [ ] Todas las suites del repositorio (`go test ./...`, `go vet ./...`, `test_install.sh`, `test_install_memory.sh`, `test_zpoller.sh`) al 100% en verde.
 
@@ -79,14 +91,14 @@ Se implementa la herramienta *one-off* de forma completamente aislada dentro del
 
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
-| MS1 | `memory/internal/engrammigrate/{migrate.go,scrub.go,adr_promote.go,migrate_test.go}` | Pendiente |
+| MS1 | `memory/internal/engrammigrate/{migrate.go,scrub.go,adr_promote.go,migrate_test.go}` | Código revisado; registrado en ADR (`MS1`) |
 | MS2 | `memory/cmd/engram-migrate/{main.go,main_test.go}` | Pendiente |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-*(Pendiente de actualización tras cierre de MS1 y MS2.)*
+- **MS1** — núcleo `memory/internal/engrammigrate`: conversión determinista de `engram export` 0.2.0 (incluidas `relations`) a `Snapshot JSON v1` L2/L3 validado, cuarentena scrubbeada, relaciones `supersedes` con reporte de no soportadas/omitidas, motor scrub RE2 y promoción `needs_review → active` por ADRs `implementado` (0 escaneo de código), con 8 tests sociables; `MS2` pendiente.
 
 ---
 
@@ -100,3 +112,4 @@ Se implementa la herramienta *one-off* de forma completamente aislada dentro del
 ## Historial
 
 - **2026-12-16 — `Arquitecto`**: inicialización de `ADR-020` tras sellar `PDR-020` `v1` (`aprobado`, `I1`–`I2` y `M1`–`M6` integrados); estado `en implementación`.
+- **2026-12-16 — `Revisor Técnico`**: registro de `MS1` tras `APROBADO para merge` en `git diff --cached` (4 archivos nuevos, `memory/internal/engrammigrate/{migrate.go,scrub.go,adr_promote.go,migrate_test.go}`, +1983 líneas); anexado `## 3.1`, actualizados `Estado` (`en implementación — borrador incremental; MS1 registrado`), `§6–10` e `Historial`. Evidencia reportada: focused 8/8 PASS, `go test -race ./...` 10/10, `go test ./...` 10/10, `go vet` OK, baseline `5d5b65f` verde, `test_install` 50/50, `test_install_memory` 83/83, `test_zpoller` 26/26, `test_remote_poller` 840/840, `test_triad_skills` 40/40, `test_validate_skills` 43/43, `validate_skills` 3 skills. `MS2` pendiente; sin sellar `implementado`.
