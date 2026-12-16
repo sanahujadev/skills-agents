@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-020 |
 | **Título** | Converter *One-Off* Engram → `Snapshot JSON v1`, Cuarentena, Scrub y Promoción por ADRs |
-| **Estado** | `en implementación — borrador incremental; MS1 registrado` |
+| **Estado** | `implementado` |
 | **Fecha** | 2026-12-16 |
 | **PDR de origen** | [`pdr-020-migracion-engram-converter-y-cuarentena.md`](pdr-020-migracion-engram-converter-y-cuarentena.md), aprobado tras revisión `v1` |
 | **Decisiones relacionadas** | [`../pdr-migracion-engram-skills-memory.md`](../pdr-migracion-engram-skills-memory.md) (`v2`, `aprobado`); [`../../014-memoria-portable/014/adr-014-portabilidad-json-export-import.md`](../../014-memoria-portable/014/adr-014-portabilidad-json-export-import.md) (`Snapshot JSON v1`, sin cambios); [`../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion.md`](../../011-memoria-arquitectonica-mcp/012/adr-012-servidor-mcp-stdio-y-curacion.md) (matriz de roles y capas, sin cambios) |
@@ -42,6 +42,19 @@ Se implementa la herramienta *one-off* de forma completamente aislada dentro del
 - Auditoría estática del `git diff --cached`: exactamente 4 archivos nuevos (+1983 líneas), `worktree == index`, 0 untracked, protected files (`go.mod`, `go.sum`, `store`, `portable`, `domain`, `skills-memory`, `install.sh`) intactos; `MS2` y suites de cierre final pendientes.
 - Se corrigió en este registro el enlace de ADR-012 (referencia correcta `adr-012-servidor-mcp-stdio-y-curacion.md`); sin cambio de alcance.
 
+## 3.2 Registro incremental: Mini-Sprint 2
+
+### 3.2.1 Detalles técnicos y contratos implementados en MS2
+- `memory/cmd/engram-migrate/main.go`: CLI standalone invocable fuera de `$PATH`; `main()` delega en `run(args []string, stdout, stderr io.Writer) int` sin `os.Exit` en `run`/subcomandos; ayuda raíz/subcomandos (`-h/--help/help` → `exit 0`), errores a `stderr`.
+- `convert`: flags `--in`, `--out`, `--report`, `--quarantine`, `--slug-map`, `--repo-root` repetible (`slug=dir` validado) y `--dry-run`; `--in` obligatorio y salidas obligatorias salvo `--dry-run`; `--slug-map` I/O → `exit 1`, JSON inválido/null/`ValidateSlugMap` inválido → `exit 2`; `ConvertBytes` con `SlugMap`/`RepoRoots`; serialización determinista `json.MarshalIndent(..., "", "  ") + "\n"` para Snapshot/Report y `RenderQuarantineMarkdown`; escritura atómica `writeFileAtomic0600` (`MkdirAll 0700`, temp en mismo dir, `Chmod 0600`, `Write`, `Sync`, `Close`, `Rename`, limpieza del temp), re-ejecutable por archivo; `--dry-run` sin escribir archivos ni crear directorios; resumen por contadores (sin títulos/contenidos/secretos) y `exit 0`.
+- `scrub-check`: `--in` y `--json`; `portable.ReadSnapshotFile` (I/O/JSON/snapshot inválido → `exit 1`); `ScanSnapshot`; salida JSON `{clean, findings_count, findings}` con `findings` slice no-nulo (`[]` cuando limpio), salida humana solo `location`/`category`/`count`; `exit 0` limpio / `exit 3` con hallazgos; códigos `0/1/2/3` conforme al PDR.
+- `memory/cmd/engram-migrate/main_test.go`: 5 tests sociables/E2E `GIVEN/WHEN/THEN/WHY` (`convert --dry-run` sin escrituras/dirs; `convert` real con permisos `0600`/`0700`, `portable.ReadSnapshotFile`, ecuaciones de cuadre, promoción ADR y sin secretos en salidas; E2E `portable.Import` dry-run/real/2.ª corrida idempotente + `query.New(st).Recall` para `architect`/`reviewer`/`human` + rechazo `engineer`; `scrub-check` limpio/sucio en texto/JSON; ayuda y errores `exit 1/2`, incluyendo `--slug-map` I/O vs JSON/validación).
+
+### 3.2.2 Cobertura revisada en código
+- Evidencia determinista reportada (2026-12-16, MS2-020): `cd memory && go test -v ./cmd/engram-migrate/...` 5/5 PASS; `go test -race ./...` 11/11 paquetes ok; `go test ./...` 11/11; `go vet ./...` sin hallazgos; línea base `86e1179` verde; suites Bash `test_install.sh` 50/50 (bwrap+script), `test_install_memory.sh` 83/83, `test_zpoller.sh` 26/26, `test_remote_poller.sh` 840/840, `test_validate_skills.sh` 43/43, `test_triad_skills.sh` 40/40, `validate_skills.sh` 3 skills.
+- Auditoría estática del `git diff --cached`: exactamente 2 archivos nuevos (`memory/cmd/engram-migrate/main.go` y `main_test.go`, +935 líneas), `worktree == index`, 0 untracked; `memory/internal/engrammigrate/**`, `cmd/skills-memory`, `go.mod`/`go.sum`, scripts, `store`, `portable`, `domain` y `query` intactos.
+- `MS2` es el último mini-sprint planificado de `ADR-020`: `§7` completo; `ADR-020` sellado `implementado` (Sprint `020` cerrado; verificación en vivo/cutover/runbook quedan en Sprint `021`).
+
 ---
 
 ## 4. Motivo y alternativas descartadas
@@ -74,16 +87,16 @@ Se implementa la herramienta *one-off* de forma completamente aislada dentro del
 | `memory/internal/engrammigrate/scrub.go` | Nuevo (`MS1` registrado) — scrub RE2 para snapshot, cuarentena y `ScanSnapshot` |
 | `memory/internal/engrammigrate/adr_promote.go` | Nuevo (`MS1` registrado) — escáner `docs/sprints/**/adr-*.md` estado `implementado` (0 código) |
 | `memory/internal/engrammigrate/migrate_test.go` | Nuevo (`MS1` registrado) — tests unitarios/sociables con fixture real (`relations` incluidas) |
-| `memory/cmd/engram-migrate/main.go` | Nuevo (`MS2` pendiente) — CLI standalone `convert` y `scrub-check` |
-| `memory/cmd/engram-migrate/main_test.go` | Nuevo (`MS2` pendiente) — tests CLI y E2E (`portable.Import` + `query.Service` + `domain.ParseRole`) |
+| `memory/cmd/engram-migrate/main.go` | Nuevo (`MS2` registrado) — CLI standalone `convert` y `scrub-check` |
+| `memory/cmd/engram-migrate/main_test.go` | Nuevo (`MS2` registrado) — tests CLI y E2E (`portable.Import` + `query.Service` + `domain.ParseRole`) |
 
 ---
 
 ## 7. Criterio de implementación completa
 
 - [x] `MS1`: paquete `memory/internal/engrammigrate` y `migrate_test.go` verificados en verde (`go test ./...`, `go vet ./...`) — registrado en `## 3.1`.
-- [ ] `MS2`: CLI `memory/cmd/engram-migrate` y `main_test.go` (E2E `portable.Import` + proyecciones `query.Service` + rechazo `engineer`) verificados en verde sin tocar `skills-memory` ni `go.mod` — pendiente de registro en `## 3.2`.
-- [ ] Todas las suites del repositorio (`go test ./...`, `go vet ./...`, `test_install.sh`, `test_install_memory.sh`, `test_zpoller.sh`) al 100% en verde.
+- [x] `MS2`: CLI `memory/cmd/engram-migrate` y `main_test.go` (E2E `portable.Import` + proyecciones `query.Service` + rechazo `engineer`) verificados en verde sin tocar `skills-memory` ni `go.mod` — registrado en `## 3.2`.
+- [x] Todas las suites del repositorio (`go test ./...`, `go vet ./...`, `test_install.sh`, `test_install_memory.sh`, `test_zpoller.sh`) al 100% en verde.
 
 ---
 
@@ -92,13 +105,14 @@ Se implementa la herramienta *one-off* de forma completamente aislada dentro del
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
 | MS1 | `memory/internal/engrammigrate/{migrate.go,scrub.go,adr_promote.go,migrate_test.go}` | Código revisado; registrado en ADR (`MS1`) |
-| MS2 | `memory/cmd/engram-migrate/{main.go,main_test.go}` | Pendiente |
+| MS2 | `memory/cmd/engram-migrate/{main.go,main_test.go}` | Código revisado; registrado en ADR (`MS2`) |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-- **MS1** — núcleo `memory/internal/engrammigrate`: conversión determinista de `engram export` 0.2.0 (incluidas `relations`) a `Snapshot JSON v1` L2/L3 validado, cuarentena scrubbeada, relaciones `supersedes` con reporte de no soportadas/omitidas, motor scrub RE2 y promoción `needs_review → active` por ADRs `implementado` (0 escaneo de código), con 8 tests sociables; `MS2` pendiente.
+- **MS1** — núcleo `memory/internal/engrammigrate`: conversión determinista de `engram export` 0.2.0 (incluidas `relations`) a `Snapshot JSON v1` L2/L3 validado, cuarentena scrubbeada, relaciones `supersedes` con reporte de no soportadas/omitidas, motor scrub RE2 y promoción `needs_review → active` por ADRs `implementado` (0 escaneo de código), con 8 tests sociables.
+- **MS2** — CLI `memory/cmd/engram-migrate`: `convert` (escritura atómica `0600`/dirs `0700`, `--dry-run` sin efectos, `--slug-map`/`--repo-root`, reporte/cuarentena) y `scrub-check` (`exit 0/3`, `--json` sin secretos), con 5 tests sociables y E2E contra `portable.Import`/`query.New(st)`/`domain.ParseRole`; `Sprint 020` completo.
 
 ---
 
@@ -113,3 +127,4 @@ Se implementa la herramienta *one-off* de forma completamente aislada dentro del
 
 - **2026-12-16 — `Arquitecto`**: inicialización de `ADR-020` tras sellar `PDR-020` `v1` (`aprobado`, `I1`–`I2` y `M1`–`M6` integrados); estado `en implementación`.
 - **2026-12-16 — `Revisor Técnico`**: registro de `MS1` tras `APROBADO para merge` en `git diff --cached` (4 archivos nuevos, `memory/internal/engrammigrate/{migrate.go,scrub.go,adr_promote.go,migrate_test.go}`, +1983 líneas); anexado `## 3.1`, actualizados `Estado` (`en implementación — borrador incremental; MS1 registrado`), `§6–10` e `Historial`. Evidencia reportada: focused 8/8 PASS, `go test -race ./...` 10/10, `go test ./...` 10/10, `go vet` OK, baseline `5d5b65f` verde, `test_install` 50/50, `test_install_memory` 83/83, `test_zpoller` 26/26, `test_remote_poller` 840/840, `test_triad_skills` 40/40, `test_validate_skills` 43/43, `validate_skills` 3 skills. `MS2` pendiente; sin sellar `implementado`.
+- **2026-12-16 — `Revisor Técnico`**: registro de `MS2` tras `APROBADO para merge` en `git diff --cached` (2 archivos nuevos, `memory/cmd/engram-migrate/{main.go,main_test.go}`, +935 líneas); anexado `## 3.2`, `§6–10` actualizados y `Estado` sellado `implementado` (último mini-sprint; `§7` completo; cierre Sprint 020). Evidencia reportada: focused 5/5 PASS, `go test -race ./...` 11/11, `go test ./...` 11/11, `go vet` OK, baseline `86e1179` verde, `test_install` 50/50 (bwrap+script), `test_install_memory` 83/83, `test_zpoller` 26/26, `test_remote_poller` 840/840, `test_triad_skills` 40/40, `test_validate_skills` 43/43, `validate_skills` 3 skills; `worktree == index`, 0 untracked, protected files intactos.
