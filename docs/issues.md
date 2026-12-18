@@ -178,3 +178,75 @@ printf '{}\n' > ~/.gemini/config/mcp_config.json
 - Test nuevo `TestRunEmptyConfigInitializes` (vacío → `updated` + backup + segunda corrida `unchanged`); `TestRunFailClosed` preserva la cobertura de `.jsonc`/`null`/array/truncado.
 - Verificación: `cd memory && CGO_ENABLED=0 go test ./...` (9/9) + `go vet ./...` OK.
 - Detalle: `docs/sprints/014-memoria-portable/016/adr-016-instalacion-opt-in-mcp-y-zmem.md` (`## Addendum Arquitectónico`).
+
+---
+
+## ISSUE-005: El cutover de Engram/Gentle AI (`Paso 7` / `disable-engram`) exige binario `engram`, omite canales alternativos y deja ruido global en `user_global`
+
+- **Estado**: Abierto
+- **Fecha**: 2026-12-18
+- **Componente afectado**: `docs/runbooks/migracion-engram-zmem.sh` (`mode_cutover`), `docs/runbooks/migracion-engram-zmem.md` (`Paso 7`), `memory/internal/engrammigrate/cutover.go` (`disable-engram`)
+
+### Síntoma
+
+Al ejecutar el cutover real de Engram y Gentle AI en el portátil (`fedora-laptop`), el Paso 7 automatizado se quedó corto en 4 frentes que obligaron a limpiar manualmente restos en el sistema (y que se repetirán en el PC):
+
+1. `migracion-engram-zmem.sh cutover` aborta si ya se eliminó el binario `engram` de `$PATH`.
+2. Quedan activos canales alternativos de MCP/plugins (`~/.config/opencode/plugins/engram.ts`, `~/.config/opencode/opencode.jsonc`, `~/.gemini/antigravity-cli/mcp_config.json`, `~/.gemini/antigravity-cli/plugins/gentle-ai-engram`).
+3. El `grep` de auditoría de Paso 7.3 no excluye `~/.gemini/**/brain/`, inundando la salida con transcripciones viejas de sesiones y tapando los archivos de reglas reales.
+4. Incluso tras desinstalar Engram y sus MCPs, el contexto global (`<RULE[user_global]>`) sigue cargando secciones completas heredadas de Gentle AI (`## Engram Persistent Memory`, `## Spec-Driven Development (SDD) Orchestrator` y `## Skills Registry`) con directivas `MANDATORY` que invocan `mem_save`, `mem_context`, `mem_search` y `mem_session_summary`.
+
+### Causa raíz
+
+- `mode_cutover` en `docs/runbooks/migracion-engram-zmem.sh` llama a `step_0_prereqs`, que exige `command -v engram` aunque el cutover no ejecuta `engram export`.
+- `engram-migrate disable-engram` solo contempla `~/.config/opencode/opencode.json` y `~/.gemini/config/mcp_config.json`, sin cubrir el CLI de Antigravity (`~/.gemini/antigravity-cli/mcp_config.json`), variantes `.jsonc` ni plugins locales (`engram.ts`, `gentle-ai-engram`).
+- El `grep` del runbook recorre todo `$HOME/.gemini` sin `--exclude-dir=brain`.
+- Gentle AI inyecta sus bloques de protocolo directamente en archivos globales del usuario (`~/.gemini/GEMINI.md`, `~/.config/opencode/AGENTS.md` o reglas bajo `rules/`/`commands/`), que no se retiran al quitar únicamente las entradas MCP JSON.
+
+### Workaround temporal
+
+1. Correr `cutover` **antes** de borrar `~/.local/bin/engram` (o ejecutar `disable-engram` manualmente desde `memory/`).
+2. Localizar las reglas reales excluyendo `brain/` y hacer backup antes de editar:
+
+```bash
+grep -RIn --exclude-dir=brain --exclude-dir=cache --exclude-dir=logs \
+  -E 'Engram Persistent Memory|Spec-Driven Development \(SDD\)|mem_save|mem_context|mem_search|gentle-ai-engram' \
+  "$HOME/.gemini" "${XDG_CONFIG_HOME:-$HOME/.config}/opencode" 2>/dev/null || true
+```
+
+3. En el archivo detectado (típicamente `~/.gemini/GEMINI.md` y/o `~/.config/opencode/AGENTS.md`), respaldar primero (`cp -p <archivo> <archivo>.bak.pre-cutover`) y eliminar únicamente las 3 secciones de Gentle AI (`## Engram Persistent Memory`, `## Spec-Driven Development (SDD) Orchestrator` y `## Skills Registry`), conservando las reglas personales (`Persona`, `Code & Documentation`, `Skills`, `Rules`, `Execution Rules`).
+4. Respaldar y retirar los plugins/configs alternativos si existen (`~/.config/opencode/plugins/engram.ts`, `~/.config/opencode/opencode.jsonc`, `~/.gemini/antigravity-cli/mcp_config.json`, `~/.gemini/antigravity-cli/plugins/gentle-ai-engram`) y reiniciar OpenCode/Antigravity.
+
+### Siguiente paso propuesto
+
+1. Desacoplar `mode_cutover` en `docs/runbooks/migracion-engram-zmem.sh` de `command -v engram` (preflight propio para cutover).
+2. Ampliar `engram-migrate disable-engram` (con `--dry-run`/`--yes` y backups `0600`) para cubrir `~/.gemini/antigravity-cli/mcp_config.json`, detectar `.jsonc` y reportar/respaldar plugins `engram.ts` y `gentle-ai-engram`.
+3. Añadir `--exclude-dir=brain --exclude-dir=cache --exclude-dir=logs` al `grep` del Paso 7.3 en el runbook y el script.
+4. Documentar en el Paso 7.3 la limpieza segura de los bloques `Engram Persistent Memory`, `SDD Orchestrator` y `Skills Registry` en `GEMINI.md`/`AGENTS.md` (sin borrar `~/.engram/engram.db`).
+
+---
+
+## ISSUE-006: Riesgo de sub-activación de `skills-memory` en gates reales de `@Arquitecto` y `@Revisor Técnico`
+
+- **Estado**: Abierto
+- **Fecha**: 2026-12-18
+- **Componente afectado**: `skills/arquitecto-sprint/SKILL.md`, `skills/arquitecto-revisor/SKILL.md`, `skills/*/references/memory-mcp.md`
+
+### Síntoma
+
+Aunque `skills-memory-architect` (8 tools) y `skills-memory-reviewer` (9 tools) ya están conectados y activos en sesiones reales tras retirar Engram, sus tools se cargan en modo *lazy* y el protocolo detallado de lectura/escritura vive en `references/memory-mcp.md`. Si un agente no abre `references/memory-mcp.md` en el turno de un gate (aprobación/descarte de PDR o cierre `APROBADO para merge` de `MSx`), puede completar el flujo sin consultar `memory_context_pack` ni persistir hechos vía `memory_remember`.
+
+### Causa raíz
+
+- Para respetar el presupuesto estricto `T3 <= 4500` bytes en `SKILL.md` (`ADR-013`), la integración MCP se colocó mediante divulgación progresiva en `references/memory-mcp.md` con tono *opt-in* y degradación elegante (`RF-08`).
+- En contraste con las reglas globales `MANDATORY` que usaba Gentle AI/Engram, un puntero breve hacia un archivo de referencia tiene menor saliencia en la atención del modelo cuando el turno tiene alta carga de contexto.
+
+### Workaround temporal
+
+Durante las primeras sesiones post-cutover, recordar explícitamente en los gates de cierre (PDR aprobado o `MSx` `APROBADO para merge`) consultar/registrar en `skills-memory-architect` o `skills-memory-reviewer`, o verificar con `skills-memory --role human recall` / `ui` que los hechos del sprint quedaron persistidos.
+
+### Siguiente paso propuesto
+
+1. Medir durante las 3 semanas del *kill criterion* (`pdr-memoria-arquitectonica-mcp.md` `§7`) cuántas consultas (`memory_context_pack`/`memory_impact`) y escrituras (`memory_remember`/`memory_status`) ocurren de forma autónoma vs. asistida.
+2. Evaluar reforzar la regla de gate directamente en `skills/arquitecto-sprint/SKILL.md` y `skills/arquitecto-revisor/SKILL.md` (manteniendo `T3 <= 4450` B y degradación elegante `RF-08`).
+3. Evaluar una regla global *opt-in* liviana (para OpenCode/Antigravity, fuera de `@Ingeniero` `C1`) que recuerde los gates de `skills-memory` sin convertirla en un diario orgánico ni duplicar `ADR`/Git.
