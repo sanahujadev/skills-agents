@@ -192,9 +192,10 @@ printf '{}\n' > ~/.gemini/config/mcp_config.json
 Al ejecutar el cutover real de Engram y Gentle AI en el portátil (`fedora-laptop`), el Paso 7 automatizado se quedó corto en 4 frentes que obligaron a limpiar manualmente restos en el sistema (y que se repetirán en el PC):
 
 1. `migracion-engram-zmem.sh cutover` aborta si ya se eliminó el binario `engram` de `$PATH`.
-2. Quedan activos canales alternativos de MCP/plugins (`~/.config/opencode/plugins/engram.ts`, `~/.config/opencode/opencode.jsonc`, `~/.gemini/antigravity-cli/mcp_config.json`, `~/.gemini/antigravity-cli/plugins/gentle-ai-engram`).
+2. Quedan activos canales alternativos de MCP/plugins (`~/.config/opencode/plugins/engram.ts`, `~/.config/opencode/opencode.jsonc`, `~/.gemini/antigravity-cli/mcp_config.json`, `~/.gemini/antigravity-cli/plugins/gentle-ai-engram`, `~/.gemini/config/plugins/gentle-ai-engram/` con hook `SessionStart` y cachés MCP `gentle-ai-engram_engram`).
 3. El `grep` de auditoría de Paso 7.3 no excluye `~/.gemini/**/brain/`, inundando la salida con transcripciones viejas de sesiones y tapando los archivos de reglas reales.
-4. Incluso tras desinstalar Engram y sus MCPs, el contexto global (`<RULE[user_global]>`) sigue cargando secciones completas heredadas de Gentle AI (`## Engram Persistent Memory`, `## Spec-Driven Development (SDD) Orchestrator` y `## Skills Registry`) con directivas `MANDATORY` que invocan `mem_save`, `mem_context`, `mem_search` y `mem_session_summary`.
+4. Incluso tras desinstalar Engram y sus MCPs, el contexto global (`<RULE[user_global]>`) sigue cargando secciones completas heredadas de Gentle AI (`## Engram Persistent Memory`, `## Spec-Driven Development (SDD) Orchestrator` y `## Skills Registry`) desde `~/.gemini/system.md`, `~/.gemini/config/rules/gentle-ai-02-engram-protocol.md`, `gentle-ai-03-orchestrator-part{1,2}.md`, `gentle-ai-04-agent-routing-part{1,2}.md` y `~/.config/opencode/AGENTS.md` con directivas `MANDATORY` que invocan `mem_save`, `mem_context`, `mem_search` y `mem_session_summary`.
+5. **Hallazgo adicional tras borrar `~/.local/bin/gentle-ai` en el PC (`fedora`, 2026-12-18):** OpenCode reporta **`failed, local`** en **4 plugins `.ts` huérfanos** dentro de `~/.config/opencode/plugins/` (`model-variants.ts`, `opencode-review-transport.ts`, `skill-registry.ts` y `telemetry-runtime.ts`), ya que invocan `spawn("gentle-ai", ...)` o leen `~/.gentle-ai/cache`. Verificar también si quedaron en el portátil (`fedora-laptop`).
 
 ### Causa raíz
 
@@ -215,14 +216,14 @@ grep -RIn --exclude-dir=brain --exclude-dir=cache --exclude-dir=logs \
 ```
 
 3. En el archivo detectado (típicamente `~/.gemini/GEMINI.md` y/o `~/.config/opencode/AGENTS.md`), respaldar primero (`cp -p <archivo> <archivo>.bak.pre-cutover`) y eliminar únicamente las 3 secciones de Gentle AI (`## Engram Persistent Memory`, `## Spec-Driven Development (SDD) Orchestrator` y `## Skills Registry`), conservando las reglas personales (`Persona`, `Code & Documentation`, `Skills`, `Rules`, `Execution Rules`).
-4. Respaldar y retirar los plugins/configs alternativos si existen (`~/.config/opencode/plugins/engram.ts`, `~/.config/opencode/opencode.jsonc`, `~/.gemini/antigravity-cli/mcp_config.json`, `~/.gemini/antigravity-cli/plugins/gentle-ai-engram`) y reiniciar OpenCode/Antigravity.
+4. Respaldar y retirar los plugins/configs alternativos si existen (`~/.config/opencode/plugins/engram.ts`, `~/.config/opencode/opencode.jsonc`, `~/.gemini/antigravity-cli/mcp_config.json`, `~/.gemini/antigravity-cli/plugins/gentle-ai-engram`, `~/.gemini/config/plugins/gentle-ai-engram/`, `~/.gemini/system.md`, `gentle-ai-02..04*.md`, cachés MCP `gentle-ai-engram_engram`) y, si se retira `~/.local/bin/gentle-ai`, mover también a backup los **4 plugins `.ts` huérfanos** de `~/.config/opencode/plugins/` (`model-variants.ts`, `opencode-review-transport.ts`, `skill-registry.ts`, `telemetry-runtime.ts`) tanto en PC como en portátil; luego reiniciar OpenCode/Antigravity.
 
 ### Siguiente paso propuesto
 
 1. Desacoplar `mode_cutover` en `docs/runbooks/migracion-engram-zmem.sh` de `command -v engram` (preflight propio para cutover).
 2. Ampliar `engram-migrate disable-engram` (con `--dry-run`/`--yes` y backups `0600`) para cubrir `~/.gemini/antigravity-cli/mcp_config.json`, detectar `.jsonc` y reportar/respaldar plugins `engram.ts` y `gentle-ai-engram`.
 3. Añadir `--exclude-dir=brain --exclude-dir=cache --exclude-dir=logs` al `grep` del Paso 7.3 en el runbook y el script.
-4. Documentar en el Paso 7.3 la limpieza segura de los bloques `Engram Persistent Memory`, `SDD Orchestrator` y `Skills Registry` en `GEMINI.md`/`AGENTS.md` (sin borrar `~/.engram/engram.db`).
+4. Documentar en el Paso 7.3 / `docs/runbooks/README.md` la limpieza segura de `~/.gemini/system.md`, `gentle-ai-02..04*.md`, `~/.gemini/config/plugins/gentle-ai-engram/`, los bloques de Gentle AI en `GEMINI.md`/`AGENTS.md` y los 4 plugins `.ts` huérfanos en `~/.config/opencode/plugins/` al retirar `gentle-ai` (sin borrar `~/.engram/engram.db`). *(Nota operativa: completado manualmente en portátil y PC; automatizar solo si se repite en nuevas máquinas).*
 
 ---
 
@@ -238,7 +239,8 @@ Aunque `skills-memory-architect` (8 tools) y `skills-memory-reviewer` (9 tools) 
 
 ### Causa raíz
 
-- Para respetar el presupuesto estricto `T3 <= 4500` bytes en `SKILL.md` (`ADR-013`), la integración MCP se colocó mediante divulgación progresiva en `references/memory-mcp.md` con tono *opt-in* y degradación elegante (`RF-08`).
+- Para respetar el presupuesto estricto de tamaño en `SKILL.md` (`ADR-013`), la integración MCP se colocó mediante divulgación progresiva en `references/memory-mcp.md` con tono *opt-in* y degradación elegante (`RF-08`).
+- **Dato verificado en disco (2026-12-18):** `skills/arquitecto-sprint/SKILL.md` ocupa actualmente **`4712` bytes** y `skills/arquitecto-revisor/SKILL.md` ocupa **`4531` bytes** (ambos por encima de `4450` B), por lo que reforzar los gates directamente en `SKILL.md` requerirá compactar texto existente para no exceder el presupuesto de `validate_skills.sh`.
 - En contraste con las reglas globales `MANDATORY` que usaba Gentle AI/Engram, un puntero breve hacia un archivo de referencia tiene menor saliencia en la atención del modelo cuando el turno tiene alta carga de contexto.
 
 ### Workaround temporal
@@ -247,6 +249,40 @@ Durante las primeras sesiones post-cutover, recordar explícitamente en los gate
 
 ### Siguiente paso propuesto
 
-1. Medir durante las 3 semanas del *kill criterion* (`pdr-memoria-arquitectonica-mcp.md` `§7`) cuántas consultas (`memory_context_pack`/`memory_impact`) y escrituras (`memory_remember`/`memory_status`) ocurren de forma autónoma vs. asistida.
-2. Evaluar reforzar la regla de gate directamente en `skills/arquitecto-sprint/SKILL.md` y `skills/arquitecto-revisor/SKILL.md` (manteniendo `T3 <= 4450` B y degradación elegante `RF-08`).
+1. **Inicio oficial de medición (`2026-12-18` → `2027-01-08`):** con Engram ya apagado en PC y portátil, medir durante las 3 semanas del *kill criterion* (`pdr-memoria-arquitectonica-mcp.md` `§7`) cuántas consultas (`memory_context_pack`/`memory_impact`) y escrituras (`memory_remember`/`memory_status`) ocurren de forma autónoma vs. asistida.
+2. Evaluar reforzar la regla de gate directamente en `skills/arquitecto-sprint/SKILL.md` y `skills/arquitecto-revisor/SKILL.md` compactando redacción redundante (respetando el presupuesto de `validate_skills.sh` y degradación elegante `RF-08`).
 3. Evaluar una regla global *opt-in* liviana (para OpenCode/Antigravity, fuera de `@Ingeniero` `C1`) que recuerde los gates de `skills-memory` sin convertirla en un diario orgánico ni duplicar `ADR`/Git.
+
+---
+
+## ISSUE-007: `migracion-engram-zmem.sh sync-import --snap <ruta-relativa>` falla al ejecutar `cd "$REPO/memory"`
+
+- **Estado**: Abierto
+- **Fecha**: 2026-12-18
+- **Componente afectado**: `docs/runbooks/migracion-engram-zmem.sh` (`mode_sync_import`)
+
+### Síntoma
+
+Al ejecutar la sincronización recurrente PC ↔ portátil con una ruta relativa:
+
+```bash
+./docs/runbooks/migracion-engram-zmem.sh sync-import --snap backup/imported/snap-fedora-laptop.json
+```
+
+el comando falla dentro de `engram-migrate scrub-check --in ...` con `no such file or directory`, aunque el archivo existe respecto al directorio de trabajo actual.
+
+### Causa raíz
+
+El runner cambia de directorio (`cd "$REPO/memory"`) para invocar `go run ./cmd/engram-migrate scrub-check --in "$SNAP_PATH"` sin normalizar previamente `--snap` a ruta absoluta; la ruta relativa pasa a resolverse desde `$REPO/memory/` en lugar del `PWD` original.
+
+### Workaround temporal
+
+Pasar siempre una ruta absoluta a `--snap`:
+
+```bash
+./docs/runbooks/migracion-engram-zmem.sh sync-import --snap "$PWD/backup/imported/snap-fedora-laptop.json"
+```
+
+### Siguiente paso propuesto
+
+Normalizar `--snap` (y cualquier flag de ruta de entrada) a ruta absoluta al parsear argumentos en `docs/runbooks/migracion-engram-zmem.sh` (p. ej. `realpath -m` o prefijado con `"$PWD/"` si no empieza por `/`) antes de cualquier `cd "$REPO/memory"`, y validar que el archivo existe con mensaje claro si falla.
