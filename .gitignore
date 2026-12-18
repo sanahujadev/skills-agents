@@ -1,5 +1,6 @@
 .atl/
 .minisprints/
+backup/
 .vscode/
 .idea/
 *~

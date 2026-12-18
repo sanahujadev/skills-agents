@@ -663,3 +663,67 @@ if [ -f "$BACKUP_DB-shm" ]; then cp -p "$BACKUP_DB-shm" "$DB_PATH-shm"; fi
 ```
 
 Si el backup se creó con `sqlite3 .backup`, solo existe el archivo principal `$BACKUP_DB` (sin `-wal`/`-shm`): el bloque anterior elimina el WAL/SHM actual y restaura el archivo consistente. Si se usó el fallback de copia, restaurar el conjunto completo `$BACKUP_DB` + `$BACKUP_DB-wal` + `$BACKUP_DB-shm` juntos conserva el estado WAL coherente. Recién después reiniciar clientes y agentes.
+
+---
+
+## Anexo — Rescate puntual de observaciones heredadas con `project="zitrojj"` (sin modificar Go)
+
+En corridas históricas donde Engram se invocó desde `$HOME`, observaciones reales de `sanahuja-dev-backend` y `oxidize-log` quedaron grabadas con `project="zitrojj"` y caen en `quarantine.md` como `unmapped_project`.
+
+Para incorporarlas sin tocar el código Go ni contaminar `DefaultSlugMap()`:
+
+1. **Parchear una copia del export con `jq`** (reasigna por texto/título las de `oxidize-log` y envía el resto de `project == "zitrojj"` a `sanahuja-dev-backend`; es portable entre PCs aunque cambien los `local_id`):
+
+```bash
+cp "$MIG_DIR/engram-export.json" "$MIG_DIR/engram-export.patched.json"
+chmod 600 "$MIG_DIR/engram-export.patched.json"
+
+jq '
+  .observations |= map(
+    if .project == "zitrojj" then
+      if ((.title + " " + .content) | test("oxidize-log|LoggerBuilder|logger\\.rs|clippy|rustfmt"; "i")) then
+        .project = "oxidize-log"
+      else
+        .project = "sanahuja-dev-backend"
+      end
+    else
+      .
+    end
+  )
+' "$MIG_DIR/engram-export.json" > "$MIG_DIR/engram-export.patched.json"
+```
+
+2. **Generar un `slug-map.json` temporal incluyendo `oxidize-log`** (junto con el resto de slugs vigentes) y convertir + importar (idempotente, no duplica nodos ya importados):
+
+```bash
+cat <<'EOF' > "$MIG_DIR/slug-map-zitrojj.json"
+{
+  "sanahuja-dev-backend": "sanahujadev/sanahuja-dev-backend",
+  "skills-agents": "sanahujadev/skills-agents",
+  "v0-dynamo-db-admin-dashboard": "sanahujadev/v0-dynamo-db-admin-dashboard",
+  "agentes-n8n": "sanahujadev/agentes-n8n",
+  "casa-lipa-web": "sanahujadev/casa-lipa-web",
+  "admin-tenant-vv": "sanahujadev/admin-tenant-vv",
+  "domino-online": "sanahujadev/dominio-online",
+  "dominio-online": "sanahujadev/dominio-online",
+  "oxidize-log": "sanahujadev/oxidize-log"
+}
+EOF
+chmod 600 "$MIG_DIR/slug-map-zitrojj.json"
+
+(cd "$REPO_DIR/memory" && go run ./cmd/engram-migrate convert \
+  --in "$MIG_DIR/engram-export.patched.json" \
+  --slug-map "$MIG_DIR/slug-map-zitrojj.json" \
+  --repo-root sanahujadev/skills-agents="$HOME/dev/pro/skills-agents" \
+  --repo-root sanahujadev/v0-dynamo-db-admin-dashboard="$HOME/dev/pro/v0-dynamo-db-admin-dashboard" \
+  --repo-root sanahujadev/casa-lipa-web="$HOME/dev/pro/casa-lipa-web" \
+  --repo-root sanahujadev/admin-tenant-vv="$HOME/dev/pro/admin-tenant-vv" \
+  --out "$MIG_DIR/snapshot-patched.json" \
+  --report "$MIG_DIR/report-patched.json" \
+  --quarantine "$MIG_DIR/quarantine-patched.md")
+
+"$SKILLS_MEMORY" --db "$DB_PATH" --role human import --json --dry-run "$MIG_DIR/snapshot-patched.json" | jq '{dry_run, nodes, edges, unlinked_repos}'
+"$SKILLS_MEMORY" --db "$DB_PATH" --role human import --json --on-conflict newest "$MIG_DIR/snapshot-patched.json" | jq '{dry_run, nodes, edges, unlinked_repos}'
+```
+
+3. **Verificar `quarantine-patched.md`:** tras este paso solo deberían quedar en cuarentena los items con `unknown_or_ambiguous_type` (los 5 de `sanahuja-dev-backend` para curación/revisión manual).

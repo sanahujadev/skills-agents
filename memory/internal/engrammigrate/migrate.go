@@ -168,6 +168,10 @@ func DefaultSlugMap() map[string]string {
 		"skills-agents":                "sanahujadev/skills-agents",
 		"v0-dynamo-db-admin-dashboard": "sanahujadev/v0-dynamo-db-admin-dashboard",
 		"agentes-n8n":                  "sanahujadev/agentes-n8n",
+		"casa-lipa-web":                "sanahujadev/casa-lipa-web",
+		"admin-tenant-vv":              "sanahujadev/admin-tenant-vv",
+		"domino-online":                "sanahujadev/dominio-online",
+		"dominio-online":               "sanahujadev/dominio-online",
 	}
 }
 
