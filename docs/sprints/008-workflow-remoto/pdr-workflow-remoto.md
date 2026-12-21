@@ -1,9 +1,9 @@
 # PDR Funcional — Flujo de Trabajo Remoto Asíncrono (GitHub-first)
 
 > **Tipo de documento:** PDR Funcional / Producto (vivo, iterativo, no técnico)
-> **Estado:** `aprobado limpio` (`v4.3` — actualizado tras cierre de `ADR-010` `implementado`, `0f6ce52`)
+> **Estado:** `aprobado limpio` (`v4.4` — actualizado tras cierre de `ADR-022` `implementado`, `ebc375a`/`9efb1b3`)
 > **Fecha de creación:** 2026-12-04
-> **Última actualización:** 2026-12-08
+> **Última actualización:** 2026-12-21
 > **Cliente / Product Owner:** `zitrojj` (`sanahujadev` en GitHub)
 > **Facilitador:** `Arquitecto`
 
@@ -122,6 +122,7 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
 | **`008`** | `docs/sprints/008-workflow-remoto/008/` | **Contrato remoto + spike mínimo:** definir en PDR técnico el contrato exacto de labels (`run:*`/`state:*`), aislamiento local, frontera de confianza y validar **una sola transición desatendida** (`@Revisor Técnico` auditando un PR en un repo *opt-in*) más la verificación empírica `M4` de cuota Google AI Pro / Jules. | `implementado` (`ADR-008`, `bdbeb09`) |
 | **`009`** | `docs/sprints/008-workflow-remoto/009/` | **Loop completo de mini-sprints (`run:ingeniero` primario + certificación de ADR):** 1 Issue por `MSx`, auditoría remota de orden (`run:revisor` en Issue), ejecución local desatendida `run:ingeniero` en clon aislado (rama + PR con evidencia determinista y presupuesto ≤ 2 corridas), certificación controlada de `ADR-<NNN>` (`## 3.X`) con `head_sha` verificado para `Squash & Merge`, más endurecimientos del ejecutor headless (`opencode`). | `implementado` (`ADR-009`, `b2de35e`) |
 | **`010`** | `docs/sprints/008-workflow-remoto/010/` | **Iteración remota de PDR/ADR (Issue + PR) y multi-repo *opt-in*:** `@Arquitecto` abriendo/actualizando PRs en `docs/sprints/`, auditoría remota de PDR/ADR por `@Revisor Técnico` y soporte a múltiples repositorios habilitados. | `implementado` (`ADR-010`, `0f6ce52`) |
+| **`022`** | `docs/sprints/008-workflow-remoto/022/` | **Hardening del poller remoto (`ISSUE-002`, `ISSUE-003`, `ISSUE-008`):** fallback de retiro `run:*` en `apply_surface_state` preservando `rc`, diagnóstico sanitizado de `ALLOWED_PATHS` (body vs comentario) + `log_blocked` en `poller.log`/`journald`, y subcomando `zpoller labels` para sembrar los 9 labels normativos con `--force`. | `implementado` (`ADR-022`, `ebc375a`/`9efb1b3`) |
 
 > **Sprints futuros / ideas no aprobadas:** `Sprint 011` (automatización local, notificaciones, identidad bot) y demás propuestas diferidas viven en el **roadmap vivo** [`docs/roadmap.md`](../../roadmap.md) (no normativo). La iniciativa `008-workflow-remoto` queda cerrada en `008`–`010`.
 
@@ -173,3 +174,4 @@ Esta iniciativa **no reemplaza** el flujo local, sino que lo extiende con un mod
 - **2026-12-07 — v4.1 (`Revisor Técnico` + `Arquitecto`)**: `Aprobado limpio` (`.minisprints/pdr-009-review.md`, Re-auditoría); ajuste editorial `M-a` aplicado en `§6` y `RF-02`.
 - **2026-12-07 — v4.2 (`Arquitecto`)**: actualización post-cierre de `ADR-009` (`implementado`, `b2de35e`, `638/638` tests y validación real completa Issue → PR → certificación `ADR` → `Squash & Merge`): Sprint `009` marcado `implementado`, criterios `§6` tildados y Sprint `010` pasado a `en planificación`.
 - **2026-12-08 — v4.3 (`Arquitecto`)**: actualización post-cierre de `ADR-010` (`implementado`, `0f6ce52`, `840/840` tests y validación real completa `run:arquitecto` + multi-repo *opt-in*): Sprint `010` marcado `implementado`, los `6/6` criterios de éxito de `§6` completados, y `Sprint 011` movido al roadmap vivo [`docs/roadmap.md`](../../roadmap.md) (no aprobado) por decisión de producto. Iniciativa `008-workflow-remoto` cerrada operativamente.
+- **2026-12-21 — v4.4 (`Arquitecto`)**: actualización post-cierre de `ADR-022` (`implementado`, `ebc375a`/`9efb1b3`, `test_remote_poller` `927/927`, `test_zpoller` `33/33`): registrado Sprint `022` (hardening de `remote/poller.sh` y `zpoller labels`) y cerrados `ISSUE-002`, `ISSUE-003` e `ISSUE-008` en `docs/issues.md`.

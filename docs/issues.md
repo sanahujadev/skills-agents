@@ -48,9 +48,10 @@ ln -s "$HOME/.agents/skills/<slug>" "$HOME/.gemini/config/skills/<slug>"
 
 ## ISSUE-002: El flujo remoto falla al marcar `state:running` si los labels normativos no existen aún en el repositorio destino
 
-- **Estado**: Abierto
+- **Estado**: Resuelto
 - **Fecha**: 2026-12-11
-- **Componente afectado**: `remote/zpoller.sh` (`init`/`config`), `remote/poller.sh`
+- **Resuelto**: 2026-12-21 — `ADR-022` (`ebc375a`/`9efb1b3`): nuevo subcomando `zpoller labels [--repo <owner/repo>] [--config <path>] [--dry-run]` sembrando los 9 labels normativos con `--force` y sugerencia accionable en `remote/poller.sh` cuando falla `--add-label state:running`.
+- **Componente afectado**: `remote/zpoller.sh` (`labels`), `remote/poller.sh`
 
 ### Síntoma
 
@@ -97,8 +98,9 @@ done
 
 ## ISSUE-003: Ante error de bloqueo sin `state:blocked` en el repo, `remote/poller.sh` no retira `run:*` y reintenta en cada tick
 
-- **Estado**: Abierto
+- **Estado**: Resuelto
 - **Fecha**: 2026-12-11
+- **Resuelto**: 2026-12-21 — `ADR-022` (`ebc375a`): `apply_surface_state` captura `rc` real (`gh ... || rc=$?`), ejecuta fallback de retiro (`--remove-label "$remove_csv"` y retiro individual por cada `run:*`) y retorna `$rc` no-cero para que el caller registre el fallo.
 - **Componente afectado**: `remote/poller.sh` (`apply_surface_state`, `architect_issue_block` y helpers de bloqueo equivalentes)
 
 ### Síntoma
@@ -291,9 +293,10 @@ Normalizar `--snap` (y cualquier flag de ruta de entrada) a ruta absoluta al par
 
 ## ISSUE-008: `ALLOWED_PATHS ausente o invalido` en `remote/poller.sh` descarta el motivo real y no deja traza en `poller.log` ni en `journald`
 
-- **Estado**: Abierto
+- **Estado**: Resuelto
 - **Fecha**: 2026-12-21
-- **Componente afectado**: `remote/poller.sh` (`handle_engineer_issue` líneas 1725–1727, `handle_engineer_pr` líneas 2017–2028, `publish_engineer_issue_blocked` líneas 858–875, `publish_engineer_pr_blocked` líneas 878–898, `log()` líneas 90–97), `remote/lib.sh` (`remote_parse_allowed_paths` líneas 746–802)
+- **Resuelto**: 2026-12-21 — `ADR-022` (`ebc375a`): captura separada y sanitizada de `stderr` de `remote_parse_allowed_paths` (`allowed_paths_issue.err` / `allowed_paths_pr.err`, aviso explícito de **body** no comentario, agregación PR + Issue enlazado) y nuevo helper `log_blocked` cubriendo las 10 transiciones a `state:blocked` hacia `poller.log` + `stderr`/`journald` (no-op en `--dry-run`).
+- **Componente afectado**: `remote/poller.sh` (`handle_engineer_issue`, `handle_engineer_pr`, `publish_*_blocked`, `log_blocked`), `remote/lib.sh` (`remote_parse_allowed_paths`)
 
 ### Síntoma
 
