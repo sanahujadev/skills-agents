@@ -4,7 +4,7 @@
 |---|---|
 | **ID** | ADR-022 |
 | **Título** | Hardening del Poller Remoto (`ISSUE-002`, `ISSUE-003`, `ISSUE-008`) |
-| **Estado** | `en implementación` |
+| **Estado** | `en implementación — borrador incremental; MS1 registrado` |
 | **Fecha** | 2026-12-21 |
 | **PDR de origen** | [`pdr-022-hardening-poller-labels-y-diagnostico.md`](pdr-022-hardening-poller-labels-y-diagnostico.md), aprobado tras revisión `v1` |
 | **Decisiones relacionadas** | [`../pdr-workflow-remoto.md`](../pdr-workflow-remoto.md) (`v3`, `aprobado`); [`../../017-remote-ergonomia/017/adr-017-zpoller-tui-y-systemd-user.md`](../../017-remote-ergonomia/017/adr-017-zpoller-tui-y-systemd-user.md) (`remote/zpoller.sh`); [`../../../issues.md`](../../../issues.md) (`ISSUE-002`, `ISSUE-003`, `ISSUE-008`) |
@@ -36,7 +36,19 @@ Se corrigen los tres issues en dos mini-sprints sin modificar `remote/lib.sh`, `
 
 > `@Arquitecto` inicializa este ADR (`§1, §2, §4, §5` y tablas base) al aprobarse el PDR técnico. `@Revisor Técnico` anexa `## 3.1`..`## 3.X` al emitir `APROBADO para merge`, actualiza `Estado`, `§6–10` e `Historial`, y sella `implementado` al aprobar el último mini-sprint.
 
-*(Pendiente de registro incremental por `@Revisor Técnico` tras aprobación de MS1 y MS2.)*
+## 3.1 Registro incremental: Mini-Sprint 1
+
+### 3.1.1 Detalles técnicos y contratos implementados en MS1
+- `remote/poller.sh` — `apply_surface_state`: captura real `local rc=0; gh "${args[@]}" || rc=$?`; retorno 0 si éxito; fallback cuando `add == "state:blocked"` y `remove_csv` no vacío: intento combinado `--remove-label "$remove_csv"` y, si falla, retiro individual de cada `run:*` con `|| true`; `return "$rc"` conserva el fallo no-cero original para que el caller registre su `log`.
+- `remote/poller.sh` — `log_blocked <surface> <repo> <number> <title> <detail>`: no-op en `--dry-run`; título/detalle sanitizados y aplanados con `remote_sanitize_error` (2/3 líneas) + `tr`; línea `[YYYY-MM-DDTHH:MM:SSZ] state:blocked <surface> <repo>#<number>: <title> | <detail>`; escribe en `$LOG_FILE` si existe `$DATA_DIR/logs` y siempre en `stderr`; cobertura de 10 transiciones `state:blocked` (6 helpers `publish_*_blocked` + 4 directas en `process_pr`/`process_issue_revisor`).
+- `remote/poller.sh` — captura de `stderr` de `remote_parse_allowed_paths`: archivos separados `$TMP_WORK/allowed_paths_issue.err` y `$TMP_WORK/allowed_paths_pr.err`; `remote_sanitize_error ... 5` con fallback `"remote_parse_allowed_paths fallo"`; aviso explícito de que `ALLOWED_PATHS:` ... `END_ALLOWED_PATHS` debe ir en el **body** (no en un comentario); agregación determinista en PR con/sin `Closes #N`, incluyendo fallo de `gh issue view` (`no se pudo leer el body del Issue #N (gh issue view fallo)`).
+- `remote/poller.sh` — diagnóstico `ISSUE-002`: los 6 sitios de fallo de `state:running` usan detalle con `gh <surface> edit fallo. Verifica que los 9 labels normativos existan en el repo (ejecuta: $SCRIPT_DIR/zpoller.sh labels --repo $repo_slug o zpoller labels --repo $repo_slug).`
+- `tests/test_remote_poller.sh`: tests sociables de regresión con mocks (`GIVEN/WHEN/THEN/WHY`) para fallback + `rc != 0` + log del caller; Issue/PR sin `Closes #N`, con `Closes #N` (Issue inválido y `gh issue view` fallido), transiciones directas, `--dry-run` no-op y sugerencia `zpoller labels`; helpers de aserción de regex/líneas/log.
+
+### 3.1.2 Cobertura revisada en código
+- Evidencia determinista reportada (2026-12-21, MS1-022): `bash -n remote/poller.sh` OK; `./tests/test_remote_poller.sh` **927/927** (base 840, +87, 0 FAIL); `./tests/test_zpoller.sh` 26/26; `./tests/test_install.sh` 50/50 (bwrap+script); `./memory/scripts/test_install_memory.sh` 83/83; `./tests/test_validate_skills.sh` 43/43; `./tests/test_triad_skills.sh` 40/40; `cd memory && go test ./...` 11/11; `go vet ./...` sin hallazgos; `git diff --check` OK.
+- Auditoría estática del `git diff --cached`: exactamente 2 archivos (`remote/poller.sh` + tests, +434/−15), `worktree == index`, 0 untracked; `remote/lib.sh`, `remote/zpoller.sh`, `tests/test_zpoller.sh`, `README.md`, `install.sh`, `memory/**`, `skills/**` y `docs/**` intactos.
+- `MS2` (`remote/zpoller.sh labels` + `tests/test_zpoller.sh` + `README.md`) permanece **pendiente**; `Estado` no se sella `implementado`.
 
 ---
 
@@ -65,8 +77,8 @@ Se corrigen los tres issues en dos mini-sprints sin modificar `remote/lib.sh`, `
 
 | Módulo | Tipo de cambio |
 |---|---|
-| `remote/poller.sh` | Modificado (`MS1` pendiente) — fallback `apply_surface_state`, `log_blocked`, captura `stderr` `ALLOWED_PATHS`, sugerencia `zpoller labels` |
-| `tests/test_remote_poller.sh` | Modificado (`MS1` pendiente) — tests de regresión `ISSUE-002`/`003`/`008` |
+| `remote/poller.sh` | Modificado (`MS1` registrado) — fallback `apply_surface_state`, `log_blocked`, captura `stderr` `ALLOWED_PATHS`, sugerencia `zpoller labels` |
+| `tests/test_remote_poller.sh` | Modificado (`MS1` registrado) — tests de regresión `ISSUE-002`/`003`/`008` |
 | `remote/zpoller.sh` | Modificado (`MS2` pendiente) — subcomando `labels` y `usage()` |
 | `tests/test_zpoller.sh` | Modificado (`MS2` pendiente) — tests `MOCK_BIN` para `zpoller labels` |
 | `README.md` | Modificado (`MS2` pendiente) — referencia aditiva a `zpoller labels` |
@@ -75,7 +87,7 @@ Se corrigen los tres issues en dos mini-sprints sin modificar `remote/lib.sh`, `
 
 ## 7. Criterio de implementación completa
 
-- [ ] `MS1`: `remote/poller.sh` y `tests/test_remote_poller.sh` verificados en verde (`ISSUE-003`, `ISSUE-008`, diagnóstico `ISSUE-002`) — pendiente de registro en `## 3.1`.
+- [x] `MS1`: `remote/poller.sh` y `tests/test_remote_poller.sh` verificados en verde (`ISSUE-003`, `ISSUE-008`, diagnóstico `ISSUE-002`) — registrado en `## 3.1`.
 - [ ] `MS2`: `remote/zpoller.sh labels`, `tests/test_zpoller.sh` y `README.md` verificados en verde (`ISSUE-002`) — pendiente de registro en `## 3.2`.
 - [ ] Todas las suites del repositorio (`test_remote_poller.sh`, `test_zpoller.sh`, `test_install.sh`, `test_install_memory.sh`, `test_validate_skills.sh`, `test_triad_skills.sh`, `cd memory && go test ./... && go vet ./...`) al 100% en verde.
 
@@ -85,14 +97,15 @@ Se corrigen los tres issues en dos mini-sprints sin modificar `remote/lib.sh`, `
 
 | Mini-sprint | Alcance | Estado del registro |
 |---|---|---|
-| MS1 | `remote/poller.sh` + `tests/test_remote_poller.sh` (`ISSUE-003`, `ISSUE-008`, diagnóstico `ISSUE-002`) | Pendiente |
+| MS1 | `remote/poller.sh` + `tests/test_remote_poller.sh` (`ISSUE-003`, `ISSUE-008`, diagnóstico `ISSUE-002`) | Código revisado; registrado en ADR (`MS1`) |
 | MS2 | `remote/zpoller.sh` + `tests/test_zpoller.sh` + `README.md` (`zpoller labels`, `ISSUE-002`) | Pendiente |
 
 ---
 
 ## 9. Features resueltos en este incremento
 
-*(Pendiente de actualización tras cierre de MS1 y MS2.)*
+- **MS1** — hardening `remote/poller.sh`: fallback `run:*` preservando `rc` en `apply_surface_state`; `log_blocked` en 10 transiciones `state:blocked` hacia `poller.log`+`stderr` (no-op en `--dry-run`); captura separada y sanitizada de `ALLOWED_PATHS` con agregación PR/Issue y fallo `gh issue view`; sugerencia accionable `zpoller labels` en fallos `state:running`; 927/927 tests.
+- **MS2** — pendiente: subcomando `zpoller labels` + tests + `README.md`.
 
 ---
 
@@ -105,3 +118,4 @@ Se corrigen los tres issues en dos mini-sprints sin modificar `remote/lib.sh`, `
 ## Historial
 
 - **2026-12-21 — `Arquitecto`**: inicialización de `ADR-022` tras sellar `PDR-022` `v1` (`aprobado`, `I1`–`I4` y menores integrados); estado `en implementación`.
+- **2026-12-21 — `Revisor Técnico`**: registro de `MS1` tras `APROBADO para merge` en `git diff --cached` (`remote/poller.sh` + `tests/test_remote_poller.sh`; +434/−15); anexado `## 3.1`, actualizados `Estado` (`en implementación — borrador incremental; MS1 registrado`), `§6–10` e `Historial`. Evidencia reportada: `bash -n` OK; `test_remote_poller.sh` 927/927 (base 840, +87); `test_zpoller.sh` 26/26; `test_install.sh` 50/50 (bwrap+script); `test_install_memory.sh` 83/83; `test_validate_skills.sh` 43/43; `test_triad_skills.sh` 40/40; `go test ./...` 11/11; `go vet` OK; `git diff --check` OK. `MS2` pendiente; sin sellar `implementado`.

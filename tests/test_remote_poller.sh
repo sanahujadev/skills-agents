@@ -759,6 +759,26 @@ fi
 group="${1:-}"
 action="${2:-}"
 log_call() { printf '%s\n' "$*" >>"$rbase/calls.log"; }
+mock_edit_should_fail() {
+  local joined="$*"
+  if [[ "${MOCK_GH_EDIT_FAIL_BLOCK_ADD:-0}" == "1" && "$joined" == *"--add-label state:blocked"* ]]; then
+    return 0
+  fi
+  if [[ "${MOCK_GH_EDIT_FAIL_RUNNING_ADD:-0}" == "1" && "$joined" == *"--add-label state:running"* ]]; then
+    return 0
+  fi
+  if [[ "${MOCK_GH_EDIT_FAIL_REMOVE_COMMA:-0}" == "1" ]]; then
+    local prev_e="" a_e="" val_e=""
+    for a_e in "$@"; do
+      if [[ "$prev_e" == "--remove-label" ]]; then val_e="$a_e"; break; fi
+      prev_e="$a_e"
+    done
+    if [[ "$val_e" == *,* ]]; then
+      return 0
+    fi
+  fi
+  return 1
+}
 case "$group $action" in
   "auth status")
     log_call "auth status"
@@ -879,6 +899,7 @@ case "$group $action" in
     fi
     if [[ "$joined" == *"--json body"* ]]; then
       log_call "issue view body $*"
+      if [[ "${MOCK_GH_ISSUE_VIEW_BODY_FAIL:-0}" == "1" ]]; then exit 1; fi
       if [[ -f "$rbase/linked_issue_body.txt" ]]; then cat "$rbase/linked_issue_body.txt"; fi
       exit 0
     fi
@@ -898,16 +919,19 @@ case "$group $action" in
   "pr edit")
     log_call "pr edit $*"
     printf '%s\n' "$*" >>"$rbase/edit_calls.log"
+    if mock_edit_should_fail "$@"; then exit 1; fi
     exit 0
     ;;
   "issue edit")
     log_call "issue edit $*"
     printf '%s\n' "$*" >>"$rbase/issue_edit_calls.log"
+    if mock_edit_should_fail "$@"; then exit 1; fi
     exit 0
     ;;
   "pr comment")
     log_call "pr comment $*"
     printf '%s\n' "$*" >>"$rbase/comment_calls.log"
+    if [[ "${MOCK_GH_COMMENT_FAIL:-0}" == "1" ]]; then exit 1; fi
     prev=""
     for a in "$@"; do
       if [[ "$prev" == "--body-file" ]]; then cp -- "$a" "$rbase/last_comment_body"; fi
@@ -918,6 +942,7 @@ case "$group $action" in
   "issue comment")
     log_call "issue comment $*"
     printf '%s\n' "$*" >>"$rbase/issue_comment_calls.log"
+    if [[ "${MOCK_GH_COMMENT_FAIL:-0}" == "1" ]]; then exit 1; fi
     prev=""
     for a in "$@"; do
       if [[ "$prev" == "--body-file" ]]; then cp -- "$a" "$rbase/issue_last_comment_body"; fi
@@ -1060,6 +1085,7 @@ prepare_case() {
   export MOCK_GH_DIR="$CASE_DIR/gh"
   unset MOCK_GH_MULTI MOCK_GH_AUTH_FAIL MOCK_GH_LIST_FAIL MOCK_GH_CLONE_FAIL MOCK_GH_API_USER_FAIL MOCK_GH_ISSUE_LIST_FAIL MOCK_VERDICT MOCK_REVIEWER_RC MOCK_REVIEWER_STDERR MOCK_RETRY_INVALID MOCK_MUTATE_CLONE MOCK_MUTATE_GITCONFIG
   unset MOCK_GH_PR_CREATE_FAIL MOCK_PR_NUMBER MOCK_ENG_VERDICT MOCK_ENG_RC MOCK_ENG_STDERR MOCK_ENG_FILE MOCK_ENG_CONTENT MOCK_ENG_SYMLINK MOCK_ENG_MUTATE_GITCONFIG MOCK_ENG_COMMIT_MSG MOCK_ENG_COMMIT_MSG_LINE MOCK_ENG_STDOUT_EXTRA MOCK_ENG_MULTICOMMIT MOCK_ENG_FILE2 MOCK_ENG_CONTENT2 MOCK_ENG_DELETE MOCK_ENG_RENAME_FROM MOCK_ENG_RENAME_TO
+  unset MOCK_GH_EDIT_FAIL_BLOCK_ADD MOCK_GH_EDIT_FAIL_RUNNING_ADD MOCK_GH_EDIT_FAIL_REMOVE_COMMA MOCK_GH_COMMENT_FAIL MOCK_GH_ISSUE_VIEW_BODY_FAIL
   printf 'main\n' >"$MOCK_GH_DIR/base_ref.txt"
   printf 'feature\n' >"$MOCK_GH_DIR/head_ref.txt"
   printf 'false\n' >"$MOCK_GH_DIR/is_cross_repository.txt"
@@ -1316,6 +1342,72 @@ assert_poller_out_not_contains() {
   TESTS_RUN=$((TESTS_RUN + 1))
   if [[ "$POLLER_OUT" == *"$needle"* ]]; then
     _fail "$name" "expected poller stdout NOT to contain '$needle' (got '$POLLER_OUT')"
+  fi
+}
+
+assert_poller_err_contains() {
+  local name="$1"
+  local needle="$2"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if [[ "$POLLER_ERR" != *"$needle"* ]]; then
+    _fail "$name" "expected poller stderr to contain '$needle' (got '$POLLER_ERR')"
+  fi
+}
+
+assert_poller_err_not_contains() {
+  local name="$1"
+  local needle="$2"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if [[ "$POLLER_ERR" == *"$needle"* ]]; then
+    _fail "$name" "expected poller stderr NOT to contain '$needle' (got '$POLLER_ERR')"
+  fi
+}
+
+assert_poller_err_matches() {
+  local name="$1"
+  local pattern="$2"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if ! printf '%s\n' "$POLLER_ERR" | grep -Eq -- "$pattern"; then
+    _fail "$name" "expected poller stderr to match /$pattern/ (got '$POLLER_ERR')"
+  fi
+}
+
+assert_poller_err_line_count() {
+  local name="$1"
+  local pattern="$2"
+  local expected="$3"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  local got=0
+  got="$(printf '%s\n' "$POLLER_ERR" | grep -Ec -- "$pattern" || true)"
+  got="${got:-0}"
+  if [[ "$got" -ne "$expected" ]]; then
+    _fail "$name" "expected $expected stderr line(s) matching /$pattern/, got $got (stderr='$POLLER_ERR')"
+  fi
+}
+
+assert_path_matches() {
+  local name="$1"
+  local path="$2"
+  local pattern="$3"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if [[ ! -f "$path" ]] || ! grep -Eq -- "$pattern" "$path"; then
+    _fail "$name" "expected $path to match /$pattern/"
+  fi
+}
+
+assert_path_line_count() {
+  local name="$1"
+  local path="$2"
+  local pattern="$3"
+  local expected="$4"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  local got=0
+  if [[ -f "$path" ]]; then
+    got="$(grep -Ec -- "$pattern" "$path" || true)"
+  fi
+  got="${got:-0}"
+  if [[ "$got" -ne "$expected" ]]; then
+    _fail "$name" "expected $expected line(s) matching /$pattern/ in $path, got $got"
   fi
 }
 
@@ -4044,6 +4136,265 @@ unset MOCK_ENG_VERDICT
 # NOTE (M2): the primary empty-list path is already covered by ms2_arch_issue_waiting
 # (empty arch_pr.txt -> jq // empty -> existing_pr="" -> checkout from default), and the
 # .[0].number // empty fallbacks are covered by the existing create-PR tests.
+
+# ==========================================================================
+# PDR-022 MS1 — poller hardening (ISSUE-002, ISSUE-003, ISSUE-008)
+# ==========================================================================
+
+# GIVEN remote/poller.sh with every state:blocked transition and state:running failure site
+# WHEN auditing apply_surface_state state:blocked calls against log_blocked calls
+# THEN counts match (10 transitions / 10 log_blocked calls), all 6 state:running sites carry the zpoller labels hint
+#      and no remote_parse_allowed_paths stderr redirect is discarded to /dev/null
+# WHY M1/M2/ISSUE-002 require exhaustive coverage with no forgotten transition
+p022_blocked_transitions="$(grep -cE 'apply_surface_state .*"state:blocked"' "$POLLER" || true)"
+p022_logged_transitions="$(grep -cE '^[[:space:]]+log_blocked ' "$POLLER" || true)"
+p022_running_sites="$(grep -c 'No se pudo marcar state:running' "$POLLER" || true)"
+p022_label_hints="$(grep -c 'zpoller.sh labels --repo' "$POLLER" || true)"
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$p022_blocked_transitions" -ne 10 || "$p022_logged_transitions" -ne "$p022_blocked_transitions" ]]; then
+  _fail "p022 audit state:blocked/log_blocked counts" "expected 10 state:blocked transitions and matching log_blocked calls, got transitions=$p022_blocked_transitions log_blocked=$p022_logged_transitions"
+fi
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$p022_running_sites" -ne 6 || "$p022_label_hints" -ne 6 ]]; then
+  _fail "p022 audit state:running hints" "expected 6 state:running sites and 6 zpoller labels hints, got sites=$p022_running_sites hints=$p022_label_hints"
+fi
+TESTS_RUN=$((TESTS_RUN + 1))
+if grep -Eq 'remote_parse_allowed_paths .*2>/dev/null' "$POLLER"; then
+  _fail "p022 audit allowed_paths stderr" "found remote_parse_allowed_paths with discarded stderr"
+fi
+
+# GIVEN an architect Issue with conflicting run labels and gh issue edit failing block add + combined remove
+# WHEN the poller runs for real
+# THEN the fallback retires run:arquitecto individually, apply_surface_state returns non-zero so the caller logs
+#      no se pudo aplicar state:blocked, and exactly one state:blocked line reaches poller.log and stderr
+# WHY ISSUE-003/order §4.1 requires rc preservation and fallback consumption
+prepare_case "p022_issue003_fallback"
+set_arch_issue 70 "run:arquitecto,run:ingeniero"
+write_arch_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_GH_EDIT_FAIL_BLOCK_ADD=1 MOCK_GH_EDIT_FAIL_REMOVE_COMMA=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "p022 issue003 rc" 0
+assert_path_contains "p022 issue003 combined add attempt" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked --remove-label run:arquitecto,state:running"
+assert_path_contains "p022 issue003 fallback combined attempt" "$MOCK_GH_DIR/issue_edit_calls.log" "--remove-label run:arquitecto,state:running,state:needs-changes,state:blocked"
+assert_path_contains "p022 issue003 fallback individual" "$MOCK_GH_DIR/issue_edit_calls.log" "--remove-label run:arquitecto"
+assert_path_line_count "p022 issue003 edit call count" "$MOCK_GH_DIR/issue_edit_calls.log" 'issue edit 70' 3
+assert_path_contains "p022 issue003 caller log" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" "no se pudo aplicar state:blocked en issue owner/repo#70"
+assert_path_line_count "p022 issue003 log line count" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" 'state:blocked issue owner/repo#70:' 1
+assert_poller_err_matches "p022 issue003 stderr regex" '^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\] state:blocked issue owner/repo#70: Conflicto de labels \| '
+assert_poller_err_line_count "p022 issue003 stderr line count" 'state:blocked issue owner/repo#70:' 1
+unset MOCK_GH_EDIT_FAIL_BLOCK_ADD MOCK_GH_EDIT_FAIL_REMOVE_COMMA
+
+# GIVEN a run:ingeniero Issue whose body has no ALLOWED_PATHS block
+# WHEN the poller blocks it
+# THEN the comment and state:blocked log line include the real parse reason and the body-not-comment hint
+# WHY ISSUE-008 must stop discarding remote_parse_allowed_paths stderr
+prepare_case "p022_issue_no_allowed"
+set_eng_issue 71 "run:ingeniero,state:go"
+printf '%s' 'Titulo' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'Body sin bloque' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "p022 issue no allowed rc" 0
+assert_path_contains "p022 issue no allowed blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_path_contains "p022 issue no allowed reason comment" "$MOCK_GH_DIR/issue_last_comment_body" "remote_parse_allowed_paths: ALLOWED_PATHS block missing or empty"
+assert_path_contains "p022 issue no allowed body hint" "$MOCK_GH_DIR/issue_last_comment_body" "body del Issue, no en un comentario"
+assert_path_matches "p022 issue no allowed log regex" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" '^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\] state:blocked issue owner/repo#71: ALLOWED_PATHS ausente o invalido \| remote_parse_allowed_paths: ALLOWED_PATHS block missing or empty'
+assert_poller_err_matches "p022 issue no allowed stderr regex" '^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\] state:blocked issue owner/repo#71: ALLOWED_PATHS ausente o invalido \| remote_parse_allowed_paths: ALLOWED_PATHS block missing or empty'
+assert_path_missing "p022 issue no allowed no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+
+# GIVEN a run:ingeniero Issue with an invalid ../secret ALLOWED_PATHS entry
+# WHEN the poller blocks it
+# THEN the comment/log retain the specific invalid-entry reason and mention body
+# WHY ISSUE-008 needs the concrete parser diagnostic, not the generic fallback
+prepare_case "p022_issue_invalid_allowed"
+set_eng_issue 72 "run:ingeniero,state:go"
+printf '%s' 'Titulo' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\n../secret\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "p022 issue invalid allowed rc" 0
+assert_path_contains "p022 issue invalid allowed blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_path_contains "p022 issue invalid allowed reason comment" "$MOCK_GH_DIR/issue_last_comment_body" "remote_parse_allowed_paths: invalid entry: ../secret"
+assert_path_contains "p022 issue invalid allowed body hint" "$MOCK_GH_DIR/issue_last_comment_body" "body del Issue, no en un comentario"
+assert_path_matches "p022 issue invalid allowed log regex" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" 'state:blocked issue owner/repo#72: ALLOWED_PATHS ausente o invalido \| remote_parse_allowed_paths: invalid entry: \.\./secret'
+assert_poller_err_matches "p022 issue invalid allowed stderr regex" '^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\] state:blocked issue owner/repo#72: '
+assert_path_missing "p022 issue invalid allowed no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+
+# GIVEN a run:ingeniero Issue whose path is concatenated with END_ALLOWED_PATHS (missing newline) and invalid
+# WHEN the poller blocks it
+# THEN the state:blocked reason preserves the concatenated invalid entry and body hint
+# WHY ISSUE-008 symptom includes a missing newline before END_ALLOWED_PATHS
+prepare_case "p022_issue_missing_end_newline"
+set_eng_issue 73 "run:ingeniero,state:go"
+printf '%s' 'Titulo' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\n../secretEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "p022 issue missing end newline rc" 0
+assert_path_contains "p022 issue missing end newline blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_path_contains "p022 issue missing end newline reason" "$MOCK_GH_DIR/issue_last_comment_body" "remote_parse_allowed_paths: invalid entry: ../secretEND_ALLOWED_PATHS"
+assert_path_contains "p022 issue missing end newline body hint" "$MOCK_GH_DIR/issue_last_comment_body" "body del Issue, no en un comentario"
+assert_path_matches "p022 issue missing end newline log" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" 'state:blocked issue owner/repo#73: ALLOWED_PATHS ausente o invalido \| remote_parse_allowed_paths: invalid entry: \.\./secretEND_ALLOWED_PATHS'
+
+# GIVEN a run:ingeniero Issue whose ALLOWED_PATHS parser error contains a GitHub token
+# WHEN the poller publishes and logs the block
+# THEN the comment, poller.log and stderr redact the token while keeping the parse reason
+# WHY ISSUE-008 captures untrusted stderr and must sanitize it before publishing/logging
+prepare_case "p022_allowed_secret"
+set_eng_issue 74 "run:ingeniero,state:go"
+printf '%s' 'Titulo' >"$MOCK_GH_DIR/issue_title.txt"
+printf 'ALLOWED_PATHS:\n../ghp_secret123\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "p022 allowed secret rc" 0
+assert_path_contains "p022 allowed secret redacted comment" "$MOCK_GH_DIR/issue_last_comment_body" "[REDACTED]"
+assert_path_not_contains "p022 allowed secret comment no token" "$MOCK_GH_DIR/issue_last_comment_body" "ghp_secret123"
+assert_path_contains "p022 allowed secret log redacted" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" "[REDACTED]"
+assert_path_not_contains "p022 allowed secret log no token" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" "ghp_secret123"
+if [[ "$POLLER_ERR" == *"ghp_secret123"* ]]; then
+  _fail "p022 allowed secret stderr no token" "stderr leaked ghp_secret123"
+else
+  TESTS_RUN=$((TESTS_RUN + 1))
+fi
+
+# GIVEN a run:ingeniero PR without Closes #N and without ALLOWED_PATHS
+# WHEN the poller blocks it
+# THEN the comment and state:blocked line retain the PR reason and the body/Closes #N hint
+# WHY ISSUE-008 requires linked-issue context in PR blocks without Closes
+prepare_case "p022_pr_no_closes"
+set_eng_pr "$FEATURE_SHA" "run:ingeniero,state:needs-changes"
+printf 'PR body without block\n' >"$MOCK_GH_DIR/body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "p022 pr no closes rc" 0
+assert_path_contains "p022 pr no closes blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_contains "p022 pr no closes reason comment" "$MOCK_GH_DIR/last_comment_body" "PR #12: remote_parse_allowed_paths: ALLOWED_PATHS block missing or empty."
+assert_path_contains "p022 pr no closes body hint" "$MOCK_GH_DIR/last_comment_body" "body del PR o del Issue enlazado (Closes #N), no en un comentario."
+assert_path_matches "p022 pr no closes log" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" '^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\] state:blocked pr owner/repo#12: ALLOWED_PATHS ausente o invalido \| PR #12: remote_parse_allowed_paths: ALLOWED_PATHS block missing or empty\.'
+assert_poller_err_matches "p022 pr no closes stderr" '^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\] state:blocked pr owner/repo#12: ALLOWED_PATHS ausente o invalido \| PR #12: remote_parse_allowed_paths: ALLOWED_PATHS block missing or empty\.'
+assert_path_missing "p022 pr no closes no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+
+# GIVEN a run:ingeniero PR with Closes #80 and a linked Issue containing an invalid ALLOWED_PATHS entry
+# WHEN the poller blocks it
+# THEN the comment/log keep the PR reason and append the Issue parse reason deterministically
+# WHY ISSUE-008 must aggregate both PR and linked Issue diagnostics
+prepare_case "p022_pr_closes_issue_invalid"
+set_eng_pr "$FEATURE_SHA" "run:ingeniero,state:needs-changes"
+printf 'Closes #80\n' >"$MOCK_GH_DIR/body.txt"
+printf 'ALLOWED_PATHS:\n../secret\nEND_ALLOWED_PATHS\n' >"$MOCK_GH_DIR/linked_issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --config "$CASE_CONF"
+assert_poller_rc "p022 pr closes invalid rc" 0
+assert_path_contains "p022 pr closes invalid blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_contains "p022 pr closes invalid both reasons" "$MOCK_GH_DIR/last_comment_body" "PR #12: remote_parse_allowed_paths: ALLOWED_PATHS block missing or empty | Issue #80: remote_parse_allowed_paths: invalid entry: ../secret."
+assert_path_contains "p022 pr closes invalid body hint" "$MOCK_GH_DIR/last_comment_body" "body del PR o del Issue enlazado (Closes #N), no en un comentario."
+assert_path_matches "p022 pr closes invalid log" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" 'state:blocked pr owner/repo#12: ALLOWED_PATHS ausente o invalido \| PR #12: remote_parse_allowed_paths: ALLOWED_PATHS block missing or empty \| Issue #80: remote_parse_allowed_paths: invalid entry: \.\./secret\.'
+assert_poller_err_matches "p022 pr closes invalid stderr" 'Issue #80: remote_parse_allowed_paths: invalid entry: \.\./secret\.'
+assert_path_missing "p022 pr closes invalid no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+
+# GIVEN a run:ingeniero PR with Closes #81 where gh issue view fails
+# WHEN the poller blocks it
+# THEN the comment/log keep the PR reason and state the gh issue view failure
+# WHY ISSUE-008 handles linked Issue metadata failures fail-closed with a deterministic reason
+prepare_case "p022_pr_closes_issue_view_fail"
+set_eng_pr "$FEATURE_SHA" "run:ingeniero,state:needs-changes"
+printf 'Closes #81\n' >"$MOCK_GH_DIR/body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+export MOCK_GH_ISSUE_VIEW_BODY_FAIL=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "p022 pr closes view fail rc" 0
+assert_path_contains "p022 pr closes view fail blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_contains "p022 pr closes view fail reason" "$MOCK_GH_DIR/last_comment_body" "PR #12: remote_parse_allowed_paths: ALLOWED_PATHS block missing or empty | Issue #81: no se pudo leer el body del Issue #81 (gh issue view fallo)."
+assert_path_contains "p022 pr closes view fail body hint" "$MOCK_GH_DIR/last_comment_body" "body del PR o del Issue enlazado (Closes #N), no en un comentario."
+assert_path_matches "p022 pr closes view fail log" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" 'state:blocked pr owner/repo#12: ALLOWED_PATHS ausente o invalido \| PR #12: remote_parse_allowed_paths: ALLOWED_PATHS block missing or empty \| Issue #81: no se pudo leer el body del Issue #81 \(gh issue view fallo\)\.'
+assert_poller_err_matches "p022 pr closes view fail stderr" 'Issue #81: no se pudo leer el body del Issue #81 \(gh issue view fallo\)\.'
+assert_path_missing "p022 pr closes view fail no engineer" "$MOCK_GH_DIR/engineer_runs.log"
+unset MOCK_GH_ISSUE_VIEW_BODY_FAIL
+
+# GIVEN a run:revisor PR whose approved verdict comment publication fails
+# WHEN the poller takes the direct state:blocked transition
+# THEN exactly one state:blocked line is logged in poller.log and stderr with the fixed title/detail
+# WHY M1/M2 require direct process_pr transitions to call log_blocked without duplicates
+prepare_case "p022_direct_pr_log"
+set_pr "$FEATURE_SHA" "run:revisor"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: APPROVED" MOCK_GH_COMMENT_FAIL=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "p022 direct pr log rc" 0
+assert_path_contains "p022 direct pr blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_contains "p022 direct pr caller log" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" "no se pudo publicar el dictamen en owner/repo#12"
+assert_path_matches "p022 direct pr log regex" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" '^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\] state:blocked pr owner/repo#12: No se pudo publicar el dictamen \| gh pr comment fallo$'
+assert_poller_err_matches "p022 direct pr stderr regex" '^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\] state:blocked pr owner/repo#12: No se pudo publicar el dictamen \| gh pr comment fallo$'
+assert_path_line_count "p022 direct pr log line count" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" 'state:blocked pr owner/repo#12:' 1
+assert_poller_err_line_count "p022 direct pr stderr line count" 'state:blocked pr owner/repo#12:' 1
+unset MOCK_VERDICT MOCK_GH_COMMENT_FAIL
+
+# GIVEN a run:revisor Issue whose GO verdict comment publication fails
+# WHEN the poller takes the direct state:blocked transition
+# THEN exactly one state:blocked issue line is logged in poller.log and stderr with the fixed title/detail
+# WHY M1/M2 require the direct handle_revisor_issue transition to call log_blocked without duplicates
+prepare_case "p022_direct_issue_log"
+set_issue 90 "run:revisor"
+printf '%s' 'Titulo' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'Body' >"$MOCK_GH_DIR/issue_body.txt"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_VERDICT="VERDICT: GO" MOCK_GH_COMMENT_FAIL=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "p022 direct issue log rc" 0
+assert_path_contains "p022 direct issue blocked" "$MOCK_GH_DIR/issue_edit_calls.log" "--add-label state:blocked"
+assert_path_contains "p022 direct issue caller log" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" "no se pudo publicar el dictamen en issue owner/repo#90"
+assert_path_matches "p022 direct issue log regex" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" '^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\] state:blocked issue owner/repo#90: No se pudo publicar el dictamen \| gh issue comment fallo$'
+assert_poller_err_matches "p022 direct issue stderr regex" '^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\] state:blocked issue owner/repo#90: No se pudo publicar el dictamen \| gh issue comment fallo$'
+assert_path_line_count "p022 direct issue log line count" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" 'state:blocked issue owner/repo#90:' 1
+assert_poller_err_line_count "p022 direct issue stderr line count" 'state:blocked issue owner/repo#90:' 1
+unset MOCK_VERDICT MOCK_GH_COMMENT_FAIL
+
+# GIVEN the real log_blocked function extracted from poller.sh and OPT_DRY_RUN=1
+# WHEN log_blocked is called with existing log dir/file paths
+# THEN it returns 0 with no stdout/stderr and creates no poller.log
+# WHY order §4.4 requires --dry-run log_blocked to be a strict no-op
+p022_log_blocked_src="$(sed -n '/^log_blocked()/,/^}/p' "$POLLER")"
+p022_dry_data="$TMP_DIR/p022_dry_data"
+p022_dry_log="$p022_dry_data/logs/poller.log"
+mkdir -p "$p022_dry_data/logs"
+invoke bash -c 'OPT_DRY_RUN=1; DATA_DIR="$1"; LOG_FILE="$2"; eval "$3"; log_blocked pr owner/repo 1 "Titulo" "Detalle"' _ "$p022_dry_data" "$p022_dry_log" "$p022_log_blocked_src"
+assert_rc "p022 log_blocked dryrun rc" 0
+assert_var_eq "p022 log_blocked dryrun stdout empty" "" "$OUT"
+assert_var_eq "p022 log_blocked dryrun stderr empty" "" "$ERR"
+assert_path_missing "p022 log_blocked dryrun no log file" "$p022_dry_log"
+
+# GIVEN a run:ingeniero Issue that fails ALLOWED_PATHS validation and --dry-run
+# WHEN the poller runs in dry-run
+# THEN it reports the planned block, creates no data dir/log and emits no state:blocked line to stderr
+# WHY order §4.4 requires no log_blocked side effects during --dry-run
+prepare_case "p022_dryrun_no_state_line"
+set_eng_issue 91 "run:ingeniero,state:go"
+printf '%s' 'Titulo' >"$MOCK_GH_DIR/issue_title.txt"
+printf '%s' 'Body sin bloque' >"$MOCK_GH_DIR/issue_body.txt"
+write_eng_conf "$MOCK_BIN/revmock --flag" "$MOCK_BIN/engmock"
+run_poller --dry-run --config "$CASE_CONF"
+assert_poller_rc "p022 dryrun no state line rc" 0
+assert_poller_out_contains "p022 dryrun blocked line" "[DRY-RUN] BLOCKED-ISSUE owner/repo#91"
+assert_poller_err_not_contains "p022 dryrun no stderr state line" "state:blocked"
+assert_path_missing "p022 dryrun no data dir" "$XDG_DATA_HOME/skills-agents-remote"
+
+# GIVEN a run:revisor PR and gh pr edit failing to add state:running
+# WHEN the poller blocks it
+# THEN the blocked comment includes the actionable zpoller labels suggestion for the repo
+# WHY ISSUE-002/order §4.5 require diagnosing missing normative labels
+prepare_case "p022_state_running_hint"
+set_pr "$FEATURE_SHA" "run:revisor"
+write_conf "$MOCK_BIN/revmock --flag"
+export MOCK_GH_EDIT_FAIL_RUNNING_ADD=1
+run_poller --config "$CASE_CONF"
+assert_poller_rc "p022 state running hint rc" 0
+assert_path_contains "p022 state running blocked" "$MOCK_GH_DIR/edit_calls.log" "--add-label state:blocked"
+assert_path_contains "p022 state running title" "$MOCK_GH_DIR/last_comment_body" "No se pudo marcar state:running"
+assert_path_contains "p022 state running script hint" "$MOCK_GH_DIR/last_comment_body" "zpoller.sh labels --repo owner/repo"
+assert_path_contains "p022 state running alias hint" "$MOCK_GH_DIR/last_comment_body" "zpoller labels --repo owner/repo"
+assert_path_matches "p022 state running log" "$XDG_DATA_HOME/skills-agents-remote/logs/poller.log" '^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\] state:blocked pr owner/repo#12: No se pudo marcar state:running \| gh pr edit fallo\. Verifica que los 9 labels normativos existan en el repo \(ejecuta: .*zpoller\.sh labels --repo owner/repo o zpoller labels --repo owner/repo\)\.$'
+assert_poller_err_matches "p022 state running stderr" '^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\] state:blocked pr owner/repo#12: No se pudo marcar state:running \| gh pr edit fallo\.'
+unset MOCK_GH_EDIT_FAIL_RUNNING_ADD
 
 # __MS3PART2__
 

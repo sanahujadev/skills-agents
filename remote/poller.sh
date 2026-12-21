@@ -97,6 +97,26 @@ log() {
   fi
 }
 
+# log_blocked <surface> <repo> <number> <title> <detail>
+log_blocked() {
+  if [[ "$OPT_DRY_RUN" -ne 0 ]]; then
+    return 0
+  fi
+  local surface="$1"
+  local repo="$2"
+  local number="$3"
+  local title="$4"
+  local detail="${5:-}"
+  local clean_title clean_detail line
+  clean_title="$(remote_sanitize_error "$title" 2 | tr '\n' ' ')"
+  clean_detail="$(remote_sanitize_error "$detail" 3 | tr '\n' ' ')"
+  line="[$(date -u +%Y-%m-%dT%H:%M:%SZ)] state:blocked ${surface} ${repo}#${number}: ${clean_title} | ${clean_detail}"
+  if [[ -d "$DATA_DIR/logs" ]]; then
+    printf '%s\n' "$line" >>"$LOG_FILE"
+  fi
+  printf '%s\n' "$line" >&2
+}
+
 TMP_WORK=""
 cleanup() {
   if [[ -n "$TMP_WORK" ]]; then
@@ -151,7 +171,24 @@ apply_surface_state() {
   if [[ -n "$remove_csv" ]]; then
     args+=(--remove-label "$remove_csv")
   fi
-  gh "${args[@]}"
+  local rc=0
+  gh "${args[@]}" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    return 0
+  fi
+  if [[ "$add" == "state:blocked" && -n "$remove_csv" ]]; then
+    if ! gh "$surface" edit "$number" --repo "$repo" --remove-label "$remove_csv" 2>/dev/null; then
+      local -a rem_arr=()
+      local lbl
+      IFS=',' read -r -a rem_arr <<<"$remove_csv"
+      for lbl in "${rem_arr[@]}"; do
+        if [[ "$lbl" == run:* ]]; then
+          gh "$surface" edit "$number" --repo "$repo" --remove-label "$lbl" 2>/dev/null || true
+        fi
+      done
+    fi
+  fi
+  return "$rc"
 }
 
 blocked_comment_body() {
@@ -192,6 +229,7 @@ publish_blocked() {
   blocked_comment_body "$title" "$detail" "$pr" "$head"
   post_surface_comment pr "$repo" "$pr" "$comment_file" || log "no se pudo comentar en $repo#$pr"
   apply_surface_state pr "$repo" "$pr" "state:blocked" "$remove_csv" || log "no se pudo aplicar state:blocked en $repo#$pr"
+  log_blocked pr "$repo" "$pr" "$title" "$detail"
   blocked_count=$((blocked_count + 1))
 }
 
@@ -205,6 +243,7 @@ publish_issue_blocked() {
   blocked_issue_comment_body "$title" "$detail" "$issue"
   post_surface_comment issue "$repo" "$issue" "$comment_file" || log "no se pudo comentar en issue $repo#$issue"
   apply_surface_state issue "$repo" "$issue" "state:blocked" "$remove_csv" || log "no se pudo aplicar state:blocked en issue $repo#$issue"
+  log_blocked issue "$repo" "$issue" "$title" "$detail"
   blocked_count=$((blocked_count + 1))
 }
 
@@ -871,6 +910,7 @@ publish_engineer_issue_blocked() {
   } >"$comment_file"
   post_surface_comment issue "$repo" "$num" "$comment_file" || log "no se pudo comentar en issue $repo#$num"
   apply_surface_state issue "$repo" "$num" "state:blocked" "$remove_csv" || log "no se pudo aplicar state:blocked en issue $repo#$num"
+  log_blocked issue "$repo" "$num" "$title" "$detail"
   blocked_count=$((blocked_count + 1))
 }
 
@@ -894,6 +934,7 @@ publish_engineer_pr_blocked() {
   } >"$comment_file"
   post_surface_comment pr "$repo" "$pr" "$comment_file" || log "no se pudo comentar en $repo#$pr"
   apply_surface_state pr "$repo" "$pr" "state:blocked" "$remove_csv" || log "no se pudo aplicar state:blocked en $repo#$pr"
+  log_blocked pr "$repo" "$pr" "$title" "$detail"
   blocked_count=$((blocked_count + 1))
 }
 
@@ -975,6 +1016,7 @@ publish_architect_issue_blocked() {
   } >"$comment_file"
   post_surface_comment issue "$repo" "$num" "$comment_file" || log "no se pudo comentar en issue $repo#$num"
   apply_surface_state issue "$repo" "$num" "state:blocked" "$remove_csv" || log "no se pudo aplicar state:blocked en issue $repo#$num"
+  log_blocked issue "$repo" "$num" "$title" "$detail"
   blocked_count=$((blocked_count + 1))
 }
 
@@ -998,6 +1040,7 @@ publish_architect_pr_blocked() {
   } >"$comment_file"
   post_surface_comment pr "$repo" "$pr" "$comment_file" || log "no se pudo comentar en $repo#$pr"
   apply_surface_state pr "$repo" "$pr" "state:blocked" "$remove_csv" || log "no se pudo aplicar state:blocked en $repo#$pr"
+  log_blocked pr "$repo" "$pr" "$title" "$detail"
   blocked_count=$((blocked_count + 1))
 }
 
@@ -1220,7 +1263,7 @@ process_pr() {
   fi
 
   if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:running" ""; then
-    publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo marcar state:running" "gh pr edit fallo" "run:revisor,state:running"
+    publish_blocked "$repo_slug" "$pr_number" "$head_before" "No se pudo marcar state:running" "gh pr edit fallo. Verifica que los 9 labels normativos existan en el repo (ejecuta: $SCRIPT_DIR/zpoller.sh labels --repo $repo_slug o zpoller labels --repo $repo_slug)." "run:revisor,state:running"
     return 0
   fi
 
@@ -1467,6 +1510,7 @@ process_pr() {
     if ! post_surface_comment pr "$repo_slug" "$pr_number" "$comment_file"; then
       log "no se pudo publicar el dictamen certificado en $repo_slug#$pr_number"
       apply_surface_state pr "$repo_slug" "$pr_number" "state:blocked" "run:revisor,state:running" || log "no se pudo aplicar state:blocked en $repo_slug#$pr_number"
+      log_blocked pr "$repo_slug" "$pr_number" "No se pudo publicar el dictamen certificado" "gh pr comment fallo"
       blocked_count=$((blocked_count + 1))
       return 0
     fi
@@ -1490,6 +1534,7 @@ process_pr() {
     if ! post_surface_comment pr "$repo_slug" "$pr_number" "$comment_file"; then
       log "no se pudo publicar el dictamen en $repo_slug#$pr_number"
       apply_surface_state pr "$repo_slug" "$pr_number" "state:blocked" "run:revisor,state:running" || log "no se pudo aplicar state:blocked en $repo_slug#$pr_number"
+      log_blocked pr "$repo_slug" "$pr_number" "No se pudo publicar el dictamen" "gh pr comment fallo"
       blocked_count=$((blocked_count + 1))
       return 0
     fi
@@ -1515,6 +1560,7 @@ process_pr() {
     if ! post_surface_comment pr "$repo_slug" "$pr_number" "$comment_file"; then
       log "no se pudo publicar el dictamen en $repo_slug#$pr_number"
       apply_surface_state pr "$repo_slug" "$pr_number" "state:blocked" "run:revisor,state:running" || log "no se pudo aplicar state:blocked en $repo_slug#$pr_number"
+      log_blocked pr "$repo_slug" "$pr_number" "No se pudo publicar el dictamen" "gh pr comment fallo"
       blocked_count=$((blocked_count + 1))
       return 0
     fi
@@ -1609,7 +1655,7 @@ process_issue_revisor() {
   fi
 
   if ! apply_surface_state issue "$repo_slug" "$issue_number" "state:running" ""; then
-    publish_issue_blocked "$repo_slug" "$issue_number" "No se pudo marcar state:running" "gh issue edit fallo" "run:revisor,state:running"
+    publish_issue_blocked "$repo_slug" "$issue_number" "No se pudo marcar state:running" "gh issue edit fallo. Verifica que los 9 labels normativos existan en el repo (ejecuta: $SCRIPT_DIR/zpoller.sh labels --repo $repo_slug o zpoller labels --repo $repo_slug)." "run:revisor,state:running"
     return 0
   fi
 
@@ -1652,6 +1698,7 @@ process_issue_revisor() {
   if ! post_surface_comment issue "$repo_slug" "$issue_number" "$comment_file"; then
     log "no se pudo publicar el dictamen en issue $repo_slug#$issue_number"
     apply_surface_state issue "$repo_slug" "$issue_number" "state:blocked" "run:revisor,state:running" || log "no se pudo aplicar state:blocked en issue $repo_slug#$issue_number"
+    log_blocked issue "$repo_slug" "$issue_number" "No se pudo publicar el dictamen" "gh issue comment fallo"
     blocked_count=$((blocked_count + 1))
     return 0
   fi
@@ -1722,8 +1769,14 @@ process_issue_engineer() {
   }
 
   local allowed_paths=""
-  if ! allowed_paths="$(remote_parse_allowed_paths "$issue_body" 2>/dev/null)"; then
-    engineer_issue_block "$repo_slug" "$issue_number" "ALLOWED_PATHS ausente o invalido" "remote_parse_allowed_paths fallo" "$remove_base"
+  local ap_err_issue="$TMP_WORK/allowed_paths_issue.err"
+  if ! allowed_paths="$(remote_parse_allowed_paths "$issue_body" 2>"$ap_err_issue")"; then
+    local ap_reason=""
+    ap_reason="$(remote_sanitize_error "$(cat -- "$ap_err_issue" 2>/dev/null || true)" 5)"
+    if [[ -z "$ap_reason" ]]; then
+      ap_reason="remote_parse_allowed_paths fallo"
+    fi
+    engineer_issue_block "$repo_slug" "$issue_number" "ALLOWED_PATHS ausente o invalido" "$ap_reason. El bloque ALLOWED_PATHS: ... END_ALLOWED_PATHS (en lineas separadas) debe estar en el body del Issue, no en un comentario." "$remove_base"
     return 0
   fi
 
@@ -1835,7 +1888,7 @@ process_issue_engineer() {
   # m1: state:running is applied after clone preparation; a crash in this window
   # leaves run:ingeniero set so the next tick retries preparation.
   if ! apply_surface_state issue "$repo_slug" "$issue_number" "state:running" ""; then
-    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo marcar state:running" "gh issue edit fallo" "$remove_base"
+    engineer_issue_block "$repo_slug" "$issue_number" "No se pudo marcar state:running" "gh issue edit fallo. Verifica que los 9 labels normativos existan en el repo (ejecuta: $SCRIPT_DIR/zpoller.sh labels --repo $repo_slug o zpoller labels --repo $repo_slug)." "$remove_base"
     return 0
   fi
 
@@ -2014,16 +2067,31 @@ process_pr_engineer() {
   fi
 
   local allowed_paths=""
-  if ! allowed_paths="$(remote_parse_allowed_paths "$pr_body" 2>/dev/null)"; then
+  local ap_err_pr="$TMP_WORK/allowed_paths_pr.err"
+  local ap_err_issue="$TMP_WORK/allowed_paths_issue.err"
+  if ! allowed_paths="$(remote_parse_allowed_paths "$pr_body" 2>"$ap_err_pr")"; then
+    local pr_reason=""
+    pr_reason="$(remote_sanitize_error "$(cat -- "$ap_err_pr" 2>/dev/null || true)" 5)"
+    if [[ -z "$pr_reason" ]]; then
+      pr_reason="remote_parse_allowed_paths fallo"
+    fi
     if [[ -n "$issue_link" ]]; then
-      local linked_body=""
-      linked_body="$(gh issue view "$issue_link" --repo "$repo_slug" --json body --jq '.body' 2>/dev/null)" || linked_body=""
-      if ! allowed_paths="$(remote_parse_allowed_paths "$linked_body" 2>/dev/null)"; then
-        engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "ALLOWED_PATHS ausente o invalido" "ni en el PR ni en el Issue #$issue_link" "$remove_base"
+      local linked_body="" issue_reason=""
+      if ! linked_body="$(gh issue view "$issue_link" --repo "$repo_slug" --json body --jq '.body' 2>/dev/null)"; then
+        issue_reason="no se pudo leer el body del Issue #$issue_link (gh issue view fallo)"
+        engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "ALLOWED_PATHS ausente o invalido" "PR #$pr_number: $pr_reason | Issue #$issue_link: $issue_reason. El bloque ALLOWED_PATHS: ... END_ALLOWED_PATHS (en lineas separadas) debe estar en el body del PR o del Issue enlazado (Closes #N), no en un comentario." "$remove_base"
+        return 0
+      fi
+      if ! allowed_paths="$(remote_parse_allowed_paths "$linked_body" 2>"$ap_err_issue")"; then
+        issue_reason="$(remote_sanitize_error "$(cat -- "$ap_err_issue" 2>/dev/null || true)" 5)"
+        if [[ -z "$issue_reason" ]]; then
+          issue_reason="remote_parse_allowed_paths fallo"
+        fi
+        engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "ALLOWED_PATHS ausente o invalido" "PR #$pr_number: $pr_reason | Issue #$issue_link: $issue_reason. El bloque ALLOWED_PATHS: ... END_ALLOWED_PATHS (en lineas separadas) debe estar en el body del PR o del Issue enlazado (Closes #N), no en un comentario." "$remove_base"
         return 0
       fi
     else
-      engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "ALLOWED_PATHS ausente o invalido" "remote_parse_allowed_paths fallo" "$remove_base"
+      engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "ALLOWED_PATHS ausente o invalido" "PR #$pr_number: $pr_reason. El bloque ALLOWED_PATHS: ... END_ALLOWED_PATHS (en lineas separadas) debe estar en el body del PR o del Issue enlazado (Closes #N), no en un comentario." "$remove_base"
       return 0
     fi
   fi
@@ -2098,7 +2166,7 @@ process_pr_engineer() {
   fi
 
   if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:running" ""; then
-    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo marcar state:running" "gh pr edit fallo" "$remove_base"
+    engineer_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo marcar state:running" "gh pr edit fallo. Verifica que los 9 labels normativos existan en el repo (ejecuta: $SCRIPT_DIR/zpoller.sh labels --repo $repo_slug o zpoller labels --repo $repo_slug)." "$remove_base"
     return 0
   fi
 
@@ -2328,7 +2396,7 @@ process_issue_architect() {
   fi
 
   if ! apply_surface_state issue "$repo_slug" "$issue_number" "state:running" ""; then
-    architect_issue_block "$repo_slug" "$issue_number" "No se pudo marcar state:running" "gh issue edit fallo" "$remove_base"
+    architect_issue_block "$repo_slug" "$issue_number" "No se pudo marcar state:running" "gh issue edit fallo. Verifica que los 9 labels normativos existan en el repo (ejecuta: $SCRIPT_DIR/zpoller.sh labels --repo $repo_slug o zpoller labels --repo $repo_slug)." "$remove_base"
     return 0
   fi
 
@@ -2601,7 +2669,7 @@ process_pr_architect() {
   fi
 
   if ! apply_surface_state pr "$repo_slug" "$pr_number" "state:running" ""; then
-    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo marcar state:running" "gh pr edit fallo" "$remove_base"
+    architect_pr_block "$repo_slug" "$pr_number" "$head_before" "No se pudo marcar state:running" "gh pr edit fallo. Verifica que los 9 labels normativos existan en el repo (ejecuta: $SCRIPT_DIR/zpoller.sh labels --repo $repo_slug o zpoller labels --repo $repo_slug)." "$remove_base"
     return 0
   fi
 
