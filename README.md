@@ -131,6 +131,7 @@ Configuration highlights: set `ENGINEER_CMD` (empty means no `run:ingeniero`, pr
 - `pause` / `resume` — stop / start the timer.
 - `run [--dry-run]` — start the service (journald) or run the poller directly.
 - `log [-f] [--error] [--since <win>] [-n <N>]` — `journalctl`; `--error` keeps `state:blocked` lines.
+- `labels [--repo <owner/repo>]... [--config <path>] [--dry-run]` — idempotently seeds the 9 normative remote-flow labels with `gh label create --force` (`--repo` repeats and overrides `--config`; `--dry-run` prints the plan without invoking `gh`).
 - `uninstall [--dry-run]` — removes units idempotently and preserves `remote.conf`.
 
 `ZPOLLER_SYSTEMD_DIR` overrides the unit directory (used by the isolated tests, which never touch the host `systemd`).

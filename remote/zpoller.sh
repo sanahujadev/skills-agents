@@ -15,6 +15,19 @@ UNIT_TIMER="skills-remote-poller.timer"
 ALIAS_MARK_START="# >>> skills-agents zpoller >>>"
 ALIAS_MARK_END="# <<< skills-agents zpoller <<<"
 
+# Ordered normative remote-flow labels (name|color|description), single source.
+REMOTE_LABEL_SPECS=(
+  "run:arquitecto|1D76DB|Trigger manual: turno de Arquitecto"
+  "run:revisor|5319E7|Trigger manual: turno de Revisor Tecnico"
+  "run:ingeniero|0E8A16|Trigger manual: turno de Ingeniero"
+  "state:running|FBCA04|Turno remoto en ejecucion"
+  "state:waiting-human|C5DEF5|Esperando decision humana"
+  "state:go|0E8A16|Orden MSx aprobada (GO)"
+  "state:needs-changes|D93F0B|Requiere ajustes / NO-GO"
+  "state:approved|006B75|PR aprobado para Squash and Merge"
+  "state:blocked|B60205|Turno bloqueado; requiere intervencion humana"
+)
+
 usage() {
   cat <<'EOF'
 Usage: remote/zpoller.sh [--help] <subcommand> [options]
@@ -29,6 +42,7 @@ Subcommands:
   resume      Start the timer.
   run         Run the poller once / start the service.
   log         Tail journalctl for the service.
+  labels      Seed the 9 normative remote-flow labels with gh label create --force.
   uninstall   Remove units (keeps remote.conf).
   alias       Install/remove the interactive `zpoller` shell alias.
   -h, --help  Show this help and exit 0.
@@ -63,6 +77,11 @@ log options:
   -n, --lines <N>          journalctl -n (positive integer)
 uninstall options:
   --dry-run                Preview removal; keeps remote.conf
+
+labels options:
+  --repo <owner/repo>      Target repo (repeatable; overrides --config)
+  --config <path>          remote.conf path (default: ~/.config/skills-agents/remote.conf)
+  --dry-run                Print the 9 labels per repo without invoking gh
 
 alias options:
   --install                Add/update the `zpoller` function in the shell rc.
@@ -573,6 +592,131 @@ commit_candidate() {
   TMP_FILE=""
   chmod 0600 -- "$CONFIG_PATH"
   printf 'Wrote: %s\n' "$CONFIG_PATH"
+}
+
+cmd_labels() {
+  local -a repos=()
+  local config_path="$DEFAULT_CONFIG"
+  local dry_run=0
+  local arg slug
+
+  while [[ $# -gt 0 ]]; do
+    arg="$1"
+    case "$arg" in
+      --repo)
+        [[ $# -ge 2 && -n "${2:-}" ]] || die_usage "--repo requires a value"
+        repos+=("$2")
+        shift 2
+        ;;
+      --repo=*)
+        slug="${arg#--repo=}"
+        [[ -n "$slug" ]] || die_usage "--repo requires a value"
+        repos+=("$slug")
+        shift
+        ;;
+      --config)
+        [[ $# -ge 2 && -n "${2:-}" ]] || die_usage "--config requires a value"
+        config_path="$2"
+        shift 2
+        ;;
+      --config=*)
+        config_path="${arg#--config=}"
+        [[ -n "$config_path" ]] || die_usage "--config requires a value"
+        shift
+        ;;
+      --dry-run)
+        dry_run=1
+        shift
+        ;;
+      *)
+        die_usage "unknown option or argument for labels: $arg"
+        ;;
+    esac
+  done
+
+  if [[ "${#repos[@]}" -gt 0 ]]; then
+    local r
+    for r in "${repos[@]}"; do
+      if [[ ! "$r" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+        printf '[ERROR] invalid --repo slug: %s\n' "$r" >&2
+        exit 2
+      fi
+    done
+  else
+    if [[ ! -f "$config_path" ]]; then
+      printf '[ERROR] config not found: %s\n' "$config_path" >&2
+      exit 1
+    fi
+    if ! remote_load_config "$config_path"; then
+      printf '[ERROR] invalid remote.conf: %s\n' "$config_path" >&2
+      exit 1
+    fi
+    local -a raw_repos=()
+    local part
+    IFS=',' read -r -a raw_repos <<<"${REMOTE_REPOS:-}"
+    for part in "${raw_repos[@]}"; do
+      part="${part#"${part%%[![:space:]]*}"}"
+      part="${part%"${part##*[![:space:]]}"}"
+      [[ -z "$part" ]] && continue
+      repos+=("$part")
+    done
+    if [[ "${#repos[@]}" -eq 0 ]]; then
+      printf '[ERROR] REMOTE_REPOS is empty in %s\n' "$config_path" >&2
+      exit 1
+    fi
+  fi
+
+  local spec name color desc
+  if [[ "$dry_run" -eq 1 ]]; then
+    local repo
+    for repo in "${repos[@]}"; do
+      for spec in "${REMOTE_LABEL_SPECS[@]}"; do
+        IFS='|' read -r name color desc <<<"$spec"
+        printf '[DRY-RUN] gh label create %s --repo %s --color %s --description %s --force\n' \
+          "$name" "$repo" "$color" "$desc"
+      done
+    done
+    exit 0
+  fi
+
+  if ! command -v gh >/dev/null 2>&1; then
+    printf '[ERROR] gh is required to seed labels.\n' >&2
+    exit 1
+  fi
+  if ! gh auth status >/dev/null 2>&1; then
+    printf '[ERROR] gh is not authenticated (gh auth status failed).\n' >&2
+    exit 1
+  fi
+
+  local err_file
+  err_file="$(mktemp "${TMPDIR:-/tmp}/zpoller-labels-err.XXXXXX")" || {
+    printf '[ERROR] could not create temporary file for gh stderr.\n' >&2
+    exit 1
+  }
+
+  if ! (
+    trap 'rm -f -- "$err_file"' EXIT
+    local repo
+    for repo in "${repos[@]}"; do
+      for spec in "${REMOTE_LABEL_SPECS[@]}"; do
+        IFS='|' read -r name color desc <<<"$spec"
+        if ! gh label create "$name" --repo "$repo" --color "$color" --description "$desc" --force 2>"$err_file"; then
+          local err_text=""
+          err_text="$(remote_sanitize_error "$(cat -- "$err_file" 2>/dev/null || true)" 5 || true)"
+          if [[ -z "$err_text" ]]; then
+            err_text="gh label create fallo: $name"
+          fi
+          printf '[ERROR] gh label create failed for %s in %s: %s\n' "$name" "$repo" "$err_text" >&2
+          exit 1
+        fi
+      done
+    done
+  ); then
+    exit 1
+  fi
+
+  printf 'OK: applied %d labels to %d repo(s).\n' "${#REMOTE_LABEL_SPECS[@]}" "${#repos[@]}"
+  exit 0
 }
 
 cmd_config() {
@@ -1225,6 +1369,10 @@ main() {
     log)
       shift
       cmd_log "$@"
+      ;;
+    labels)
+      shift
+      cmd_labels "$@"
       ;;
     uninstall)
       shift

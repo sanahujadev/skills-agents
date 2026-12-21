@@ -948,6 +948,236 @@ test_alias_preserves_rc_symlink_and_mode() {
   assert_file_mode "$target" "640" "target mode preserved"
 }
 
+make_labels_mocks() {
+  mkdir -p "$CASE_MOCK"
+  cat > "$CASE_MOCK/gh" <<'EOF'
+#!/bin/bash
+echo "gh $*" >> "${HOME:-/tmp}/calls.log"
+case "$1 $2" in
+  "auth status")
+    if [[ -e "${HOME:-/tmp}/gh-fail" ]]; then exit 1; fi
+    exit 0
+    ;;
+  "label create")
+    if [[ -e "${HOME:-/tmp}/gh-label-fail-empty" ]]; then exit 1; fi
+    if [[ -e "${HOME:-/tmp}/gh-label-fail" ]]; then
+      printf 'err line 1\n' >&2
+      printf 'err line 2 ghp_labelsecret123\n' >&2
+      printf 'err line 3\n' >&2
+      printf 'err line 4\n' >&2
+      printf 'err line 5\n' >&2
+      printf 'err line 6\n' >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+esac
+exit 0
+EOF
+  chmod 0755 "$CASE_MOCK/gh"
+}
+
+run_zp_labels_mock() {
+  local tmpdir="$1"
+  shift
+  mkdir -p "$tmpdir"
+  RC=0
+  OUT=""
+  ERR=""
+  set +e
+  env -i HOME="$CASE_HOME" PATH="$CASE_MOCK:/usr/bin:/bin" TMPDIR="$tmpdir" \
+    ZPOLLER_SYSTEMD_DIR="$CASE_UNITS" LC_ALL=C \
+    "$ZPOLLER" "$@" </dev/null >"$TMP/out" 2>"$TMP/err"
+  RC=$?
+  set -e
+  OUT="$(<"$TMP/out")"
+  ERR="$(<"$TMP/err")"
+}
+
+label_expected_calls() {
+  local repo="$1"
+  printf 'gh label create %s --repo %s --color %s --description %s --force\n' \
+    "run:arquitecto" "$repo" "1D76DB" "Trigger manual: turno de Arquitecto"
+  printf 'gh label create %s --repo %s --color %s --description %s --force\n' \
+    "run:revisor" "$repo" "5319E7" "Trigger manual: turno de Revisor Tecnico"
+  printf 'gh label create %s --repo %s --color %s --description %s --force\n' \
+    "run:ingeniero" "$repo" "0E8A16" "Trigger manual: turno de Ingeniero"
+  printf 'gh label create %s --repo %s --color %s --description %s --force\n' \
+    "state:running" "$repo" "FBCA04" "Turno remoto en ejecucion"
+  printf 'gh label create %s --repo %s --color %s --description %s --force\n' \
+    "state:waiting-human" "$repo" "C5DEF5" "Esperando decision humana"
+  printf 'gh label create %s --repo %s --color %s --description %s --force\n' \
+    "state:go" "$repo" "0E8A16" "Orden MSx aprobada (GO)"
+  printf 'gh label create %s --repo %s --color %s --description %s --force\n' \
+    "state:needs-changes" "$repo" "D93F0B" "Requiere ajustes / NO-GO"
+  printf 'gh label create %s --repo %s --color %s --description %s --force\n' \
+    "state:approved" "$repo" "006B75" "PR aprobado para Squash and Merge"
+  printf 'gh label create %s --repo %s --color %s --description %s --force\n' \
+    "state:blocked" "$repo" "B60205" "Turno bloqueado; requiere intervencion humana"
+}
+
+expected_dryrun_lines() {
+  local repo="$1"
+  label_expected_calls "$repo" | sed 's/^gh /[DRY-RUN] gh /'
+}
+
+test_labels_from_config_order_idempotent() {
+  # GIVEN a valid remote.conf with two repos and a mock gh recording calls
+  # WHEN zpoller labels runs twice using both --config forms
+  # THEN each run authenticates and creates exactly the 9 labels in order 1..9 per repo with --force, idempotently
+  # WHY ISSUE-002 requires an idempotent ordered bootstrap from REMOTE_REPOS
+  make_labels_mocks
+  local cfg="$CASE_DIR/remote.conf" expected="$TMP/labels_expected" expected2="$TMP/labels_expected2"
+  printf 'REMOTE_REPOS=acme/alpha,acme/beta\nREVIEWER_CMD=opencode run\n' > "$cfg"
+  {
+    printf 'gh auth status\n'
+    label_expected_calls "acme/alpha"
+    label_expected_calls "acme/beta"
+  } > "$expected"
+  run_zp_mock labels --config "$cfg"
+  assert_eq "0" "$RC" "labels config rc"
+  assert_contains "$OUT" "OK: applied 9 labels to 2 repo(s)." "labels summary"
+  assert_eq "$(cat "$expected")" "$(log_contents)" "labels exact order first run"
+  cat "$expected" "$expected" > "$expected2"
+  run_zp_mock labels "--config=$cfg"
+  assert_eq "0" "$RC" "labels second run rc"
+  assert_eq "$(cat "$expected2")" "$(log_contents)" "labels idempotent repeated calls"
+  assert_eq "36" "$(count_text "$CASE_HOME/calls.log" "gh label create")" "labels create count two runs"
+}
+
+test_labels_repo_flags_override_config() {
+  # GIVEN a nonexistent --config path and both --repo flag forms
+  # WHEN labels runs with --repo owner/a --repo=owner/b
+  # THEN it ignores --config, authenticates and creates the 9 ordered labels for each repo (18 calls)
+  # WHY M5/order §3.1 give explicit --repo forms precedence over remote.conf
+  make_labels_mocks
+  local missing="$CASE_DIR/missing.conf" expected="$TMP/labels_repo_expected"
+  {
+    printf 'gh auth status\n'
+    label_expected_calls "owner/a"
+    label_expected_calls "owner/b"
+  } > "$expected"
+  run_zp_mock labels --config "$missing" --repo owner/a --repo=owner/b
+  assert_eq "0" "$RC" "labels repo flags rc"
+  assert_eq "$(cat "$expected")" "$(log_contents)" "labels repo flags exact 18 calls"
+  assert_eq "18" "$(count_text "$CASE_HOME/calls.log" "gh label create")" "labels repo flags create count"
+}
+
+test_labels_dry_run_without_gh() {
+  # GIVEN a valid remote.conf and an isolated PATH containing bash/dirname but no gh
+  # WHEN labels --dry-run runs
+  # THEN it exits 0, prints the 9 labels in order with [DRY-RUN] and performs zero gh invocations
+  # WHY M4/ISSUE-002 dry-run must preview without requiring or invoking gh
+  make_labels_mocks
+  local cfg="$CASE_DIR/remote.conf" iso="$CASE_DIR/bash-only" expected="$TMP/labels_dry_expected"
+  printf 'REMOTE_REPOS=owner/dry\nREVIEWER_CMD=opencode run\n' > "$cfg"
+  make_bash_only_path "$iso"
+  expected_dryrun_lines "owner/dry" > "$expected"
+  run_zp_with_path "$iso" labels --dry-run --config "$cfg"
+  assert_eq "0" "$RC" "labels dry-run rc without gh"
+  assert_eq "$(cat "$expected")" "$OUT" "labels dry-run exact order"
+  assert_eq "0" "$(count_text "$CASE_HOME/calls.log" "gh ")" "labels dry-run zero gh calls"
+  assert_absent "$CASE_HOME/calls.log" "labels dry-run no mock log"
+}
+
+test_labels_failure_sanitized_fallback_and_temp_cleanup() {
+  # GIVEN mocks where gh auth succeeds and gh label create fails with multiline stderr containing a token
+  # WHEN real labels runs with an isolated TMPDIR, then with empty stderr, then successfully
+  # THEN exit 1 on failures with sanitized/fallback stderr and no temp leftovers on failure or success
+  # WHY M1/M2/ISSUE-002 require safe error reporting and temp cleanup without clobbering traps
+  make_labels_mocks
+  local tmpdir="$CASE_DIR/labels-tmp"
+  mkdir -p "$tmpdir"
+  touch "$CASE_HOME/gh-label-fail"
+  run_zp_labels_mock "$tmpdir" labels --repo owner/fail
+  assert_eq "1" "$RC" "labels failure rc"
+  assert_contains "$ERR" "[ERROR] gh label create failed for run:arquitecto in owner/fail:" "labels failure context"
+  assert_contains "$ERR" "[REDACTED]" "labels failure sanitized redaction"
+  assert_not_contains "$ERR" "ghp_labelsecret123" "labels failure no secret"
+  assert_not_contains "$ERR" "err line 1" "labels failure max 5 lines drops first"
+  assert_contains "$ERR" "err line 6" "labels failure keeps tail line"
+  assert_eq "" "$(ls -A "$tmpdir")" "labels failure no temp leftovers"
+
+  rm -f "$CASE_HOME/gh-label-fail"
+  touch "$CASE_HOME/gh-label-fail-empty"
+  run_zp_labels_mock "$tmpdir" labels --repo owner/fail
+  assert_eq "1" "$RC" "labels empty failure rc"
+  assert_contains "$ERR" "gh label create fallo: run:arquitecto" "labels empty stderr fallback"
+  assert_eq "" "$(ls -A "$tmpdir")" "labels empty failure no temp leftovers"
+
+  rm -f "$CASE_HOME/gh-label-fail-empty"
+  run_zp_labels_mock "$tmpdir" labels --repo owner/ok
+  assert_eq "0" "$RC" "labels success with isolated TMPDIR rc"
+  assert_eq "" "$(ls -A "$tmpdir")" "labels success no temp leftovers"
+}
+
+test_labels_failures_auth_and_config() {
+  # GIVEN a mock gh whose auth status fails and missing/corrupt remote.conf paths without --repo
+  # WHEN labels runs without explicit --repo
+  # THEN each failure exits 1 with a clear stderr message and creates no labels
+  # WHY order §4.5 requires auth/config prechecks to fail closed
+  make_labels_mocks
+  local cfg="$CASE_DIR/remote.conf" missing="$CASE_DIR/missing.conf" invalid_cfg="$CASE_DIR/invalid.conf"
+  printf 'REMOTE_REPOS=owner/demo\nREVIEWER_CMD=opencode run\n' > "$cfg"
+  printf 'REMOTE_REPOS=owner/demo\nBOGUS=1\n' > "$invalid_cfg"
+  touch "$CASE_HOME/gh-fail"
+  run_zp_mock labels --config "$cfg"
+  assert_eq "1" "$RC" "labels auth failure rc"
+  assert_contains "$ERR" "gh is not authenticated" "labels auth failure message"
+  assert_eq "0" "$(count_text "$CASE_HOME/calls.log" "gh label create")" "labels auth failure no creates"
+  rm -f "$CASE_HOME/gh-fail"
+
+  run_zp_mock labels --config "$missing"
+  assert_eq "1" "$RC" "labels missing config rc"
+  assert_contains "$ERR" "config not found" "labels missing config message"
+  assert_eq "0" "$(count_text "$CASE_HOME/calls.log" "gh label create")" "labels missing config no creates"
+
+  run_zp_mock labels --config "$invalid_cfg"
+  assert_eq "1" "$RC" "labels invalid config rc"
+  assert_contains "$ERR" "invalid remote.conf" "labels invalid config message"
+  assert_eq "0" "$(count_text "$CASE_HOME/calls.log" "gh label create")" "labels invalid config no creates"
+}
+
+test_labels_usage_errors() {
+  # GIVEN malformed labels invocations (invalid slug, missing/empty values, unknown flag, positional)
+  # WHEN labels runs
+  # THEN every case exits 2 with stderr usage error and no gh call
+  # WHY M5/order §4.6 require strict exit 2 including empty --repo= and --config=
+  make_labels_mocks
+  run_zp labels --repo invalid-slug
+  assert_eq "2" "$RC" "labels invalid slug"
+  run_zp labels --repo
+  assert_eq "2" "$RC" "labels repo missing value"
+  run_zp labels --repo=
+  assert_eq "2" "$RC" "labels repo empty value"
+  run_zp labels --config
+  assert_eq "2" "$RC" "labels config missing value"
+  run_zp labels --config=
+  assert_eq "2" "$RC" "labels config empty value"
+  run_zp labels --bogus
+  assert_eq "2" "$RC" "labels unknown flag"
+  run_zp labels extra-positional
+  assert_eq "2" "$RC" "labels positional arg"
+  assert_contains "$ERR" "[ERROR]" "labels usage error stderr"
+  assert_absent "$CASE_HOME/calls.log" "labels usage errors no gh calls"
+}
+
+test_labels_help() {
+  # GIVEN zpoller labels --help
+  # WHEN invoked through parse_help_first
+  # THEN it exits 0 and prints the root usage listing labels and --repo
+  # WHY M4/order §4.7 require help to remain routed through parse_help_first
+  run_zp labels --help
+  assert_eq "0" "$RC" "labels help rc"
+  assert_contains "$OUT" "Usage: remote/zpoller.sh" "labels help root usage"
+  assert_contains "$OUT" "labels" "labels help lists labels"
+  assert_contains "$OUT" "--repo" "labels help lists repo"
+  assert_contains "$OUT" "labels options:" "labels help block"
+  run_zp --help
+  assert_eq "0" "$RC" "root help rc"
+  assert_contains "$OUT" "labels" "root help lists labels"
+}
+
 run_test test_help_and_unknown_subcommands
 run_test test_alias_install_bash_zsh_fish_idempotent
 run_test test_alias_dry_run_no_write
@@ -974,6 +1204,13 @@ run_test test_invalid_value_preserves_previous
 run_test test_cli_usage_errors
 run_test test_git_slug_suggestion_in_guided_mode
 run_test test_corrupt_previous_is_reconstructed
+run_test test_labels_from_config_order_idempotent
+run_test test_labels_repo_flags_override_config
+run_test test_labels_dry_run_without_gh
+run_test test_labels_failure_sanitized_fallback_and_temp_cleanup
+run_test test_labels_failures_auth_and_config
+run_test test_labels_usage_errors
+run_test test_labels_help
 
 if [[ "$FAIL" -eq 0 ]]; then
   printf 'OK: all %d zpoller config test(s) passed.\n' "$TESTS"
