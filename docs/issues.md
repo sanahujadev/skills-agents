@@ -286,3 +286,57 @@ Pasar siempre una ruta absoluta a `--snap`:
 ### Siguiente paso propuesto
 
 Normalizar `--snap` (y cualquier flag de ruta de entrada) a ruta absoluta al parsear argumentos en `docs/runbooks/migracion-engram-zmem.sh` (p. ej. `realpath -m` o prefijado con `"$PWD/"` si no empieza por `/`) antes de cualquier `cd "$REPO/memory"`, y validar que el archivo existe con mensaje claro si falla.
+
+---
+
+## ISSUE-008: `ALLOWED_PATHS ausente o invalido` en `remote/poller.sh` descarta el motivo real y no deja traza en `poller.log` ni en `journald`
+
+- **Estado**: Abierto
+- **Fecha**: 2026-12-21
+- **Componente afectado**: `remote/poller.sh` (`handle_engineer_issue` líneas 1725–1727, `handle_engineer_pr` líneas 2017–2028, `publish_engineer_issue_blocked` líneas 858–875, `publish_engineer_pr_blocked` líneas 878–898, `log()` líneas 90–97), `remote/lib.sh` (`remote_parse_allowed_paths` líneas 746–802)
+
+### Síntoma
+
+Al ejecutar `@Ingeniero` remoto (observado en `sanahujadev/dominio-online` Issue #2), el turno termina en `state:blocked` con el mensaje genérico:
+
+```text
+ALLOWED_PATHS ausente o invalido
+remote_parse_allowed_paths fallo
+```
+
+- No existe ninguna otra traza en el repositorio ni en logs locales que explique **por qué** falló:
+  - `~/.local/share/skills-agents-remote/logs/poller.log` solo registra el resumen del tick (`processed=1 blocked=1`).
+  - `zpoller log --error` (basado en `journalctl --user`) no muestra el `state:blocked`.
+- En la corrida observada hubo dos errores distintos invisibles para el usuario:
+  1. El bloque `ALLOWED_PATHS:` se añadió en un **comentario** del Issue y no en el **body** del Issue/PR.
+  2. Faltaba un salto de línea antes de `END_ALLOWED_PATHS` (`...adr-001-ambientes-dev-test.mdEND_ALLOWED_PATHS`).
+
+### Causa raíz
+
+1. **Solo se evalúa el `body` (no comentarios):** `remote/poller.sh:1725` pasa únicamente `$issue_body` a `remote_parse_allowed_paths`, y en PRs (`:2017`–`:2021`) solo `$pr_body` o `$linked_body` del Issue enlazado (`Closes #N`). El mensaje de bloqueo no advierte que el bloque debe vivir en el **body** (no en un comentario).
+2. **`stderr` descartado con `2>/dev/null`:** en `remote/poller.sh:1725`, `:2017` y `:2021` se invoca `remote_parse_allowed_paths ... 2>/dev/null`, perdiendo los motivos exactos que `remote/lib.sh:775,779,789,796` ya imprime a `stderr` (`empty or dot entry`, `invalid entry: <path>`, `empty entry after normalization`, `ALLOWED_PATHS block missing or empty`).
+3. **Sin log en bloqueos exitosos ni salida a `journald`:** `publish_engineer_issue_blocked` (`:858-875`) y `publish_engineer_pr_blocked` (`:878-898`) solo invocan `log` si falla `gh` al publicar el comentario o aplicar `state:blocked`, nunca para registrar el bloqueo en sí. Además, `log()` (`:90-97`) escribe únicamente en `$LOG_FILE` cuando `$OPT_DRY_RUN == 0` y no emite a `stderr`, por lo que `journald` (`zpoller log --error`) nunca ve los eventos `state:blocked`.
+
+### Workaround temporal
+
+1. Editar el **body** (descripción principal, no un comentario) del Issue o PR e incluir el bloque `ALLOWED_PATHS:` con `END_ALLOWED_PATHS` en su propia línea:
+
+```text
+ALLOWED_PATHS:
+- ruta/exacta/archivo.ext
+- directorio/permitido/
+END_ALLOWED_PATHS
+```
+
+2. Para diagnosticar el motivo real antes de re-disparar `run:ingeniero`, probar localmente contra `remote/lib.sh`:
+
+```bash
+bash -c 'source remote/lib.sh; remote_parse_allowed_paths "$(gh issue view 2 --repo sanahujadev/dominio-online --json body --jq .body)"'
+```
+
+### Siguiente paso propuesto
+
+1. **Capturar `stderr` de `remote_parse_allowed_paths`:** en `remote/poller.sh` (`:1725`, `:2017`, `:2021`), capturar el mensaje de error (vía archivo temporal en `$TMP_WORK` sin mezclar con `stdout`, sanitizado con `remote_sanitize_error`) y pasarlo como detalle real al comentario de `state:blocked`.
+2. **Aclarar el requisito de ubicación en el mensaje de bloqueo:** indicar explícitamente que `ALLOWED_PATHS:` ... `END_ALLOWED_PATHS` (en líneas separadas) debe estar en el **body** del Issue/PR (no en un comentario).
+3. **Observabilidad en `poller.log` y `journald`:** registrar una línea estructurada `state:blocked <repo>#<num> (<title>: <reason>)` en `publish_engineer_*_blocked` (y evaluar replicar eventos `state:blocked` a `stderr` para que `zpoller log --error` los muestre directamente).
+4. **Tests de regresión:** cubrir en `tests/test_remote_poller.sh` que el comentario `state:blocked` incluye el motivo específico de `remote_parse_allowed_paths` y menciona el **body** del Issue/PR.
